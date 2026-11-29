@@ -1,0 +1,49 @@
+#pragma once
+// In-memory filesystem with injected write failures, for the actual Storage class.
+#include <cstdint>
+#include <cstring>
+#include <algorithm>
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+constexpr int FILE_READ=0,FILE_WRITE=1;
+#ifndef AM1_TEST_EXTERNAL_CLOCK
+inline uint32_t millis(){return 10;}
+inline void delay(int){}
+#endif
+struct FakeFileData {std::vector<uint8_t> bytes;};
+inline int64_t writeBudget=-1;
+class File {
+  std::shared_ptr<FakeFileData> node;size_t pos=0;bool writable=false;
+public:
+  File()=default;
+  File(std::shared_ptr<FakeFileData> n,bool w):node(n),writable(w){}
+  explicit operator bool() const{return bool(node);}
+  size_t size() const{return node?node->bytes.size():0;}
+  bool seek(size_t at){if(!node || at>node->bytes.size())return false;pos=at;return true;}
+  size_t read(uint8_t* p,size_t n){if(!node)return 0;n=std::min(n,node->bytes.size()-pos);memcpy(p,node->bytes.data()+pos,n);pos+=n;return n;}
+  size_t write(const uint8_t* p,size_t n){
+    if(!node || !writable)return 0;
+    if(writeBudget>=0){n=std::min(n,size_t(writeBudget));writeBudget-=n;}
+    if(pos+n>node->bytes.size())node->bytes.resize(pos+n);memcpy(node->bytes.data()+pos,p,n);pos+=n;return n;
+  }
+  void flush(){}void close(){node.reset();}
+};
+class FakeSD {
+public:
+  std::map<std::string,std::shared_ptr<FakeFileData>> files;
+  bool failRename=false;
+  uint64_t totalBytes(){return 64*1024*1024;}
+  uint64_t usedBytes(){uint64_t n=0;for(auto& f:files)n+=f.second->bytes.size();return n;}
+  bool remove(const char* path){return files.erase(path)>0;}
+  File open(const char* path,int mode){
+    auto it=files.find(path);
+    if(mode==FILE_READ)return it==files.end()?File():File(it->second,false);
+    auto n=std::make_shared<FakeFileData>();files[path]=n;return File(n,true);
+  }
+  bool exists(const char* path){return files.count(path);}
+  bool mkdir(const char* path){files[path]=std::make_shared<FakeFileData>();return true;}
+  bool rename(const char* from,const char* to){if(failRename || !exists(from) || exists(to))return false;files[to]=files[from];files.erase(from);return true;}
+};
+inline FakeSD SD;

@@ -88,6 +88,9 @@ void playPress(uint32_t now){
   device.play(now);
 }
 void drawScreen(uint32_t now){
+  static const char* wifiNotice="";static uint32_t wifiNoticeSince=0;
+  if(strcmp(wifiNotice,wifi.model.notice)){wifiNotice=wifi.model.notice;wifiNoticeSince=now;}
+  if(wifi.model.notice[0] && now-wifiNoticeSince>=2200){wifi.model.notice="";wifiNotice="";}
   screenDevice=device;screenWiFi=wifi.model;screenTime=now;
   snprintf(screenNetwork,sizeof(screenNetwork),"%s",wifi.label());
   screenEncoder=encoderOK;screenCard=player.cardOK && storage.ready;displayRow=0;
@@ -179,6 +182,7 @@ void serviceUpload(uint32_t now){
   if(uploader.delivered()){
     int contact=uploader.contact(),countBefore=device.count;am1::Draft draftBefore=device.drafts[contact];
     if(device.completeSend(contact,uploader.id(),now)){
+      storage.stamp(device.messages[0],uint32_t(time(nullptr)));
       if(!storage.save(device)){
         for(int i=0;i<countBefore;i++)device.messages[i]=device.messages[i+1];device.count=countBefore;
         device.drafts[contact]=draftBefore;device.notify("Relay queued; draft kept. Retry to sync.",millis());
@@ -269,7 +273,7 @@ void setup(){
   tft.setCursor(12,16);tft.println("AM-1");
   tft.setTextSize(1);tft.setTextColor(ILI9341_WHITE);
   tft.setCursor(12,52);tft.println("Starting display, card and controls...");
-  Serial.printf("AM-1 S3 FeatherWing UX r1. Flash: %u; free internal RAM: %u; largest block: %u\n",
+  Serial.printf("AM-1 S3 FeatherWing UX r2. Flash: %u; free internal RAM: %u; largest block: %u\n",
                 ESP.getFlashChipSize(),unsigned(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)),
                 unsigned(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL)));
   pinMode(board::qtPower,OUTPUT);digitalWrite(board::qtPower,HIGH);delay(100);
@@ -287,7 +291,7 @@ void setup(){
   wifi.begin(millis());
   if(identity.begin(relay::deviceUUID))snprintf(deviceIdentity,sizeof(deviceIdentity),"%s",identity.uuid);
   else device.notify("Device identity unavailable",millis());
-  configTime(0,0,"time.cloudflare.com","pool.ntp.org"); // Required for certificate validity checks.
+  configTzTime("CST6CDT,M3.2.0,M11.1.0","time.cloudflare.com","pool.ntp.org"); // Required for certificate validity checks.
   inbox.configure(relay::host,relay::port,relay::token,deviceIdentity);
   Serial.printf("Wi-Fi ready; free internal RAM: %u\n",unsigned(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)));
   help();

@@ -1,12 +1,12 @@
-# AM-1 S3 UX — revision 1
+# AM-1 S3 UX — revision 2
 
 Separate firmware for the Parents box: Adafruit ESP32-S3 Feather **8 MB flash / no PSRAM** and 2.4-inch TFT FeatherWing v2. The original AM1_Cloud_S3 and Cecilia firmware remain unchanged.
 
 ## Install
 
-Unzip the package, open `AM1_Cloud_S3_UX/AM1_Cloud_S3_UX.ino` in Arduino IDE, choose **Adafruit Feather ESP32-S3 No PSRAM**, select the Parents box port and upload. Keep the packaged headers beside the sketch. Use ESP32 core 3.3.12, Adafruit ILI9341, GFX, seesaw and BusIO libraries. Keep the usual USB CDC/USB-OTG board defaults and do not erase flash.
+Copy the root `.ino` and `.h` files into a folder named `AM1_Cloud_S3_UX` (Arduino requires this folder name), then open `AM1_Cloud_S3_UX.ino` in Arduino IDE, choose **Adafruit Feather ESP32-S3 No PSRAM**, select the Parents box port and upload. Keep the packaged headers beside the sketch. Use ESP32 core 3.3.12, Adafruit ILI9341, GFX, seesaw and BusIO libraries. Keep the usual USB CDC/USB-OTG board defaults and do not erase flash.
 
-The included private RelayConfig.h retains this box's identity and pairing. Do not share the paired package publicly or install it on Cecilia. Saved Wi-Fi, volume, drafts and `/am1-net/` messages use the existing format. Backing up the SD card before testing is recommended. The original firmware can be uploaded again without changing the data format.
+The local, ignored RelayConfig.h retains this box's identity and pairing. For a fresh clone, supply your private RelayConfig.h locally; RelayConfig.example.h contains placeholders. Do not share the private file or install the Parents configuration on Cecilia. Saved Wi-Fi, volume, drafts and `/am1-net/` messages use the existing format. Backing up the SD card before testing is recommended. The original firmware can be uploaded again without changing the data format.
 
 ## Controls
 
@@ -30,3 +30,15 @@ The Figma USB “Mount” action is not implemented in this release. Extracting 
 Compiled for the exact no-PSRAM S3 target. Native tests exercise autoplay/pause, draft and history isolation, settings/back navigation, button debounce, persistent identity/state, delete recovery and failed writes. Actual Adafruit GFX output is compared pixel-for-pixel between a full framebuffer and the device's eight-row buffer. Hardware upload, microphone release timing, display readability in person and live relay playback still need testing on the box.
 
 Run native checks from the repository: `python3 tests/firmware/run-cloud-s3-ux-tests.py`.
+
+## Revision 2
+
+- Larger top headers; history breadcrumb includes the contact. SEL replaces SELECT.
+- Zero-new badge hidden; heard count remains visible.
+- Wi-Fi actions/network results and destructive confirmations use caret lists.
+- Transient notices replace the header in yellow for roughly 2.2 seconds.
+- History titles show the send/receipt date, with time below. Central time (US daylight saving rules) is configured in the sketch. Incoming dates indicate receipt on this box, not the sender’s recording time; sent dates indicate relay acceptance.
+- Old messages, unsynchronized clocks, or missing/corrupt optional date metadata show Date unavailable. No historical timestamps are invented.
+- Dates are checksummed `.wav.date` sidecars. The original message index and WAVs are unchanged, allowing the original firmware to read messages. Sidecars can remain after deleting their audio.
+
+Screen previews: [Revision 2](docs/ux-r2-preview.png).

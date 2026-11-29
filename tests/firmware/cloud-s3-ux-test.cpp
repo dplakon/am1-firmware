@@ -1,0 +1,20 @@
+#include "../../Experience.h"
+#include "../../ButtonInput.h"
+#include <cassert>
+#include <iostream>
+int main(){
+ Button button;assert(!button.pressed(true,0));assert(!button.pressed(false,10));assert(!button.pressed(true,20));assert(button.pressed(true,50));assert(button.down);
+ assert(!button.pressed(false,100));assert(button.down);assert(!button.pressed(false,130));assert(!button.down);
+ am1::Experience d;d.reset(0,am1::Ready,0);
+ for(int i=0;i<3;i++){am1::Message m;m.id=i;m.duration=1000;d.append(m);}
+ d.play(10);assert(d.playbackId==2);d.audioProgress(1000,1010,true);assert(d.playbackId==1 && d.playback==am1::Playing);
+ d.play(1100);assert(d.playback==am1::Paused);d.play(1200);assert(d.playback==am1::Playing);
+ d.audioProgress(1000,2200,true);assert(d.playbackId==0);d.audioProgress(1000,3200,true);assert(d.playback==am1::Idle && d.unread()==0);
+ d.click(3300);assert(d.view==am1::History);d.play(3400);d.audioProgress(1000,4400,true);assert(d.playback==am1::Idle);
+ d.record(4500);assert(d.view==am1::Contacts && !d.recording());
+ d.record(4600);assert(d.recording());assert(d.finishRecording(1000,"/test.wav",5600));d.play(5700);d.audioProgress(1000,6700,true);assert(d.playback==am1::Idle && d.draft()->state==am1::DraftReady);
+ d.click(6800);assert(d.sendRequested);
+ d.view=am1::VolumeEdit;d.record(7000);assert(d.view==am1::SettingsMenu);d.record(7100);assert(d.view==am1::Contacts);
+ d.view=am1::SettingsMenu;d.settingsItem=2;d.click(7200);assert(d.view==am1::ClearConfirm && d.confirmChoice==0);d.record(7300);assert(!d.deleteRequested);
+ std::cout<<"UX playback queue, pause, history, draft, settings and deletion checks passed\n";
+}

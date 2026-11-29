@@ -1,8 +1,8 @@
-AM1_Cloud_S3_UX / Parents / UX revision 1
+AM1_Cloud_S3_UX / Parents / UX revision 2
 ESP32 core 3.3.12
 Target: esp32:esp32:adafruit_feather_esp32s3_nopsram
-Sketch uses 1279933 bytes (61%) of program storage space. Maximum is 2097152 bytes.
-Global variables use 132304 bytes (40%) of dynamic memory, leaving 195376 bytes for local variables. Maximum is 327680 bytes.
+Sketch uses 1294821 bytes (61%) of program storage space. Maximum is 2097152 bytes.
+Global variables use 132624 bytes (40%) of dynamic memory, leaving 195056 bytes for local variables. Maximum is 327680 bytes.
 
-Native UX, display-band parity, identity/state and deletion recovery suites passed.
-Physical device not flashed or tested. Private existing pairing included.
+UX, display parity, storage/identity, delete recovery and date metadata tests passed.
+Physical device not flashed. Existing private pairing retained.

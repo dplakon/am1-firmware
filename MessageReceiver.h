@@ -95,6 +95,7 @@ class MessageReceiver {
         for(int i=0;i<countBefore;i++)d.messages[i]=d.messages[i+1];d.count=countBefore;d.nextId=nextBefore;d.historyRow=rowBefore;
         fail("Incoming index failed; relay keeps message",now);return;
       }
+      storage.stamp(d.messages[0],uint32_t(time(nullptr)));
       d.wake(now);d.notify("New message from other box",now);d.lightCount=d.unread();d.lightStart=now;
     }
     // The path is the durable deduplication key, kept in the existing SD index.

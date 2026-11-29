@@ -1,6 +1,7 @@
 #pragma once
 #include <SD.h>
 #include "Manifest.h"
+#include <time.h>
 class Storage {
   int active=-1;
   uint32_t generation=0,lastPayloadCRC=0;
@@ -15,6 +16,25 @@ class Storage {
 public:
   bool ready=false;
   const char* error="";
+  // Optional metadata lives beside each WAV. The existing index format stays unchanged.
+  uint32_t readDate(const char* path){
+    char name[80];snprintf(name,sizeof(name),"%s.date",path);uint8_t b[12];
+    File f=SD.open(name,FILE_READ);bool ok=f && f.size()==12 && f.read(b,12)==12;f.close();
+    if(!ok || memcmp(b,"DATE",4) || am1wav::u32(b+8)!=am1store::crc(b,8))return 0;
+    uint32_t t=am1wav::u32(b+4);return t>=1704067200u?t:0;
+  }
+  bool stamp(am1::Message& m,uint32_t epoch){
+    m.eventTime=readDate(m.path);if(m.eventTime)return true;
+    if(epoch<1704067200u)return false; // Never fabricate a date before network time is available.
+    char name[80],temp[88];snprintf(name,sizeof(name),"%s.date",m.path);snprintf(temp,sizeof(temp),"%s.tmp",name);
+    uint8_t b[12];memcpy(b,"DATE",4);am1wav::put32(b+4,epoch);am1wav::put32(b+8,am1store::crc(b,8));
+    File f=SD.open(temp,FILE_WRITE);if(!f)return false;bool ok=f.write(b,12)==12;f.flush();f.close();
+    if(!ok){SD.remove(temp);return false;}
+    // Only corrupt/absent optional metadata is replaced; audio and the index are untouched.
+    if(SD.exists(name) && !SD.remove(name))return false;
+    if(!SD.rename(temp,name))return false;
+    m.eventTime=readDate(m.path);return m.eventTime==epoch;
+  }
   bool begin(am1::Experience& d){
     ready=false;
     if(!SD.exists("/am1-net") && !SD.mkdir("/am1-net")){error="Cannot create SD folder";return false;}
@@ -23,7 +43,7 @@ public:
     if(valid[0] || valid[1]){
       active=valid[1] && (!valid[0] || am1store::newer(gens[1],gens[0]))?1:0;
       if(!readSlot(active,generation)){error="Cannot read saved state";return false;}
-      d=recovered;lastPayloadCRC=am1wav::u32(bytes+16);ready=true;return true;
+      d=recovered;for(int i=0;i<d.count;i++)d.messages[i].eventTime=readDate(d.messages[i].path);lastPayloadCRC=am1wav::u32(bytes+16);ready=true;return true;
     }
     // Do not overwrite unreadable saved state with a blank database.
     if(SD.exists(slots[0]) || SD.exists(slots[1])){error="State damaged: see README";return false;}

@@ -20,7 +20,7 @@ public:
    c.setCursor(x,y+line*size*9);c.print(b);
   }
  }
- void start(const char* title,bool connected=true){c.fillScreen(bg);text(title,16,14,1,muted,36);c.fillCircle(302,18,3,connected?green:muted);}
+ void start(const char* title,bool connected=true){c.fillScreen(bg);text(title,16,12,2,muted,23);c.fillCircle(302,18,3,connected?green:muted);}
  void title(const char* s){text(s,16,52,3,white,16,2);}
  void sub(const char* s,int y=112,uint16_t color=muted){text(s,16,y,2,color,24,2);}
  void bar(int value,int y,uint16_t ink=green){c.fillRect(16,y,288,10,panel);c.fillRect(16,y,288*std::max(0,std::min(100,value))/100,10,ink);}
@@ -29,6 +29,8 @@ public:
   if(*rec){c.fillCircle(126,222,7,red);text(rec,139,215,2,white,6);}
   if(*play){c.fillTriangle(230,215,230,229,241,222,white);text(play,247,215,2,white,5);}
  }
- void notice(const char* s){if(*s){c.fillRect(0,168,320,39,bg);text(s,16,170,2,yellow,24,2);}}
+ void header(const char* label,uint16_t ink=muted){c.fillRect(0,0,294,48,bg);text(label,16,12,2,ink,23,2);}
+ void notice(const char* label){if(*label)header(label,yellow);}
+ void choice(const char* label,int y,bool active){text(active?">":" ",16,y,2,white,1);text(label,40,y,2,white,22);}
  static void duration(char* b,uint32_t ms){snprintf(b,12,"%lu:%02lu",(unsigned long)(ms/60000),(unsigned long)(ms/1000%60));}
 };
