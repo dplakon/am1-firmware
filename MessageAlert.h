@@ -27,14 +27,7 @@ class Schedule {
 public:
   static constexpr uint32_t reminderMs=60000;
   void observe(const am1::Experience& d,uint32_t now){
-    int newest=-1;hasUnread=false;
-    for(int i=0;i<d.count;i++){
-      const auto& m=d.messages[i];
-      // Sample fixtures and outgoing recordings don't produce notifications.
-      if(!m.outgoing && m.path[0]){
-        newest=std::max(newest,m.id);hasUnread|=!m.listened;
-      }
-    }
+    int newest=d.newestIncoming();hasUnread=d.unread()>0;
     if(!initialized){
       initialized=true;newestSeen=newest;pending=hasUnread;
       lastAlert=lastActivity=lastArrival=now;return; // Allow five seconds at boot.

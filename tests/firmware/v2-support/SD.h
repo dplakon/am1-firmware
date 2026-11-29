@@ -34,7 +34,8 @@ class FakeSD {
 public:
   std::map<std::string,std::shared_ptr<FakeFileData>> files;
   bool failRename=false;
-  uint64_t totalBytes(){return 64*1024*1024;}
+  uint64_t capacity=64*1024*1024;
+  uint64_t totalBytes(){return capacity;}
   uint64_t usedBytes(){uint64_t n=0;for(auto& f:files)n+=f.second->bytes.size();return n;}
   bool remove(const char* path){return files.erase(path)>0;}
   File open(const char* path,int mode){
@@ -42,6 +43,7 @@ public:
     if(mode==FILE_READ)return it==files.end()?File():File(it->second,false);
     auto n=std::make_shared<FakeFileData>();files[path]=n;return File(n,true);
   }
+  File open(const char* path,const char* mode){auto it=files.find(path);return it==files.end()?File():File(it->second,true);}
   bool exists(const char* path){return files.count(path);}
   bool mkdir(const char* path){files[path]=std::make_shared<FakeFileData>();return true;}
   bool rename(const char* from,const char* to){if(failRename || !exists(from) || exists(to))return false;files[to]=files[from];files.erase(from);return true;}

@@ -1,10 +1,11 @@
-am1-firmware / Parents / UX revision 3 / USB export and concise status headers
+am1-firmware / Parents / UX revision 4 / SD-capacity-based history
 ESP32 core 3.3.12
 Target: esp32:esp32:adafruit_feather_esp32s3_nopsram
-Sketch uses 1296913 bytes (61%) of program storage space. Maximum is 2097152 bytes.
-Global variables use 132824 bytes (40%) of dynamic memory, leaving 194856 bytes for local variables. Maximum is 327680 bytes.
+Sketch uses 1304205 bytes (62%) of program storage space. Maximum is 2097152 bytes.
+Global variables use 147536 bytes (45%) of dynamic memory, leaving 180144 bytes for local variables. Maximum is 327680 bytes.
 
-Seven native suites passed. All 162 status literals audited at <=20 characters.
-Maximum-length status visually checked at 320x240.
-USB tests use mocks; physical USB enumeration/copy/eject and hardware operation not yet verified.
+Eight native suites passed, including migration and 2,026-message SD-backed history.
+Verified paging, date/draft/volume persistence, heard/deleted receipts, duplicate delivery, full-card rejection, migration retry, partial writes, checkpoint fallback, interrupted clear and corrupt-catalog rejection.
+20-character status audit and large-count 320x240 rendering checked.
+Physical SD timing, USB host behavior and power-loss operation not yet verified on hardware.
 Private pairing retained locally and ignored by Git.

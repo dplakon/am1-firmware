@@ -22,8 +22,8 @@ int main(){
  assert(boot.save(restored));Storage retry;am1::Experience r;assert(retry.begin(r) && r.drafts[0].state==am1::DraftReady);
  assert(r.completeSend(0,100,32) && retry.save(r));assert(r.count==1 && r.drafts[0].state==am1::None);
  r.click(33);assert(r.view==am1::History);r.record(34);assert(r.view==am1::Contacts && !r.recording());
- uint8_t encoded[4096];auto n=am1store::encode(r,1,encoded);assert(n);encoded[n-1]^=1;uint32_t gen;am1::Experience corrupt;assert(!am1store::decode(encoded,n,corrupt,gen));
- am1::Message invalid=r.messages[0];invalid.contact=1;assert(!am1store::validMessage(invalid));
+ uint8_t encoded[4096];am1::Experience legacy=r;legacy.history=nullptr;legacy.count=0;auto n=am1store::encode(legacy,1,encoded);assert(n);encoded[n-1]^=1;uint32_t gen;am1::Experience corrupt;assert(!am1store::decode(encoded,n,corrupt,gen));
+ am1::Message invalid=(*r.historyAt(0,0));invalid.contact=1;assert(!am1store::validMessage(invalid));
  assert(SD.files["/am1-v2/state0.bin"]==old && old->bytes==std::vector<uint8_t>({1,2,3}));
  std::cout<<"Single real contact, settings, persistent drafts/history, namespace isolation, corrupt-state rejection and stable UUID tests passed\n";
 }

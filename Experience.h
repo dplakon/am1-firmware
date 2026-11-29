@@ -12,12 +12,38 @@ inline int16_t scaleVolume(int16_t sample,int percent) {
   int p=std::max(0,std::min(100,percent));return int16_t(int64_t(sample)*p*p*p/1000000);
 }
 struct Message { int id=0,sample=0;uint32_t duration=0;bool listened=false,incoming=false;int contact=0;bool outgoing=false; char path[64]={}; uint32_t eventTime=0; };
+// Disk-backed history; RAM-only fixtures and the old manifest use the legacy array.
+struct HistoryStore {
+ virtual ~HistoryStore()=default;
+ virtual int size()const=0;
+ virtual int unreadCount()const=0;
+ virtual int receivedCount()const=0;
+ virtual int newestIncoming()const=0;
+ virtual Message* at(int row)=0;
+ virtual Message* byId(int id)=0;
+ virtual Message* byPath(const char* path)=0;
+ virtual Message* latestReceived(bool unreadOnly=false)=0;
+ virtual bool add(const Message& m)=0;
+ virtual bool heard(int id)=0;
+};
 struct Draft { DraftState state=None;Message message;uint32_t started=0; };
 struct Experience {
-  static constexpr int capacity=24,contactCount=1;
+  static constexpr int legacyCapacity=24,contactCount=1;
   const char* names[contactCount]={am1contact::peerName};
   uint32_t durations[contactCount]={0};
-  Message messages[capacity];Draft drafts[contactCount];
+  Message messages[legacyCapacity];Draft drafts[contactCount];
+  HistoryStore* history=nullptr;
+  bool frozen=false,hasFrozenCurrent=false,hasFrozenHistory=false;
+  Message frozenCurrent,frozenHistory;
+  int frozenUnread=0,frozenReceived=0;
+  uint64_t diskFree=0,diskTotal=0;
+  void freeze(){
+    auto m=current();hasFrozenCurrent=m;if(m)frozenCurrent=*m;
+    auto h=view==History?historyAt(selectedContact,historyRow):nullptr;hasFrozenHistory=h;if(h)frozenHistory=*h;
+    frozenUnread=unread();frozenReceived=received();frozen=true;
+  }
+  int received()const{if(frozen)return frozenReceived;if(history)return history->receivedCount();int n=0;for(int i=0;i<count;i++)n+=!messages[i].outgoing;return n;}
+  int newestIncoming()const{if(history)return history->newestIncoming();int id=-1;for(int i=0;i<count;i++)if(!messages[i].outgoing && messages[i].path[0])id=std::max(id,messages[i].id);return id;}
   int count=0,selectedContact=0,historyRow=0,nextId=100,playbackId=-1,settingsItem=0,volumePercent=50;
   Health health=Ready;Playback playback=Idle;View view=Contacts;
   bool awake=true,externalAudio=true;
@@ -36,26 +62,30 @@ struct Experience {
   bool isContact() const {return selectedContact>=0 && selectedContact<contactCount;}
   Draft* draft() {return isContact()?&drafts[selectedContact]:nullptr;}
   bool recording() const {for(auto &d:drafts) if(d.state==Recording)return true;return false;}
-  int historyCount(int contact) const {int n=0;for(int i=0;i<count;i++)n+=messages[i].contact==contact;return n;}
+  int historyCount(int contact) const {if(history || frozen)return contact==0?count:0;int n=0;for(int i=0;i<count;i++)n+=messages[i].contact==contact;return n;}
   Message* historyAt(int contact,int row) {
+    if(frozen)return hasFrozenHistory?&frozenHistory:nullptr;
+    if(history)return contact==0?history->at(row):nullptr;
     for(int i=0;i<count;i++)if(messages[i].contact==contact && row--==0)return &messages[i];return nullptr;
   }
-  Message* latest(int contact) {for(int i=0;i<count;i++)if(messages[i].contact==contact && !messages[i].outgoing)return &messages[i];return nullptr;}
+  Message* latest(int contact) {if(history)return history->latestReceived();for(int i=0;i<count;i++)if(messages[i].contact==contact && !messages[i].outgoing)return &messages[i];return nullptr;}
   Message* find(int id) {
     for(auto &d:drafts)if(d.state==DraftReady && d.message.id==id)return &d.message;
+    if(history)return history->byId(id);
     for(int i=0;i<count;i++)if(messages[i].id==id)return &messages[i];return nullptr;
   }
   Message* current() {
+    if(frozen)return hasFrozenCurrent?&frozenCurrent:nullptr;
     if(recording() || !isContact() || (view!=Contacts && view!=History))return nullptr;
     if(playback!=Idle && playbackId>=0) {auto m=find(playbackId);if(m)return m;}
     if(view==History)return historyAt(selectedContact,historyRow);
     auto d=draft();return d && d->state==DraftReady?&d->message:latest(selectedContact);
   }
-  int unread() const {int n=0;for(int i=0;i<count;i++)n+=!messages[i].outgoing && !messages[i].listened;return n;}
+  int unread() const {if(frozen)return frozenUnread;if(history)return history->unreadCount();int n=0;for(int i=0;i<count;i++)n+=!messages[i].outgoing && !messages[i].listened;return n;}
   void notify(const char* text,uint32_t now) {notice=text;noticeStart=now;}
   void stop() {playback=Idle;position=0;playbackId=-1;}
   void reset(int n,Health h,uint32_t now) {
-    count=0;health=h; // Cloud firmware never seeds demo messages.
+    history=nullptr;frozen=false;count=0;health=h; // Cloud firmware never seeds demo messages.
     for(int i=0;i<count;i++)messages[i]={i,i%contactCount,durations[i%contactCount],n<10 && i==2,false,i%contactCount,false};
     for(auto &d:drafts)d=Draft{};
     selectedContact=historyRow=settingsItem=diskItem=0;usbRequested=false;view=Contacts;nextId=100;stop();awake=true;deleteRequested=false;confirmChoice=0;deleteId=-1;sendRequested=sending=false;
@@ -77,7 +107,12 @@ struct Experience {
     else selectedContact=std::max(0,std::min(contactCount,selectedContact+delta));
   }
   bool append(Message message) {
-    if(count>=capacity)return false;
+    if(history){
+      int before=count;bool ok=history->add(message);count=history->size();
+      if(ok && count>before && view==History && before>0)++historyRow;
+      return ok;
+    }
+    if(count>=legacyCapacity)return false;
     // Preserve the focused history entry when a new item arrives at the front.
     if(view==History && message.contact==selectedContact && historyCount(selectedContact)>0)++historyRow;
     for(int i=count;i>0;i--)messages[i]=messages[i-1];messages[0]=message;++count;return true;
@@ -103,13 +138,13 @@ struct Experience {
     auto d=draft();
     if(d->state==DraftReady) {
       if(health!=Ready){notify("Send unavailable",now);return;}
-      if(count>=capacity){notify("History full",now);return;}
+      if(!history && count>=legacyCapacity){notify("History full",now);return;}
       stop();sendRequested=true;return; // Controller must receive a durable server receipt first.
     }
     stop();historyRow=0;view=History;
   }
   bool completeSend(int contact,int id,uint32_t now){
-    if(contact<0 || contact>=contactCount || count>=capacity)return false;
+    if(contact<0 || contact>=contactCount || (!history && count>=legacyCapacity))return false;
     auto& d=drafts[contact];
     if(d.state!=DraftReady || d.message.id!=id)return false;
     Message sent=d.message;sent.outgoing=true;sent.listened=true;sent.incoming=true;
@@ -147,20 +182,22 @@ struct Experience {
   }
   void audioProgress(uint32_t value,uint32_t now,bool ended=false) {
     auto m=current();if(!m || playback!=Playing)return;
+    const int finishedId=m->id;const uint32_t finishedDuration=m->duration;
     position=std::min(value,m->duration);
     uint32_t threshold=std::min(m->duration,std::max(uint32_t(10000),m->duration/2));
-    if(position>=threshold)m->listened=true;
+    if(position>=threshold && !m->listened){if(!history || history->heard(m->id))m->listened=true;else notify("Heard save failed",now);}
     if(ended || position>=m->duration){
-      m->listened=true;
+      if(!m->listened && (!history || history->heard(m->id)))m->listened=true;
       // Only contact playback continues; history and draft previews are single-message.
       if(view==Contacts && draft() && draft()->state==None){
-        for(int i=0;i<count;i++){auto& next=messages[i];
+        if(history){auto next=history->latestReceived(true);if(next && next->id!=finishedId){playbackId=next->id;position=0;lastInteraction=now;return;}}
+        else for(int i=0;i<count;i++){auto& next=messages[i];
           if(next.contact==selectedContact && !next.outgoing && !next.listened && next.id!=m->id){
             playbackId=next.id;position=0;lastInteraction=now;return;
           }
         }
       }
-      position=m->duration;playback=Idle;lastInteraction=now;notify("Playback finished",now);
+      position=finishedDuration;playback=Idle;lastInteraction=now;notify("Playback finished",now);
     }
   }
   void tick(uint32_t now) {

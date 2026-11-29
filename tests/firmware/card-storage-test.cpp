@@ -1,0 +1,55 @@
+#include "../../Storage.h"
+#include <cassert>
+#include <iostream>
+void append(am1::Experience& d,int id,bool outgoing=false){
+ am1::Message m={id,0,1000,false,true,0,outgoing};
+ if(outgoing)am1store::pathFor(id,m.path,sizeof(m.path));else{char key[33];snprintf(key,sizeof(key),"%032x",id);am1receive::pathFor(key,m.path,sizeof(m.path));}
+ d.nextId=id+1;assert(d.append(m));
+}
+int main(){
+ // Migration retains old audio/index, current draft, volume, listened flags and dates.
+ am1::Experience old;old.reset(0,am1::Ready,0);LegacyStorage legacy;assert(legacy.begin(old));
+ for(int id=100;id<124;id++)append(old,id);
+ old.volumePercent=75;old.record(0);char draft[64];am1store::pathFor(old.draft()->message.id,draft,sizeof(draft));assert(old.finishRecording(1000,draft,1000));assert(legacy.save(old));
+ auto original0=SD.files["/am1-net/state0.bin"]->bytes,original1=SD.files["/am1-net/state1.bin"]->bytes;
+ Storage interrupted;am1::Experience partial;writeBudget=0;assert(!interrupted.begin(partial) && !SD.exists("/am1-net/card-store.ready"));writeBudget=-1;
+ Storage store;am1::Experience d;assert(store.begin(d));assert(d.count==24 && d.volumePercent==75 && d.draft()->state==am1::DraftReady);
+ assert(SD.files["/am1-net/state0.bin"]->bytes==original0 && SD.files["/am1-net/state1.bin"]->bytes==original1);
+ for(int id=125;id<2125;id++)append(d,id);
+ assert(d.count==2024 && d.unread()==2024);assert(store.save(d));
+ // Sequential paging both ways, including the old/new boundary, with four cached records.
+ for(int row=0;row<d.count;row++){auto m=d.historyAt(0,row);assert(m);assert(m->id==(row<2000?2124-row:123-(row-2000)));}
+ for(int row=d.count-1;row>=0;row--){auto m=d.historyAt(0,row);assert(m && m->id==(row<2000?2124-row:123-(row-2000)));}
+ writeBudget=2;assert(!store.heard(2124) && d.unread()==2024);writeBudget=-1;
+ assert(store.heard(2124));assert(d.unread()==2023);
+ Storage reboot;am1::Experience r;assert(reboot.begin(r));assert(r.count==2024 && r.unread()==2023 && r.historyAt(0,0)->listened);
+ assert(r.draft()->state==am1::DraftReady && r.volumePercent==75);
+ assert(sizeof(Storage)<40000 && sizeof(am1::Experience)<5000); // No growth with history length.
+ // Physical capacity, not history count, is the admission limit.
+ SD.capacity=SD.usedBytes()+Storage::reserveBytes+100;assert(!reboot.canFit(1000));
+ am1::Message extra={r.nextId++,0,1000,true,true,0,true};am1store::pathFor(extra.id,extra.path,sizeof(extra.path));assert(!r.append(extra) && r.count==2024);
+ SD.capacity=64*1024*1024;assert(r.append(extra));assert(r.count==2025);
+ // A torn catalog record is outside the committed length and can be overwritten.
+ extra.id=r.nextId++;am1store::pathFor(extra.id,extra.path,sizeof(extra.path));writeBudget=20;assert(!r.append(extra));writeBudget=-1;
+ Storage afterTorn;am1::Experience t;assert(afterTorn.begin(t) && t.count==2025);assert(t.append(extra));
+ // One corrupted checkpoint still recovers the complete committed catalog.
+ SD.files["/am1-net/card0.bin"]->bytes[8]^=1;
+ Storage fallback;am1::Experience f;assert(fallback.begin(f) && f.count==2026);
+ // Duplicate delivery after a lost ACK doesn't add another row, including after reboot.
+ auto known=*f.historyAt(0,0);int before=f.count;assert(f.append(known) && f.count==before);assert(fallback.byPath(known.path));
+ // Freeze a frame: rendering must not consult the card or change while messages arrive.
+ f.view=am1::History;f.historyRow=0;auto frozen=f;frozen.freeze();int displayed=frozen.historyAt(0,0)->id;
+ assert(fallback.eraseHistory(f,false,known.id,100));assert(!fallback.byPath(known.path) && fallback.wasDeleted(known.path));
+ assert(frozen.historyAt(0,0)->id==displayed && frozen.count==before);
+ // Power loss after a send is indexed but before its draft-clear save is safe.
+ auto sent=f.draft()->message;assert(fallback.add(sent));
+ Storage sentBoot;am1::Experience sentState;assert(sentBoot.begin(sentState));
+ assert(sentState.draft()->state==am1::None && sentBoot.byId(sent.id));
+ // Both roots losing integrity must not trigger a new migration from stale legacy history.
+ auto checkpoint0=SD.files["/am1-net/card0.bin"]->bytes,checkpoint1=SD.files["/am1-net/card1.bin"]->bytes;
+ SD.files["/am1-net/card0.bin"]->bytes={0};SD.files["/am1-net/card1.bin"]->bytes={0};Storage rootsBroken;am1::Experience bad;assert(!rootsBroken.begin(bad));
+ SD.files["/am1-net/card0.bin"]->bytes=checkpoint0;SD.files["/am1-net/card1.bin"]->bytes=checkpoint1;
+ // Catalog corruption cannot silently reset or truncate history.
+ SD.files["/am1-net/history.bin"]->bytes[4]^=1;Storage broken;am1::Experience b;assert(!broken.begin(b));
+ std::cout<<"SD history: legacy migration, 2026 messages, paging, reboot, free-space limit and torn-write recovery passed\n";
+}

@@ -28,7 +28,7 @@ inline bool decodeMessage(const uint8_t*& p,am1::Message& m){
 }
 // Versioned, explicit little-endian format; no compiler-dependent struct layout.
 inline size_t encode(const am1::Experience& d,uint32_t generation,uint8_t* out){
-  if(d.count<0 || d.count>d.capacity || d.recording() || d.volumePercent<0 || d.volumePercent>100 || d.nextId<100 || d.nextId>2000000000)return 0;
+  if(d.count<0 || d.count>d.legacyCapacity || d.recording() || d.volumePercent<0 || d.volumePercent>100 || d.nextId<100 || d.nextId>2000000000)return 0;
   int ids[27],used=0;
   for(int i=0;i<d.count;i++)ids[used++]=d.messages[i].id;
   for(auto& draft:d.drafts)if(draft.state==am1::DraftReady){if(!draft.message.outgoing)return 0;ids[used++]=draft.message.id;}
@@ -49,7 +49,7 @@ inline bool decode(const uint8_t* data,size_t n,am1::Experience& d,uint32_t& gen
   am1::Experience result;result.reset(0,am1::Ready,0);
   const uint8_t* p=data+24;const uint8_t* end=data+n;
   result.nextId=am1wav::u32(p);p+=4;result.volumePercent=*p++;result.count=*p++;
-  if(result.nextId<100 || result.nextId>2000000000 || result.volumePercent>100 || result.count>result.capacity)return false;
+  if(result.nextId<100 || result.nextId>2000000000 || result.volumePercent>100 || result.count>result.legacyCapacity)return false;
   for(int i=0;i<result.count;i++){
     if(end-p<76 || !decodeMessage(p,result.messages[i]))return false;
   }

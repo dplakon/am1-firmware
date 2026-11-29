@@ -37,13 +37,12 @@ class MessageReceiver {
     if(metadata.status!=200 || (ack && metadata.key[0]) || (!ack && !metadata.key[0])){fail("Relay rejected fetch",now);return false;}
     if(!ack){
       am1receive::pathFor(metadata.key,path,sizeof(path));snprintf(temp,sizeof(temp),"%s.part",path);
-      bool known=false;for(int i=0;i<d.count;i++)if(!strcmp(d.messages[i].path,path))known=true;
+      bool known=SD.exists(path) && storage.byPath(path)!=nullptr;
+      if(!storage.ready){fail(storage.error,now);return false;}
       if(!known && storage.wasDeleted(path)){
         strcpy(ackKey,metadata.key);start(true,now);return false;
       }
-      if(!known && d.count>=d.capacity){fail("History full",now);return false;}
-      uint64_t total=SD.totalBytes(),used=SD.usedBytes();
-      if(total<=used || total-used<metadata.length+65536){fail("SD full",now);return false;}
+      if(!storage.canFit(uint64_t(metadata.length)+8192)){fail("SD full",now);return false;}
       // Only this receipt's abandoned temporary download may be removed.
       if(SD.exists(temp) && !SD.remove(temp)){fail("Receive file error",now);return false;}
       file=SD.open(temp,FILE_WRITE);ownsTemp=bool(file);
@@ -79,24 +78,16 @@ class MessageReceiver {
     if(stage==VerifyExisting){SD.remove(temp);ownsTemp=false;}
     else if(!SD.rename(temp,path)){fail("Receive save failed",now);return;}
     else ownsTemp=false;
-    bool known=false;
-    for(int i=0;i<d.count;i++)if(!strcmp(d.messages[i].path,path)){
-      if(d.messages[i].contact!=metadata.contact || d.messages[i].duration!=metadata.duration){fail("Message conflict",now);return;}
-      known=true;
-    }
-    if(!known){
+    auto existing=storage.byPath(path);
+    if(existing && (existing->contact!=metadata.contact || existing->duration!=metadata.duration)){fail("Message conflict",now);return;}
+    if(!existing){
       int id=storage.unusedId(d.nextId);
       if(id<0 || id>=2000000000){fail("Message IDs full",now);return;}
-      int nextBefore=d.nextId,rowBefore=d.historyRow,countBefore=d.count;
       am1::Message m={id,metadata.contact,metadata.duration,false,true,metadata.contact,false};strcpy(m.path,path);
-      if(!d.append(m)){fail("History full",now);return;}
-      d.nextId=id+1;
-      if(!storage.save(d)){
-        for(int i=0;i<countBefore;i++)d.messages[i]=d.messages[i+1];d.count=countBefore;d.nextId=nextBefore;d.historyRow=rowBefore;
-        fail("Receive index error",now);return;
-      }
-      storage.stamp(d.messages[0],uint32_t(time(nullptr)));
-      d.wake(now);d.notify("New message",now);d.lightCount=d.unread();d.lightStart=now;
+      storage.stamp(m,uint32_t(time(nullptr)));d.nextId=id+1;
+      if(!d.append(m)){fail(storage.error,now);return;}
+      if(!storage.save(d)){fail("Receive index error",now);return;}
+      storage.space(d);d.wake(now);d.notify("New message",now);d.lightCount=d.unread();d.lightStart=now;
     }
     // The path is the durable deduplication key, kept in the existing SD index.
     strcpy(ackKey,metadata.key);start(true,now);

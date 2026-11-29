@@ -81,6 +81,7 @@ void browse(int delta,uint32_t now){
   hushAlert(now);
   if(uploader.busy()){device.wake(now);return;}
   if(!routeWiFi('b',delta,now))device.browse(delta,now);
+  if(device.view==am1::SettingsMenu && device.settingsItem==2 && player.cardOK)storage.space(device);
 }
 void playPress(uint32_t now){
   hushAlert(now);
@@ -94,7 +95,7 @@ void drawScreen(uint32_t now){
   static const char* wifiNotice="";static uint32_t wifiNoticeSince=0;
   if(strcmp(wifiNotice,wifi.model.notice)){wifiNotice=wifi.model.notice;wifiNoticeSince=now;}
   if(wifi.model.notice[0] && now-wifiNoticeSince>=2200){wifi.model.notice="";wifiNotice="";}
-  screenDevice=device;screenWiFi=wifi.model;screenTime=now;
+  screenDevice=device;screenDevice.freeze();screenWiFi=wifi.model;screenTime=now;
   snprintf(screenNetwork,sizeof(screenNetwork),"%s",wifi.label());
   screenEncoder=encoderOK;screenCard=player.cardOK && storage.ready;displayRow=0;
   screenSDStatus=player.cardOK?"SD state error":"SD mount failed";
@@ -125,7 +126,7 @@ void finishCapture(){
   if(!device.finishRecording(recorder.duration(),path,millis())){restoreDraft("Recording error");return;}
   if(!storage.save(device)){restoreDraft("Index save failed");return;}
   Serial.printf("Saved %s (%lu ms); peak clipping: %s\n",path,(unsigned long)recorder.duration(),recorder.clipped?"YES":"no");
-  bool quiet=recorder.peakLevel==0;recorder.release();
+  bool quiet=recorder.peakLevel==0;recorder.release();storage.space(device);
   device.notify(quiet?"Saved; check mic":"Recording saved",millis());displayRow=240;
 }
 void recordPress(uint32_t now){
@@ -138,8 +139,7 @@ void recordPress(uint32_t now){
   if(device.recording()){device.record(now);return;}
   player.stop();device.stop();
   if(!player.cardOK || !storage.ready){device.notify("SD unavailable",now);return;}
-  uint64_t total=SD.totalBytes(),used=SD.usedBytes();
-  if(total<=used || total-used<uint64_t(MicRecorder::maxFrames)*2+65536){device.notify("SD full; free space",now);return;}
+  if(!storage.canFit(uint64_t(MicRecorder::maxFrames)*2+44+8192)){device.notify("SD full; free space",now);return;}
   int id=storage.unusedId(device.nextId);
   if(id<0){device.notify("Audio IDs exhausted",now);return;}
   previousDraft=*device.draft();
@@ -211,14 +211,12 @@ void serviceUpload(uint32_t now){
   if(!uploader.finished())return;
   device.sending=false;device.lastInteraction=now;
   if(uploader.delivered()){
-    int contact=uploader.contact(),countBefore=device.count;am1::Draft draftBefore=device.drafts[contact];
+    int contact=uploader.contact();am1::Draft draftBefore=device.drafts[contact];
+    storage.stamp(device.drafts[contact].message,uint32_t(time(nullptr)));
     if(device.completeSend(contact,uploader.id(),now)){
-      storage.stamp(device.messages[0],uint32_t(time(nullptr)));
-      if(!storage.save(device)){
-        for(int i=0;i<countBefore;i++)device.messages[i]=device.messages[i+1];device.count=countBefore;
-        device.drafts[contact]=draftBefore;device.notify("Queued; sync failed",millis());
-      }
-    }else device.notify("Queued; draft kept",millis());
+      if(!storage.save(device)){device.drafts[contact]=draftBefore;device.notify("Queued; sync failed",millis());}
+      storage.space(device);
+    }else device.notify(storage.error[0]?storage.error:"Queued; draft kept",millis());
     Serial.printf("Relay acknowledged queue receipt %s\n",uploader.receipt());
   }else{device.notify(uploader.error(),now);Serial.println(uploader.error());}
   uploader.reset();
@@ -306,7 +304,7 @@ void setup(){
   tft.setCursor(12,16);tft.println("AM-1");
   tft.setTextSize(1);tft.setTextColor(ILI9341_WHITE);
   tft.setCursor(12,52);tft.println("Starting display, card and controls...");
-  Serial.printf("AM-1 S3 FeatherWing UX r3 USB. Flash: %u; free internal RAM: %u; largest block: %u\n",
+  Serial.printf("AM-1 S3 FeatherWing UX r4 SD storage. Flash: %u; free internal RAM: %u; largest block: %u\n",
                 ESP.getFlashChipSize(),unsigned(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)),
                 unsigned(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL)));
   pinMode(board::qtPower,OUTPUT);digitalWrite(board::qtPower,HIGH);delay(100);

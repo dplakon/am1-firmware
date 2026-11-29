@@ -31,7 +31,7 @@ public:
    const char* names[]={"Volume","Wi-Fi","Disk","Back"};s.title(names[d.settingsItem]);
    if(d.settingsItem==0){snprintf(b,sizeof(b),"%d%%",d.volumePercent);s.sub(b);}
    if(d.settingsItem==1)s.sub(network);
-   if(d.settingsItem==2){snprintf(b,sizeof(b),"%d / %d messages",d.count,d.capacity);s.sub(b);s.text("Click for disk options",16,148,2,ScreenStyle::muted);}
+   if(d.settingsItem==2){snprintf(b,sizeof(b),"%d messages",d.count);s.sub(b);snprintf(b,sizeof(b),"%llu MB free",(unsigned long long)(d.diskFree/1048576));s.text(b,16,148,2,ScreenStyle::muted);}
    s.footer("OPEN","BACK","");
   }else if(d.view==VolumeEdit){
    s.header("SETTINGS > VOLUME");snprintf(b,sizeof(b),"%d%%",d.volumePercent);s.text(b,16,56,5);s.bar(d.volumePercent,123);s.sub("Turn to adjust",148);s.footer("DONE","BACK","");
@@ -54,9 +54,11 @@ public:
    s.title(d.names[d.selectedContact]);
    if(recording){ScreenStyle::duration(a,d.recordedMs);snprintf(b,sizeof(b),"%s / 0:20",a);s.sub(b);s.bar(d.micLevel,144,d.micClipped?ScreenStyle::red:ScreenStyle::green);s.text(d.micClipped?"CLIPPING":"MIC LEVEL",16,159,1,ScreenStyle::muted);s.footer("","","");s.c.fillCircle(22,222,7,ScreenStyle::red);s.text(d.saving?"SAVING":"RELEASE TO FINISH",38,215,2,ScreenStyle::white,22);}
    else if(ready){ScreenStyle::duration(a,d.playback==Idle?0:d.position);ScreenStyle::duration(z,draft->message.duration);snprintf(b,sizeof(b),"%s / %s",a,z);s.sub(b);if(d.sending){s.bar(d.sendPercent,146);s.footer("","CANCEL","");}else{s.text(d.playback==Playing?"PREVIEWING":"Ready to send",16,148,2,ScreenStyle::muted);s.footer("SEND","RETRY",d.playback==Playing?"PAUSE":"PLAY");}}
-   else{int unread=0,heard=0;for(int i=0;i<d.count;i++){auto &v=d.messages[i];if(v.contact==d.selectedContact && !v.outgoing)(v.listened?heard:unread)++;}
-    if(unread){snprintf(b,sizeof(b),"%d new",unread);s.c.fillRect(16,110,84,22,ScreenStyle::yellow);s.text(b,20,113,2,ScreenStyle::bg,6);}snprintf(b,sizeof(b),"%d heard",heard);s.text(b,unread?104:16,113,2,ScreenStyle::muted,16);
-    if(m && d.playback!=Idle){ScreenStyle::duration(a,d.position);ScreenStyle::duration(z,m->duration);snprintf(b,sizeof(b),"%s / %s",a,z);s.sub(b,146);}
+   else{int unread=d.unread(),heard=d.received()-unread;
+    int heardX=16,heardY=113;
+    if(unread){snprintf(b,sizeof(b),"%d new",unread);int width=int(strlen(b))*12+8;s.c.fillRect(16,110,width,22,ScreenStyle::yellow);s.text(b,20,113,2,ScreenStyle::bg,24);heardX=16+width+12;}
+    snprintf(b,sizeof(b),"%d heard",heard);if(heardX+int(strlen(b))*12>304){heardX=16;heardY=140;}s.text(b,heardX,heardY,2,ScreenStyle::muted,24);
+    if(m && d.playback!=Idle){ScreenStyle::duration(a,d.position);ScreenStyle::duration(z,m->duration);snprintf(b,sizeof(b),"%s / %s",a,z);s.sub(b,heardY==140?174:146);}
     s.footer("SEL","REC",d.playback==Playing?"PAUSE":"PLAY");
    }
   }
