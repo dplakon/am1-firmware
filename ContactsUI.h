@@ -2,6 +2,7 @@
 #include "ScreenStyle.h"
 #include "Experience.h"
 #include <time.h>
+#include <ctype.h>
 class ContactsUI {
  ScreenStyle s;
 public:
@@ -9,7 +10,7 @@ public:
  void draw(am1::Experience& d,uint32_t now,bool encoderOK,bool cardOK,const char* network="",const char* cardStatus="Check SD",const char* cardDetail=""){
   using namespace am1;char b[96],a[12],z[12];auto draft=d.draft();auto m=d.current();
   bool connected=strstr(network,"connected") && !strstr(network,"disconnected");
-  s.start(!d.awake?"AM-1":d.confirmingDeletion()?"CONFIRM":d.view==History?"HISTORY":d.view==Contacts?"CONTACTS":"SETTINGS",connected);
+  s.start(!d.awake?"AM-1":d.confirmingDeletion()?"CONFIRM":d.view==History?"HISTORY":d.view==Contacts && d.isContact()?"CONTACTS":"SETTINGS",connected);
   if(!d.awake){
    if(d.unread()==0 || now%1600<1100){snprintf(b,sizeof(b),"%d",d.unread());s.text(b,16,52,5);}
    s.sub(d.unread()==1?"New message":"New messages");if(!connected)s.text("WI-FI OFF",184,14,2,ScreenStyle::muted,9);
@@ -30,7 +31,11 @@ public:
    s.header("SETTINGS > VOLUME");snprintf(b,sizeof(b),"%d%%",d.volumePercent);s.text(b,16,56,5);s.bar(d.volumePercent,123);s.sub("Turn to adjust",148);s.footer("DONE","BACK","");
   }else if(d.view==History){
    int total=d.historyCount(d.selectedContact);auto item=d.historyAt(d.selectedContact,d.historyRow);
-   snprintf(b,sizeof(b),"History > %s",d.names[d.selectedContact]);s.header(b);
+   const char* name=d.names[d.selectedContact];char contact[12]={};
+   size_t length=strlen(name),shown=std::min(length,size_t(8));
+   for(size_t i=0;i<shown;i++)contact[i]=char(toupper(static_cast<unsigned char>(name[i])));
+   if(length>8)memcpy(contact+shown,"...",4);
+   snprintf(b,sizeof(b),"HISTORY > %s",contact);s.header(b);
    if(item && item->eventTime){time_t epoch=item->eventTime;struct tm local;localtime_r(&epoch,&local);strftime(b,sizeof(b),"%b %d, %Y",&local);s.title(b);strftime(b,sizeof(b),"%I:%M %p",&local);s.text(b,16,86,2,ScreenStyle::muted);}
    else s.title(item?"Date unavailable":"No messages");
    if(item){snprintf(b,sizeof(b),"%d of %d  /  %s",d.historyRow+1,total,item->outgoing?"SENT":item->listened?"HEARD":"NEW");s.sub(b,110,item->listened?ScreenStyle::muted:ScreenStyle::yellow);ScreenStyle::duration(a,d.position);ScreenStyle::duration(z,item->duration);snprintf(b,sizeof(b),"%s / %s",a,z);s.sub(b,140);}
