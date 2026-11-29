@@ -1,0 +1,30 @@
+#pragma once
+#include <esp_tls.h>
+#include <esp_crt_bundle.h>
+#include <ctime>
+#include <cstring>
+#include <cerrno>
+// ESP-TLS async handshake and nonblocking I/O. Audio/SD stays on the main
+// thread; only one relay connection is active at a time on the no-PSRAM S3.
+class RelayTransport {
+  esp_tls_t* tls=nullptr;
+  esp_tls_cfg_t config={};
+  char host[128]={};int port=443;
+  int result(ssize_t n){
+    if(n==ESP_TLS_ERR_SSL_WANT_READ || n==ESP_TLS_ERR_SSL_WANT_WRITE){errno=EAGAIN;return -1;}
+    if(n<0)errno=EIO;return int(n);
+  }
+public:
+  ~RelayTransport(){close();}
+  void close(){if(tls){esp_tls_conn_destroy(tls);tls=nullptr;}}
+  bool begin(const char* hostname,int targetPort){
+    close();if(targetPort!=443 || !hostname[0] || strlen(hostname)>=sizeof(host) || time(nullptr)<1735689600)return false;
+    strcpy(host,hostname);port=targetPort;config={};config.non_block=true;config.timeout_ms=15000;
+    config.crt_bundle_attach=esp_crt_bundle_attach; // Full trusted-root bundle from ESP32 core.
+    // Hostname/SNI and certificate verification remain enabled.
+    tls=esp_tls_init();return tls!=nullptr;
+  }
+  int connect(){return tls?esp_tls_conn_new_async(host,strlen(host),port,&config,tls):-1;}
+  int write(const void* data,size_t n){if(!tls){errno=EIO;return -1;}return result(esp_tls_conn_write(tls,data,n));}
+  int read(void* data,size_t n){if(!tls){errno=EIO;return -1;}return result(esp_tls_conn_read(tls,data,n));}
+};

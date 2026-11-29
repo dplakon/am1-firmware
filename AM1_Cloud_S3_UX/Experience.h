@@ -1,0 +1,169 @@
+#pragma once
+#include <stdint.h>
+#include "ContactConfig.h"
+#include <cstring>
+#include <algorithm>
+namespace am1 {
+enum Health { Ready, Offline, Full, Missing, Suspended };
+enum Playback { Idle, Playing, Paused };
+enum View { Contacts, History, SettingsMenu, VolumeEdit, WiFiSettings, DeleteConfirm, ClearConfirm };
+enum DraftState { None, Recording, DraftReady };
+inline int16_t scaleVolume(int16_t sample,int percent) {
+  int p=std::max(0,std::min(100,percent));return int16_t(int64_t(sample)*p*p*p/1000000);
+}
+struct Message { int id=0,sample=0;uint32_t duration=0;bool listened=false,incoming=false;int contact=0;bool outgoing=false; char path[64]={}; };
+struct Draft { DraftState state=None;Message message;uint32_t started=0; };
+struct Experience {
+  static constexpr int capacity=24,contactCount=1;
+  const char* names[contactCount]={am1contact::peerName};
+  uint32_t durations[contactCount]={0};
+  Message messages[capacity];Draft drafts[contactCount];
+  int count=0,selectedContact=0,historyRow=0,nextId=100,playbackId=-1,settingsItem=0,volumePercent=50;
+  Health health=Ready;Playback playback=Idle;View view=Contacts;
+  bool awake=true,externalAudio=true;
+  bool deleteRequested=false;int confirmChoice=0,deleteId=-1;
+  bool confirmingDeletion() const {return view==DeleteConfirm || view==ClearConfirm;}
+  void cancelDeletion(){view=view==ClearConfirm?SettingsMenu:History;confirmChoice=0;deleteRequested=false;deleteId=-1;}
+  bool finishRequested=false,saving=false;
+  bool sendRequested=false,sending=false;
+  int sendPercent=0;const char* sendPhase="";
+  uint32_t recordedMs=0; int micLevel=0; bool micClipped=false;
+  uint32_t position=0,lastTick=0,lastInteraction=0,noticeStart=0,lightStart=0;
+  const char* notice="";int lightCount=0,callPhase=0,caller=0;
+  uint32_t callSince=0,callDuration=0;
+  const char* callStatus="No active call";
+  bool isContact() const {return selectedContact>=0 && selectedContact<contactCount;}
+  Draft* draft() {return isContact()?&drafts[selectedContact]:nullptr;}
+  bool recording() const {for(auto &d:drafts) if(d.state==Recording)return true;return false;}
+  int historyCount(int contact) const {int n=0;for(int i=0;i<count;i++)n+=messages[i].contact==contact;return n;}
+  Message* historyAt(int contact,int row) {
+    for(int i=0;i<count;i++)if(messages[i].contact==contact && row--==0)return &messages[i];return nullptr;
+  }
+  Message* latest(int contact) {for(int i=0;i<count;i++)if(messages[i].contact==contact && !messages[i].outgoing)return &messages[i];return nullptr;}
+  Message* find(int id) {
+    for(auto &d:drafts)if(d.state==DraftReady && d.message.id==id)return &d.message;
+    for(int i=0;i<count;i++)if(messages[i].id==id)return &messages[i];return nullptr;
+  }
+  Message* current() {
+    if(recording() || !isContact() || (view!=Contacts && view!=History))return nullptr;
+    if(playback!=Idle && playbackId>=0) {auto m=find(playbackId);if(m)return m;}
+    if(view==History)return historyAt(selectedContact,historyRow);
+    auto d=draft();return d && d->state==DraftReady?&d->message:latest(selectedContact);
+  }
+  int unread() const {int n=0;for(int i=0;i<count;i++)n+=!messages[i].outgoing && !messages[i].listened;return n;}
+  void notify(const char* text,uint32_t now) {notice=text;noticeStart=now;}
+  void stop() {playback=Idle;position=0;playbackId=-1;}
+  void reset(int n,Health h,uint32_t now) {
+    count=0;health=h; // Cloud firmware never seeds demo messages.
+    for(int i=0;i<count;i++)messages[i]={i,i%contactCount,durations[i%contactCount],n<10 && i==2,false,i%contactCount,false};
+    for(auto &d:drafts)d=Draft{};
+    selectedContact=historyRow=settingsItem=0;view=Contacts;nextId=100;stop();awake=true;deleteRequested=false;confirmChoice=0;deleteId=-1;sendRequested=sending=false;
+    lastTick=lastInteraction=lightStart=now;lightCount=unread();notice="";callPhase=0;callStatus="No active call";
+  }
+  void wake(uint32_t now) {awake=true;lastInteraction=now;notice="";}
+  void sleep() {if(recording())return;if(confirmingDeletion())cancelDeletion();stop();awake=false;}
+  void browse(int delta,uint32_t now) {
+    bool asleep=!awake;wake(now);if(asleep)return;
+    if(recording()) {notify("Release REC to finish",now);return;}
+    if(confirmingDeletion()){confirmChoice=std::max(0,std::min(1,confirmChoice+delta));return;}
+    if(view==VolumeEdit) {volumePercent=std::max(0,std::min(100,volumePercent+delta*5));return;}
+    if(view==SettingsMenu) {settingsItem=std::max(0,std::min(3,settingsItem+delta));return;}
+    if(view==WiFiSettings)return; // Wi-Fi controller owns these inputs.
+    stop();
+    if(view==History)historyRow=std::max(0,std::min(std::max(0,historyCount(selectedContact)-1),historyRow+delta));
+    else selectedContact=std::max(0,std::min(contactCount,selectedContact+delta));
+  }
+  bool append(Message message) {
+    if(count>=capacity)return false;
+    // Preserve the focused history entry when a new item arrives at the front.
+    if(view==History && message.contact==selectedContact && historyCount(selectedContact)>0)++historyRow;
+    for(int i=count;i>0;i--)messages[i]=messages[i-1];messages[0]=message;++count;return true;
+  }
+  void click(uint32_t now) {
+    bool asleep=!awake;wake(now);if(asleep)return;
+    if(recording()){notify("Release REC to finish",now);return;}
+    if(confirmingDeletion()){if(confirmChoice==1)deleteRequested=true;else cancelDeletion();return;}
+    if(view==VolumeEdit){view=SettingsMenu;return;}
+    if(view==SettingsMenu){
+      if(settingsItem==2){if(!count){notify("History already empty",now);return;}stop();confirmChoice=0;view=ClearConfirm;return;}
+      view=settingsItem==0?VolumeEdit:settingsItem==1?WiFiSettings:Contacts;return;
+    }
+    if(view==WiFiSettings)return;
+    if(view==History){auto item=historyAt(selectedContact,historyRow);if(!item){view=Contacts;return;}deleteId=item->id;stop();confirmChoice=0;view=DeleteConfirm;return;}
+    if(!isContact()){stop();view=SettingsMenu;settingsItem=0;return;}
+    auto d=draft();
+    if(d->state==DraftReady) {
+      if(health!=Ready){notify("Send unavailable: draft kept",now);return;}
+      if(count>=capacity){notify("History full: draft kept",now);return;}
+      stop();sendRequested=true;return; // Controller must receive a durable server receipt first.
+    }
+    stop();historyRow=0;view=History;
+  }
+  bool completeSend(int contact,int id,uint32_t now){
+    if(contact<0 || contact>=contactCount || count>=capacity)return false;
+    auto& d=drafts[contact];
+    if(d.state!=DraftReady || d.message.id!=id)return false;
+    Message sent=d.message;sent.outgoing=true;sent.listened=true;sent.incoming=true;
+    stop();if(!append(sent))return false;d.state=None;sendRequested=false;
+    notify("Queued for other box",now);lastInteraction=now;return true;
+  }
+  void record(uint32_t now) {
+    wake(now);
+    if(confirmingDeletion()){cancelDeletion();return;}
+    if(view==History){stop();view=Contacts;return;} // Back only; never starts recording here.
+    if(view==VolumeEdit){view=SettingsMenu;return;}
+    if(view==SettingsMenu){view=Contacts;return;}
+    if(view!=Contacts || !isContact())return;
+    auto d=draft();
+    if(d->state==Recording){finishRequested=true;return;}
+    if(health==Missing || health==Full){notify("Storage unavailable",now);return;}
+    stop();d->state=Recording;d->started=now;finishRequested=false;recordedMs=0;micLevel=0;micClipped=false;
+    d->message={nextId++,selectedContact,0,true,true,selectedContact,true};
+  }
+  // Capture is completed by the hardware controller only after a WAV is saved.
+  bool finishRecording(uint32_t duration,const char* path,uint32_t now) {
+    auto d=draft();if(!d || d->state!=Recording || duration<500 || !path || !path[0] || strlen(path)>=sizeof(d->message.path))return false;
+    d->message.duration=duration;strcpy(d->message.path,path);d->state=DraftReady;
+    finishRequested=false;saving=false;lastInteraction=now;notify("Recording saved",now);return true;
+  }
+  void play(uint32_t now) {
+    wake(now);if(recording()){notify("Release REC to finish",now);return;}
+    if(health==Missing){notify("Insert the audio card first",now);return;}
+    if(confirmingDeletion())return;
+    auto m=current();if(!m){notify("No received message yet",now);return;}
+    if(playbackId!=m->id || position>=m->duration)position=0;
+    playbackId=m->id;playback=playback==Playing?Paused:Playing;
+  }
+  void audioProgress(uint32_t value,uint32_t now,bool ended=false) {
+    auto m=current();if(!m || playback!=Playing)return;
+    position=std::min(value,m->duration);
+    uint32_t threshold=std::min(m->duration,std::max(uint32_t(10000),m->duration/2));
+    if(position>=threshold)m->listened=true;
+    if(ended || position>=m->duration){
+      m->listened=true;
+      // Only contact playback continues; history and draft previews are single-message.
+      if(view==Contacts && draft() && draft()->state==None){
+        for(int i=0;i<count;i++){auto& next=messages[i];
+          if(next.contact==selectedContact && !next.outgoing && !next.listened && next.id!=m->id){
+            playbackId=next.id;position=0;lastInteraction=now;return;
+          }
+        }
+      }
+      position=m->duration;playback=Idle;lastInteraction=now;notify("Playback finished",now);
+    }
+  }
+  void tick(uint32_t now) {
+    uint32_t elapsed=now-lastTick;lastTick=now;
+    if(notice[0] && now-noticeStart>=2200)notice="";
+    if(!externalAudio)audioProgress(position+elapsed,now);
+    // Recorder owns the duration limit; never substitute sample audio.
+    if(awake && playback!=Playing && !recording() && !sending && now-lastInteraction>=60000)sleep();
+    uint32_t cycle=lightCount>=10?3800:lightCount*600+2000;
+    if(now-lightStart>=cycle){lightCount=unread();lightStart=now;}
+  }
+  bool light(uint32_t now) const {
+    if(health==Missing || !lightCount)return false;uint32_t t=now-lightStart;
+    return lightCount>=10?t<600 || (t>=900 && t<1500):t<uint32_t(lightCount*600) && t%600<300;
+  }
+};
+}
