@@ -70,7 +70,7 @@ struct Model {
     else if(page==ForgetConfirm)confirmRow=std::max(0,std::min(1,confirmRow+delta));
   }
   void submit(){
-    if(!candidate.valid()){notice="Use 8-63 characters (or 64 hex digits)";return;}
+    if(!candidate.valid()){notice="Invalid password";return;}
     request=Join;page=Joining;notice="";
   }
   void click(){
@@ -79,7 +79,7 @@ struct Model {
       else if(homeRow==1){
         if(connected || connecting)request=Disconnect;
         else if(hasSaved){request=Reconnect;page=Joining;}
-        else notice="Choose Find a network first";
+        else notice="Find a network first";
       }else if(homeRow==2){
         if(hasSaved){page=ForgetConfirm;confirmRow=0;notice="";}
         else notice="No saved network";
@@ -87,7 +87,7 @@ struct Model {
     }else if(page==Networks && !scanning){
       if(row==count){startScan();return;}
       auto& n=networks[row];
-      if(n.security==Unsupported){notice="Use WPA2/WPA3 Personal or open Wi-Fi";return;}
+      if(n.security==Unsupported){notice="Unsupported Wi-Fi";return;}
       candidate=Credentials{};copy(candidate.ssid,n.ssid);candidate.security=n.security;
       bank=key=0;notice="";
       if(n.security==Open)submit();else page=Password;
@@ -95,7 +95,7 @@ struct Model {
       int n=characterCount();size_t length=strlen(candidate.password);
       if(key==n+2){back();return;}
       if(key==n+1){if(length)candidate.password[length-1]=0;notice="";return;}
-      if(length>=64){notice="Password is full; select DEL to edit";return;}
+      if(length>=64){notice="Password full";return;}
       candidate.password[length]=key==n?' ':characters()[key];candidate.password[length+1]=0;notice="";
     }else if(page==JoinError){
       if(candidate.security==Open)submit();else{page=Password;notice="";}

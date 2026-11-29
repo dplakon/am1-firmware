@@ -65,14 +65,14 @@ public:
     if(!m || d.playback!=am1::Playing || d.health==am1::Missing) {stop();return;}
     if(tx && messageId!=m->id) stop();
     if(!tx) {
-      if(!cardOK) {fail(d,"SD unavailable: power off and check");return;}
+      if(!cardOK) {fail(d,"Check SD connection");return;}
       const char* paths[]={"/grandma.wav","/dad.wav","/mia.wav"};
       const char* path=m->path[0]?m->path:paths[m->sample];
       file=SD.open(path,FILE_READ);
-      if(!file) {fail(d,"WAV missing: check card files");return;}
+      if(!file) {fail(d,"Audio file missing");return;}
       uint8_t h[44];am1wav::Info info;
       if(!am1wav::parse(h,file.read(h,44),file.size(),info)) {
-        fail(d,"WAV invalid: use AM-1 audio");return;
+        fail(d,"Invalid audio file");return;
       }
       sampleRate=info.rate;totalFrames=info.frames;
       m->duration=uint64_t(totalFrames)*1000/sampleRate;
@@ -80,7 +80,7 @@ public:
       if(!file.seek(44+startFrame*2)) {fail(d,"SD seek failed");return;}
       i2s_chan_config_t config=I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0,I2S_ROLE_MASTER);
       config.dma_desc_num=12;config.dma_frame_num=256;config.auto_clear=true;
-      if(i2s_new_channel(&config,&tx,nullptr)!=ESP_OK) {fail(d,"Audio allocation failed");return;}
+      if(i2s_new_channel(&config,&tx,nullptr)!=ESP_OK) {fail(d,"Audio memory low");return;}
       i2s_std_config_t stdConfig={};
       stdConfig.clk_cfg=I2S_STD_CLK_DEFAULT_CONFIG(sampleRate);
       stdConfig.slot_cfg=I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT,I2S_SLOT_MODE_STEREO);
@@ -91,7 +91,7 @@ public:
       esp_err_t callbackResult=i2s_channel_register_event_callback(tx,&callbacks,this);
       if(callbackResult!=ESP_OK) {
         Serial.printf("I2S callback registration: %s (0x%x)\n",esp_err_to_name(callbackResult),unsigned(callbackResult));
-        fail(d,"Audio callback failed");return;
+        fail(d,"Audio callback error");return;
       }
       playedFrames=0; // Channel disabled: no callbacks can run yet.
       for(int i=0;i<3;i++) {

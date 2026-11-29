@@ -19,6 +19,7 @@
 #include "MessageUploader.h"
 #include "MessageReceiver.h"
 #include "NotificationSound.h"
+#include "USBDrive.h"
 #if __has_include("RelayConfig.h")
 #include "RelayConfig.h"
 #else
@@ -36,6 +37,8 @@ DRAM_ATTR MicRecorder recorder;
 DRAM_ATTR NotificationSound alertSound;
 am1alert::Schedule alerts;
 Storage storage;
+USBDrive usbDrive;
+bool usbReady=false,usbMode=false;
 ContactsUI ui(canvas);
 WiFiSettings wifi;
 WiFiUI wifiUI(canvas);
@@ -95,7 +98,7 @@ void drawScreen(uint32_t now){
   snprintf(screenNetwork,sizeof(screenNetwork),"%s",wifi.label());
   screenEncoder=encoderOK;screenCard=player.cardOK && storage.ready;displayRow=0;
   screenSDStatus=player.cardOK?"SD state error":"SD mount failed";
-  screenSDDetail=player.cardOK?storage.error:"Power off, insert card, restart";
+  screenSDDetail=player.cardOK?storage.error:"Restart with SD card";
 }
 void drawBand(){
   canvas.beginBand(displayRow);
@@ -115,35 +118,62 @@ void restoreDraft(const char* reason){
 void finishCapture(){
   recorder.stop();
   if(recorder.lostAudio()){restoreDraft(recorder.error);return;}
-  if(recorder.duration()<500){restoreDraft("Too short: previous draft kept");return;}
+  if(recorder.duration()<500){restoreDraft("Too short; try again");return;}
   device.saving=true;showSaving();
   char path[64];
   if(!recorder.finalize(path,sizeof(path))){restoreDraft(recorder.error);return;}
-  if(!device.finishRecording(recorder.duration(),path,millis())){restoreDraft("Recording state error");return;}
-  if(!storage.save(device)){restoreDraft("Index save failed; WAV on SD");return;}
+  if(!device.finishRecording(recorder.duration(),path,millis())){restoreDraft("Recording error");return;}
+  if(!storage.save(device)){restoreDraft("Index save failed");return;}
   Serial.printf("Saved %s (%lu ms); peak clipping: %s\n",path,(unsigned long)recorder.duration(),recorder.clipped?"YES":"no");
   bool quiet=recorder.peakLevel==0;recorder.release();
-  device.notify(quiet?"Saved; check mic if silent":"Voice draft saved to SD",millis());displayRow=240;
+  device.notify(quiet?"Saved; check mic":"Recording saved",millis());displayRow=240;
 }
 void recordPress(uint32_t now){
   hushAlert(now);
   if(uploader.busy()){uploader.cancel();return;}
   if(routeWiFi('c',0,now))return;
   inbox.suspend(now);
-  if(device.view==am1::History || device.view==am1::SettingsMenu || device.view==am1::VolumeEdit || device.confirmingDeletion()){device.record(now);player.stop();return;}
+  if(device.view==am1::History || device.view==am1::DiskMenu || device.view==am1::SettingsMenu || device.view==am1::VolumeEdit || device.confirmingDeletion()){device.record(now);player.stop();return;}
   if(device.view!=am1::Contacts || !device.isContact())return;
   if(device.recording()){device.record(now);return;}
   player.stop();device.stop();
-  if(!player.cardOK || !storage.ready){device.notify("SD unavailable for recording",now);return;}
+  if(!player.cardOK || !storage.ready){device.notify("SD unavailable",now);return;}
   uint64_t total=SD.totalBytes(),used=SD.usedBytes();
-  if(total<=used || total-used<uint64_t(MicRecorder::maxFrames)*2+65536){device.notify("SD full: free space on computer",now);return;}
+  if(total<=used || total-used<uint64_t(MicRecorder::maxFrames)*2+65536){device.notify("SD full; free space",now);return;}
   int id=storage.unusedId(device.nextId);
-  if(id<0){device.notify("Recording IDs exhausted",now);return;}
+  if(id<0){device.notify("Audio IDs exhausted",now);return;}
   previousDraft=*device.draft();
   wifi.prepareAudio(now);
   if(!recorder.begin(id)){device.notify(recorder.error,millis());Serial.println(recorder.error);return;}
   device.nextId=id;device.record(millis());
   if(!device.recording())recorder.release();
+}
+void mountUSB(uint32_t now){
+  device.usbRequested=false;
+  if(!usbReady || !player.cardOK){device.notify("Check USB / SD",now);return;}
+  if(recorder.active() || device.recording() || uploader.busy()){device.notify("Finish current task",now);return;}
+  player.stop();device.stop();hushAlert(now);inbox.suspend(now);
+  // Save and close all app files before exposing a stable, read-only card snapshot.
+  if(storage.ready && !storage.save(device)){device.notify(storage.error,now);return;}
+  wifi.prepareAudio(now);
+  device.view=am1::USBExport;device.wake(now);showSaving(); // Last TFT SPI access before export.
+  if(!usbDrive.mount()){device.view=am1::DiskMenu;device.notify("USB mount failed",millis());displayRow=240;return;}
+  usbMode=true;
+}
+void leaveUSB(){
+  usbDrive.unmount(); // Drains the USB read before any shared-bus or app I/O resumes.
+  usbMode=false;device.view=am1::DiskMenu;device.usbRequested=false;device.wake(millis());
+  device.lastTick=millis();alerts.interact(millis());displayRow=240;
+  if(encoderOK)encoderPosition=encoder.getEncoderPosition();
+}
+void serviceUSB(uint32_t now){
+  // No network polling, SD writes, TFT drawing, audio, notifications or sleep here.
+  // Eject alone leaves the box paused, so stale host requests cannot race app writes.
+  bool done=knobKey.pressed(encoderOK && !encoder.digitalRead(24),now);
+  playKey.pressed(digitalRead(board::play)==LOW,now);
+  recordKey.pressed(digitalRead(board::record)==LOW,now);
+  if(Serial.available()){char c=Serial.read();if(c=='k')done=true;}
+  if(done)leaveUSB();
 }
 void dialPress(uint32_t now){
   hushAlert(now);
@@ -151,6 +181,7 @@ void dialPress(uint32_t now){
   if(routeWiFi('k',0,now))return;
   inbox.suspend(now);
   device.click(now);
+  if(device.usbRequested){mountUSB(now);return;}
   if(device.view==am1::WiFiSettings)wifi.model.open();
   if(device.playback!=am1::Playing)player.stop();
   if(device.deleteRequested){
@@ -163,10 +194,10 @@ void dialPress(uint32_t now){
   }
   if(device.sendRequested){
     device.sendRequested=false;
-    if(!player.cardOK || !storage.ready){device.notify("SD unavailable: draft kept",now);return;}
-    if(WiFi.status()!=WL_CONNECTED){device.notify("Connect Wi-Fi first; draft kept",now);return;}
-    if(!storage.save(device)){device.notify("Save failed; draft kept",now);return;}
-    if(!identity.ready){device.notify("Device identity unavailable",now);return;}
+    if(!player.cardOK || !storage.ready){device.notify("SD unavailable",now);return;}
+    if(WiFi.status()!=WL_CONNECTED){device.notify("Connect Wi-Fi first",now);return;}
+    if(!storage.save(device)){device.notify("Save failed",now);return;}
+    if(!identity.ready){device.notify("Device ID missing",now);return;}
     wifi.prepareAudio(now); // Keep scans/reconnects out of this transfer as well.
     if(!uploader.begin(device.draft()->message,relay::host,relay::port,relay::token,deviceIdentity,relay::peerUUID,millis())){
       device.notify(uploader.error(),millis());uploader.reset();return;
@@ -185,9 +216,9 @@ void serviceUpload(uint32_t now){
       storage.stamp(device.messages[0],uint32_t(time(nullptr)));
       if(!storage.save(device)){
         for(int i=0;i<countBefore;i++)device.messages[i]=device.messages[i+1];device.count=countBefore;
-        device.drafts[contact]=draftBefore;device.notify("Relay queued; draft kept. Retry to sync.",millis());
+        device.drafts[contact]=draftBefore;device.notify("Queued; sync failed",millis());
       }
-    }else device.notify("Relay queued; draft kept. Check history.",millis());
+    }else device.notify("Queued; draft kept",millis());
     Serial.printf("Relay acknowledged queue receipt %s\n",uploader.receipt());
   }else{device.notify(uploader.error(),now);Serial.println(uploader.error());}
   uploader.reset();
@@ -237,6 +268,7 @@ void help(){
   Serial.println("Hold Record to capture; release to finish. Limit 20 seconds. Hold again to retry.");
   Serial.println("Settings > Wi-Fi: scan, enter password with dial, Play to connect. Record changes keyboard case/group.");
   Serial.println("Unread received messages: soft bleep on arrival and every minute while idle. Volume 0 mutes it.");
+  Serial.println("Settings > Disk > Mount USB exports read-only SD. Eject on computer, then dial Done (serial k). Audio/messaging pause during export.");
   printReceiver();
 }
 void command(char c,uint32_t now){
@@ -260,6 +292,7 @@ void startupError(const char* title,const char* detail){
 }
 void setup(){
   Serial.begin(115200);
+  usbReady=usbDrive.begin();
   pinMode(board::play,INPUT_PULLUP);pinMode(board::record,INPUT_PULLUP);pinMode(board::led,OUTPUT);
   pinMode(board::speakerData,OUTPUT);digitalWrite(board::speakerData,LOW);
   pinMode(board::sdCS,OUTPUT);digitalWrite(board::sdCS,HIGH);
@@ -273,7 +306,7 @@ void setup(){
   tft.setCursor(12,16);tft.println("AM-1");
   tft.setTextSize(1);tft.setTextColor(ILI9341_WHITE);
   tft.setCursor(12,52);tft.println("Starting display, card and controls...");
-  Serial.printf("AM-1 S3 FeatherWing UX r2. Flash: %u; free internal RAM: %u; largest block: %u\n",
+  Serial.printf("AM-1 S3 FeatherWing UX r3 USB. Flash: %u; free internal RAM: %u; largest block: %u\n",
                 ESP.getFlashChipSize(),unsigned(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)),
                 unsigned(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL)));
   pinMode(board::qtPower,OUTPUT);digitalWrite(board::qtPower,HIGH);delay(100);
@@ -284,13 +317,13 @@ void setup(){
   device.reset(0,am1::Ready,millis());
   player.cardOK=mountCard();
   if(player.cardOK){if(!storage.begin(device))device.notify(storage.error,millis());}
-  else{device.health=am1::Missing;device.notify("SD mount failed: restart with card",millis());}
+  else{device.health=am1::Missing;device.notify("SD mount failed",millis());}
   printSDStatus();
   device.lastTick=device.lastInteraction=device.lightStart=millis();device.lightCount=device.unread();
   alerts.observe(device,millis());
   wifi.begin(millis());
   if(identity.begin(relay::deviceUUID))snprintf(deviceIdentity,sizeof(deviceIdentity),"%s",identity.uuid);
-  else device.notify("Device identity unavailable",millis());
+  else device.notify("Device ID missing",millis());
   configTzTime("CST6CDT,M3.2.0,M11.1.0","time.cloudflare.com","pool.ntp.org"); // Required for certificate validity checks.
   inbox.configure(relay::host,relay::port,relay::token,deviceIdentity);
   Serial.printf("Wi-Fi ready; free internal RAM: %u\n",unsigned(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)));
@@ -298,6 +331,7 @@ void setup(){
 }
 void loop(){
   uint32_t now=millis();
+  if(usbMode){serviceUSB(now);delay(1);return;}
   if(recorder.active()){
     if(!recorder.service())restoreDraft(recorder.error);
     else{device.recordedMs=recorder.duration();device.micLevel=recorder.level;device.micClipped=recorder.clipped;}
@@ -314,8 +348,10 @@ void loop(){
     if(next!=encoderPosition){int64_t delta=int64_t(next)-encoderPosition;browse(int(std::max(int64_t(-24),std::min(int64_t(24),delta))),now);encoderPosition=next;}
     if(knobKey.pressed(!encoder.digitalRead(24),now))dialPress(now);
   }
+  if(usbMode){delay(1);return;}
   // One command per loop prevents pasted serial input from starving audio capture.
   if(Serial.available())command(Serial.read(),now);
+  if(usbMode){delay(1);return;}
   if(recorder.active() && (device.finishRequested || recorder.full()))finishCapture();
   digitalWrite(board::led,device.light(millis())?HIGH:LOW);
   if(!device.recording())player.service(device);

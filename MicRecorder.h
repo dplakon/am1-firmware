@@ -39,11 +39,11 @@ class MicRecorder {
     while(total<maxFrames){
       portENTER_CRITICAL(&mux);bool done=stopRequested,over=overflow;portEXIT_CRITICAL(&mux);
       if(done)break;
-      if(over){failure="Mic overrun: previous draft kept";break;}
+      if(over){failure="Mic overloaded";break;}
       size_t bytes=0;esp_err_t result=i2s_channel_read(rx,raw,sizeof(raw),&bytes,20);
       if(result!=ESP_OK && result!=ESP_ERR_TIMEOUT){failure="Mic read failed";break;}
-      if(bytes%8){failure="Mic frame alignment failed";break;}
-      if(!bytes){if(millis()-lastData>1000){failure="No mic clock/data received";break;}continue;}
+      if(bytes%8){failure="Mic data error";break;}
+      if(!bytes){if(millis()-lastData>1000){failure="Check mic wiring";break;}continue;}
       lastData=millis();size_t count=0;int peak=0;
       for(size_t i=0;i<bytes/8 && total<maxFrames;i++){
         bool sampleClipped=false;int16_t sample=filter.process(raw[2*i],board::micGain,sampleClipped);
@@ -51,7 +51,7 @@ class MicRecorder {
         pcm[count++]=sample;++total;clippedInput|=sampleClipped;peak=std::max(peak,std::abs(int(sample)));
       }
       // Nonblocking producer: explicitly fail rather than silently drop audio.
-      if(count && xStreamBufferSend(queue,pcm,count*2,0)!=count*2){failure="SD too slow: previous draft kept";break;}
+      if(count && xStreamBufferSend(queue,pcm,count*2,0)!=count*2){failure="SD too slow";break;}
       int value=peak?int((20.0f*log10f(float(peak)/32768.0f)+60.0f)*100.0f/60.0f):0;
       value=std::max(0,std::min(100,value));meter=std::max(meter*9/10,value);peakMeter=std::max(peakMeter,value);
       portENTER_CRITICAL(&mux);
@@ -67,12 +67,12 @@ class MicRecorder {
     bool over=overflow;const char* failure=workerError;
     level=workerLevel;peakLevel=workerPeak;clipped=workerClipped;
     portEXIT_CRITICAL(&mux);
-    if(over){error="Mic overrun: previous draft kept";return false;}
+    if(over){error="Mic overloaded";return false;}
     if(failure[0]){error=failure;return false;}return true;
   }
   bool drain(){
     size_t bytes=xStreamBufferReceive(queue,pending,sizeof(pending),0);
-    if(bytes%2){error="Mic queue alignment failed";return false;}
+    if(bytes%2){error="Mic buffer error";return false;}
     if(bytes && !wav.append(pending,bytes/2)){error=wav.error;return false;}return true;
   }
 public:
@@ -97,22 +97,22 @@ public:
     stopRequested=overflow=false;workerError="";workerDone=true;
     if(!wav.begin(id)){error=wav.error;return false;}
     queue=xStreamBufferCreate(32768,1);
-    if(!queue){error="Not enough audio memory";release();return false;}
+    if(!queue){error="Audio memory low";release();return false;}
     i2s_chan_config_t config=I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0,I2S_ROLE_MASTER);
     config.dma_desc_num=12;config.dma_frame_num=256;
-    if(i2s_new_channel(&config,nullptr,&rx)!=ESP_OK){error="Mic allocation failed";release();return false;}
+    if(i2s_new_channel(&config,nullptr,&rx)!=ESP_OK){error="Mic memory low";release();return false;}
     i2s_std_config_t standard={};standard.clk_cfg=I2S_STD_CLK_DEFAULT_CONFIG(board::captureRate);
     standard.slot_cfg=I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_32BIT,I2S_SLOT_MODE_STEREO);
     standard.gpio_cfg.mclk=I2S_GPIO_UNUSED;standard.gpio_cfg.bclk=gpio_num_t(board::bclk);
     standard.gpio_cfg.ws=gpio_num_t(board::lrclk);standard.gpio_cfg.dout=I2S_GPIO_UNUSED;standard.gpio_cfg.din=gpio_num_t(board::micData);
-    if(i2s_channel_init_std_mode(rx,&standard)!=ESP_OK){error="Mic initialization failed";release();return false;}
+    if(i2s_channel_init_std_mode(rx,&standard)!=ESP_OK){error="Mic setup failed";release();return false;}
     i2s_event_callbacks_t callbacks={};callbacks.on_recv_q_ovf=overrun;
-    if(i2s_channel_register_event_callback(rx,&callbacks,this)!=ESP_OK){error="Mic callback setup failed";release();return false;}
+    if(i2s_channel_register_event_callback(rx,&callbacks,this)!=ESP_OK){error="Mic callback failed";release();return false;}
     acceptOverrun=true;
     if(i2s_channel_enable(rx)!=ESP_OK){error="Mic start failed";release();return false;}
     running=true;workerDone=false;
     if(xTaskCreatePinnedToCore(captureTask,"am1-mic",6144,this,3,nullptr,0)!=pdPASS){
-      workerDone=true;error="Mic task allocation failed";release();return false;
+      workerDone=true;error="Mic task failed";release();return false;
     }
     return true;
   }
@@ -125,7 +125,7 @@ public:
   bool finalize(char* path,size_t size){
     stop();if(!status())return false;
     while(xStreamBufferBytesAvailable(queue))if(!drain())return false;
-    if(wav.frames()!=frames()){error="Recording incomplete; draft kept";return false;}
+    if(wav.frames()!=frames()){error="Recording incomplete";return false;}
     if(!wav.finish(path,size)){error=wav.error;return false;}return true;
   }
 };

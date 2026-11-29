@@ -24,7 +24,7 @@ int main(int argc,char** argv){
   d.selectedContact=0;d.record(0);d.micLevel=67;d.recordedMs=12345;compare(contacts);d.micClipped=true;d.saving=true;compare(contacts);
   assert(d.finishRecording(12345,"/am1-v2/rec-00000100.wav",13000));compare(contacts);
   d.sending=true;d.sendPercent=63;d.sendPhase="Uploading";compare(contacts);d.sending=false;
-  for(auto v:{am1::History,am1::SettingsMenu,am1::VolumeEdit,am1::DeleteConfirm,am1::ClearConfirm}){d.view=v;compare(contacts);}
+  for(auto v:{am1::History,am1::SettingsMenu,am1::VolumeEdit,am1::DeleteConfirm,am1::ClearConfirm,am1::DiskMenu,am1::USBExport}){d.view=v;compare(contacts);}
   d.drafts[0]=am1::Draft{};
   for(int i=0;i<24;i++){am1::Message v;v.id=i;v.duration=20000;v.outgoing=i%2;d.append(v);}
   d.view=am1::Contacts;compare(contacts);

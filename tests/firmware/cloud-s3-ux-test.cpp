@@ -15,6 +15,6 @@ int main(){
  d.record(4600);assert(d.recording());assert(d.finishRecording(1000,"/test.wav",5600));d.play(5700);d.audioProgress(1000,6700,true);assert(d.playback==am1::Idle && d.draft()->state==am1::DraftReady);
  d.click(6800);assert(d.sendRequested);
  d.view=am1::VolumeEdit;d.record(7000);assert(d.view==am1::SettingsMenu);d.record(7100);assert(d.view==am1::Contacts);
- d.view=am1::SettingsMenu;d.settingsItem=2;d.click(7200);assert(d.view==am1::ClearConfirm && d.confirmChoice==0);d.record(7300);assert(!d.deleteRequested);
+ d.view=am1::SettingsMenu;d.settingsItem=2;d.click(7200);assert(d.view==am1::DiskMenu);d.browse(1,7201);d.click(7202);assert(d.view==am1::ClearConfirm && d.confirmChoice==0);d.record(7300);assert(!d.deleteRequested);
  std::cout<<"UX playback queue, pause, history, draft, settings and deletion checks passed\n";
 }

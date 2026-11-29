@@ -24,7 +24,7 @@ class MessageUploader {
   void close(){transport.close();file.close();memset(auth,0,sizeof(auth));memset(header,0,sizeof(header));}
   void fail(const char* text){failure=text;close();stage=Failure;}
   void connectSocket(uint32_t now){
-    if(!transport.begin(hostIP,port)){fail("Check clock/relay setup; draft kept");return;}
+    if(!transport.begin(hostIP,port)){fail("Check clock / relay");return;}
     stage=Connect;connectStarted=lastProgress=now;offset=0;
   }
   int write(const uint8_t* data,size_t size){return transport.write(data,size);}
@@ -41,43 +41,43 @@ public:
   int percent() const{return total?int(sent*100/total):0;}
   const char* phase() const{return stage==Hash?"Checking audio":stage==Connect?"Connecting securely":stage==Response?"Waiting for receipt":"Uploading voice";}
   void reset(){close();stage=Idle;}
-  void cancel(){if(busy())fail("Send canceled; draft kept");}
+  void cancel(){if(busy())fail("Canceled; draft kept");}
   bool begin(const am1::Message& draft,const char* host,uint16_t targetPort,const char* token,const char* device,const char* peer,uint32_t now){
     reset();failure="";message=draft;started=lastProgress=now;sent=offset=buffered=replySize=0;crc=~uint32_t(0);response[0]=0;
-    if(strlen(token)!=64 || !validUUID(device) || !validUUID(peer) || strlen(host)>=sizeof(hostIP) || targetPort!=443){fail("Configure relay first; see README");return false;}
-    for(const char* p=token;*p;p++)if(!strchr("0123456789abcdef",*p)){fail("Receiver token invalid");return false;}
+    if(strlen(token)!=64 || !validUUID(device) || !validUUID(peer) || strlen(host)>=sizeof(hostIP) || targetPort!=443){fail("Set up relay first");return false;}
+    for(const char* p=token;*p;p++)if(!strchr("0123456789abcdef",*p)){fail("Pairing key invalid");return false;}
     strcpy(auth,token);strcpy(deviceId,device);strcpy(peerId,peer);strcpy(hostIP,host);port=targetPort;
     file=SD.open(draft.path,FILE_READ);uint8_t h[44];am1wav::Info info;size_t got=file?file.read(h,44):0;total=file?file.size():0;
     if(!file || !am1wav::parse(h,got,total,info) || info.rate!=32000 || info.frames<16000 || info.frames>640000 || !file.seek(0)){
-      fail("WAV unavailable; draft kept");return false;
+      fail("Audio unavailable");return false;
     }
     stage=Hash;return true;
   }
   void service(uint32_t now){
     if(!busy())return;
-    if(now-started>90000 || now-lastProgress>20000){fail("Send timed out; retry draft");return;}
+    if(now-started>90000 || now-lastProgress>20000){fail("Send timed out");return;}
     if(stage==Hash){
       size_t n=file.read(chunk,sizeof(chunk));
       if(n){crc=am1upload::crcUpdate(crc,chunk,n);buffered+=n;lastProgress=now;return;}
-      if(buffered!=total || !file.seek(0)){fail("SD read failed; draft kept");return;}
+      if(buffered!=total || !file.seek(0)){fail("SD read failed");return;}
       snprintf(key,sizeof(key),"%s-%d-%08lx",deviceId,message.id,(unsigned long)(~crc));
       int length=snprintf(header,sizeof(header),
         "POST /api/messages HTTP/1.1\r\nHost: %s:%u\r\nAuthorization: Bearer %s\r\nContent-Type: application/octet-stream\r\nContent-Length: %lu\r\nX-AM1-Device: %s\r\nX-AM1-Recording: %d\r\nX-AM1-To: %s\r\nIdempotency-Key: %s\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n",
         hostIP,port,auth,(unsigned long)total,deviceId,message.id,peerId,key);
       memset(auth,0,sizeof(auth));
-      if(length<0 || size_t(length)>=sizeof(header)){fail("Upload header too large");return;}
+      if(length<0 || size_t(length)>=sizeof(header)){fail("Send header error");return;}
       headerSize=length;buffered=offset=0;connectSocket(now);return;
     }
     if(stage==Connect){
-      if(now-connectStarted>15000){fail("Relay connect timed out; draft kept");return;}
+      if(now-connectStarted>15000){fail("Relay timed out");return;}
       int ready=transport.connect();
-      if(ready<0){fail("Relay TLS failed; check Wi-Fi/time");return;}
+      if(ready<0){fail("Secure link failed");return;}
       if(!ready)return;
       stage=Header;lastProgress=now;
     }
     if(stage==Header){
       int n=write(reinterpret_cast<const uint8_t*>(header)+offset,headerSize-offset);
-      if(n<0 && !waiting()){fail("Connection lost; retry draft");return;}
+      if(n<0 && !waiting()){fail("Send lost; retry");return;}
       if(n>0){offset+=size_t(n);lastProgress=now;}
       if(offset==headerSize){memset(header,0,sizeof(header));offset=buffered=0;stage=Body;}
       return;
@@ -86,21 +86,21 @@ public:
       if(offset==buffered){
         if(sent==total){file.close();stage=Response;return;}
         buffered=file.read(chunk,std::min(sizeof(chunk),total-sent));offset=0;
-        if(!buffered){fail("SD read failed; draft kept");return;}
+        if(!buffered){fail("SD read failed");return;}
       }
       int n=write(chunk+offset,buffered-offset);
-      if(n<0 && !waiting()){fail("Connection lost; retry draft");return;}
+      if(n<0 && !waiting()){fail("Send lost; retry");return;}
       if(n>0){offset+=size_t(n);sent+=size_t(n);lastProgress=now;}
       return;
     }
     if(stage==Response){
       int n=transport.read(response+replySize,sizeof(response)-replySize-1);
       if(n>0){replySize+=size_t(n);response[replySize]=0;lastProgress=now;}
-      else if(n==0 || !waiting()){fail("No receipt; retry same draft");return;}
+      else if(n==0 || !waiting()){fail("No receipt; retry");return;}
       int status=0;auto reply=am1upload::parseReply(response,replySize,key,status);
       if(reply==am1upload::Accepted){close();stage=Success;}
-      else if(reply==am1upload::Rejected){fail(status==401?"Pairing rejected; draft kept":status==403?"Boxes not paired; draft kept":status==429?"Daily send limit; draft kept":status==507?"Peer queue full; draft kept":status==503?"Relay unavailable; draft kept":"Relay rejected audio; draft kept");}
-      else if(reply==am1upload::Malformed || replySize==sizeof(response)-1)fail("Invalid receipt; draft kept");
+      else if(reply==am1upload::Rejected){fail(status==401?"Pairing rejected":status==403?"Boxes not paired":status==429?"Daily send limit":status==507?"Other inbox full":status==503?"Relay unavailable":"Audio rejected");}
+      else if(reply==am1upload::Malformed || replySize==sizeof(response)-1)fail("Invalid send receipt");
     }
   }
 };

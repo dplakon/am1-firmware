@@ -1,8 +1,10 @@
-AM1_Cloud_S3_UX / Parents / UX revision 2
+am1-firmware / Parents / UX revision 3 / USB export and concise status headers
 ESP32 core 3.3.12
 Target: esp32:esp32:adafruit_feather_esp32s3_nopsram
-Sketch uses 1294821 bytes (61%) of program storage space. Maximum is 2097152 bytes.
-Global variables use 132624 bytes (40%) of dynamic memory, leaving 195056 bytes for local variables. Maximum is 327680 bytes.
+Sketch uses 1296913 bytes (61%) of program storage space. Maximum is 2097152 bytes.
+Global variables use 132824 bytes (40%) of dynamic memory, leaving 194856 bytes for local variables. Maximum is 327680 bytes.
 
-UX, display parity, storage/identity, delete recovery and date metadata tests passed.
-Physical device not flashed. Existing private pairing retained.
+Seven native suites passed. All 162 status literals audited at <=20 characters.
+Maximum-length status visually checked at 320x240.
+USB tests use mocks; physical USB enumeration/copy/eject and hardware operation not yet verified.
+Private pairing retained locally and ignored by Git.

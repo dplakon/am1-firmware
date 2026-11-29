@@ -16,7 +16,13 @@ public:
    s.sub(d.unread()==1?"New message":"New messages");if(!connected)s.text("WI-FI OFF",184,14,2,ScreenStyle::muted,9);
    s.footer("WAKE","","");return;
   }
-  if(d.confirmingDeletion()){
+  if(d.view==USBExport){
+   s.header("DISK > USB");s.title("Read-only USB");s.sub("Copy WAVs from am1-net",112);
+   s.sub("Eject on computer before Done",154);s.footer("DONE","","");return;
+  }
+  if(d.view==DiskMenu){
+   s.header("SETTINGS > DISK");s.choice("Mount USB",64,d.diskItem==0);s.choice("Clear history",100,d.diskItem==1);s.choice("Back",136,d.diskItem==2);s.footer("SEL","BACK","");
+  }else if(d.confirmingDeletion()){
    s.title(d.view==ClearConfirm?"Clear history?":"Delete message?");
    s.choice("Cancel",110,d.confirmChoice==0);s.choice(d.view==ClearConfirm?"Clear history":"Delete message",138,d.confirmChoice==1);
    s.text("Unsent drafts are kept",16,176,2,ScreenStyle::muted);
@@ -25,7 +31,7 @@ public:
    const char* names[]={"Volume","Wi-Fi","Disk","Back"};s.title(names[d.settingsItem]);
    if(d.settingsItem==0){snprintf(b,sizeof(b),"%d%%",d.volumePercent);s.sub(b);}
    if(d.settingsItem==1)s.sub(network);
-   if(d.settingsItem==2){snprintf(b,sizeof(b),"%d / %d messages",d.count,d.capacity);s.sub(b);s.text("Click to clear history",16,148,2,ScreenStyle::muted);}
+   if(d.settingsItem==2){snprintf(b,sizeof(b),"%d / %d messages",d.count,d.capacity);s.sub(b);s.text("Click for disk options",16,148,2,ScreenStyle::muted);}
    s.footer("OPEN","BACK","");
   }else if(d.view==VolumeEdit){
    s.header("SETTINGS > VOLUME");snprintf(b,sizeof(b),"%d%%",d.volumePercent);s.text(b,16,56,5);s.bar(d.volumePercent,123);s.sub("Turn to adjust",148);s.footer("DONE","BACK","");
@@ -54,6 +60,6 @@ public:
     s.footer("SEL","REC",d.playback==Playing?"PAUSE":"PLAY");
    }
   }
-  if(!cardOK)s.notice(cardDetail[0]?cardDetail:cardStatus);else if(!encoderOK)s.notice("Check dial connection");else s.notice(d.notice);
+  if(!cardOK)s.notice(cardDetail[0]?cardDetail:cardStatus);else if(!encoderOK)s.notice("Check dial wiring");else s.notice(d.notice);
  }
 };

@@ -24,9 +24,9 @@ int main(){
  }
  d.view=am1::Contacts;d.record(20);char draft[64];am1store::pathFor(d.draft()->message.id,draft,sizeof(draft));
  auto f=SD.open(draft,FILE_WRITE);uint8_t one=42;f.write(&one,1);f.close();assert(d.finishRecording(1000,draft,21));assert(store.save(d));
- d.view=am1::SettingsMenu;d.settingsItem=2;d.click(22);assert(d.view==am1::ClearConfirm && !d.confirmChoice);
+ d.view=am1::SettingsMenu;d.settingsItem=2;d.click(22);assert(d.view==am1::DiskMenu);d.browse(1,22);d.click(22);assert(d.view==am1::ClearConfirm && !d.confirmChoice);
  d.browse(1,23);d.click(24);assert(d.deleteRequested);d.deleteRequested=false;
- assert(store.eraseHistory(d,true,-1,25));d.cancelDeletion();assert(d.count==0 && d.view==am1::SettingsMenu && d.drafts[0].state==am1::DraftReady && SD.exists(draft));
+ assert(store.eraseHistory(d,true,-1,25));d.cancelDeletion();assert(d.count==0 && d.view==am1::DiskMenu && d.drafts[0].state==am1::DraftReady && SD.exists(draft));
  Storage reboot;am1::Experience r;assert(reboot.begin(r) && r.count==0 && r.nextId==d.nextId && r.drafts[0].state==am1::DraftReady);
  add(r);assert(r.count==1);assert(reboot.save(r)); // Capacity recovered, format unchanged.
  auto retained=r.messages[0];writeBudget=0;assert(!reboot.eraseHistory(r,true,-1,30));assert(r.count==1 && SD.exists(retained.path));writeBudget=-1;

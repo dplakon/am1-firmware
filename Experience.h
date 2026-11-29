@@ -6,7 +6,7 @@
 namespace am1 {
 enum Health { Ready, Offline, Full, Missing, Suspended };
 enum Playback { Idle, Playing, Paused };
-enum View { Contacts, History, SettingsMenu, VolumeEdit, WiFiSettings, DeleteConfirm, ClearConfirm };
+enum View { Contacts, History, SettingsMenu, VolumeEdit, WiFiSettings, DeleteConfirm, ClearConfirm, DiskMenu, USBExport };
 enum DraftState { None, Recording, DraftReady };
 inline int16_t scaleVolume(int16_t sample,int percent) {
   int p=std::max(0,std::min(100,percent));return int16_t(int64_t(sample)*p*p*p/1000000);
@@ -21,9 +21,10 @@ struct Experience {
   int count=0,selectedContact=0,historyRow=0,nextId=100,playbackId=-1,settingsItem=0,volumePercent=50;
   Health health=Ready;Playback playback=Idle;View view=Contacts;
   bool awake=true,externalAudio=true;
+  int diskItem=0;bool usbRequested=false;
   bool deleteRequested=false;int confirmChoice=0,deleteId=-1;
   bool confirmingDeletion() const {return view==DeleteConfirm || view==ClearConfirm;}
-  void cancelDeletion(){view=view==ClearConfirm?SettingsMenu:History;confirmChoice=0;deleteRequested=false;deleteId=-1;}
+  void cancelDeletion(){view=view==ClearConfirm?DiskMenu:History;confirmChoice=0;deleteRequested=false;deleteId=-1;}
   bool finishRequested=false,saving=false;
   bool sendRequested=false,sending=false;
   int sendPercent=0;const char* sendPhase="";
@@ -57,15 +58,17 @@ struct Experience {
     count=0;health=h; // Cloud firmware never seeds demo messages.
     for(int i=0;i<count;i++)messages[i]={i,i%contactCount,durations[i%contactCount],n<10 && i==2,false,i%contactCount,false};
     for(auto &d:drafts)d=Draft{};
-    selectedContact=historyRow=settingsItem=0;view=Contacts;nextId=100;stop();awake=true;deleteRequested=false;confirmChoice=0;deleteId=-1;sendRequested=sending=false;
+    selectedContact=historyRow=settingsItem=diskItem=0;usbRequested=false;view=Contacts;nextId=100;stop();awake=true;deleteRequested=false;confirmChoice=0;deleteId=-1;sendRequested=sending=false;
     lastTick=lastInteraction=lightStart=now;lightCount=unread();notice="";callPhase=0;callStatus="No active call";
   }
   void wake(uint32_t now) {awake=true;lastInteraction=now;notice="";}
-  void sleep() {if(recording())return;if(confirmingDeletion())cancelDeletion();stop();awake=false;}
+  void sleep() {if(recording() || view==USBExport)return;if(confirmingDeletion())cancelDeletion();stop();awake=false;}
   void browse(int delta,uint32_t now) {
     bool asleep=!awake;wake(now);if(asleep)return;
-    if(recording()) {notify("Release REC to finish",now);return;}
+    if(recording()) {notify("Release to finish",now);return;}
     if(confirmingDeletion()){confirmChoice=std::max(0,std::min(1,confirmChoice+delta));return;}
+    if(view==DiskMenu){diskItem=std::max(0,std::min(2,diskItem+delta));return;}
+    if(view==USBExport)return;
     if(view==VolumeEdit) {volumePercent=std::max(0,std::min(100,volumePercent+delta*5));return;}
     if(view==SettingsMenu) {settingsItem=std::max(0,std::min(3,settingsItem+delta));return;}
     if(view==WiFiSettings)return; // Wi-Fi controller owns these inputs.
@@ -81,11 +84,17 @@ struct Experience {
   }
   void click(uint32_t now) {
     bool asleep=!awake;wake(now);if(asleep)return;
-    if(recording()){notify("Release REC to finish",now);return;}
+    if(recording()){notify("Release to finish",now);return;}
     if(confirmingDeletion()){if(confirmChoice==1)deleteRequested=true;else cancelDeletion();return;}
+    if(view==USBExport)return;
+    if(view==DiskMenu){
+      if(diskItem==0){usbRequested=true;return;}
+      if(diskItem==2){view=SettingsMenu;return;}
+      if(!count){notify("History is empty",now);return;}stop();confirmChoice=0;view=ClearConfirm;return;
+    }
     if(view==VolumeEdit){view=SettingsMenu;return;}
     if(view==SettingsMenu){
-      if(settingsItem==2){if(!count){notify("History already empty",now);return;}stop();confirmChoice=0;view=ClearConfirm;return;}
+      if(settingsItem==2){stop();diskItem=0;view=DiskMenu;return;}
       view=settingsItem==0?VolumeEdit:settingsItem==1?WiFiSettings:Contacts;return;
     }
     if(view==WiFiSettings)return;
@@ -93,8 +102,8 @@ struct Experience {
     if(!isContact()){stop();view=SettingsMenu;settingsItem=0;return;}
     auto d=draft();
     if(d->state==DraftReady) {
-      if(health!=Ready){notify("Send unavailable: draft kept",now);return;}
-      if(count>=capacity){notify("History full: draft kept",now);return;}
+      if(health!=Ready){notify("Send unavailable",now);return;}
+      if(count>=capacity){notify("History full",now);return;}
       stop();sendRequested=true;return; // Controller must receive a durable server receipt first.
     }
     stop();historyRow=0;view=History;
@@ -110,6 +119,8 @@ struct Experience {
   void record(uint32_t now) {
     wake(now);
     if(confirmingDeletion()){cancelDeletion();return;}
+    if(view==USBExport)return;
+    if(view==DiskMenu){view=SettingsMenu;return;}
     if(view==History){stop();view=Contacts;return;} // Back only; never starts recording here.
     if(view==VolumeEdit){view=SettingsMenu;return;}
     if(view==SettingsMenu){view=Contacts;return;}
@@ -127,10 +138,10 @@ struct Experience {
     finishRequested=false;saving=false;lastInteraction=now;notify("Recording saved",now);return true;
   }
   void play(uint32_t now) {
-    wake(now);if(recording()){notify("Release REC to finish",now);return;}
-    if(health==Missing){notify("Insert the audio card first",now);return;}
+    wake(now);if(recording()){notify("Release to finish",now);return;}
+    if(health==Missing){notify("Insert SD card",now);return;}
     if(confirmingDeletion())return;
-    auto m=current();if(!m){notify("No received message yet",now);return;}
+    auto m=current();if(!m){notify("No messages yet",now);return;}
     if(playbackId!=m->id || position>=m->duration)position=0;
     playbackId=m->id;playback=playback==Playing?Paused:Playing;
   }

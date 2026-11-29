@@ -30,7 +30,12 @@ public:
   if(*play){c.fillTriangle(230,215,230,229,241,222,white);text(play,247,215,2,white,5);}
  }
  void header(const char* label,uint16_t ink=muted){c.fillRect(0,0,294,48,bg);text(label,16,12,2,ink,23,2);}
- void notice(const char* label){if(*label)header(label,yellow);}
+ void notice(const char* label){
+  if(!*label)return;
+  c.fillRect(0,0,294,48,bg);
+  // All current messages fit; cap future messages to one 20-character line.
+  text(label,16,12,2,yellow,20,1);
+ }
  void choice(const char* label,int y,bool active){text(active?">":" ",16,y,2,white,1);text(label,40,y,2,white,22);}
  static void duration(char* b,uint32_t ms){snprintf(b,12,"%lu:%02lu",(unsigned long)(ms/60000),(unsigned long)(ms/1000%60));}
 };

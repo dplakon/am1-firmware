@@ -37,23 +37,23 @@ public:
   }
   bool begin(am1::Experience& d){
     ready=false;
-    if(!SD.exists("/am1-net") && !SD.mkdir("/am1-net")){error="Cannot create SD folder";return false;}
+    if(!SD.exists("/am1-net") && !SD.mkdir("/am1-net")){error="SD folder error";return false;}
     uint32_t gens[2]={};bool valid[2]={};
     valid[0]=readSlot(0,gens[0]);valid[1]=readSlot(1,gens[1]);
     if(valid[0] || valid[1]){
       active=valid[1] && (!valid[0] || am1store::newer(gens[1],gens[0]))?1:0;
-      if(!readSlot(active,generation)){error="Cannot read saved state";return false;}
+      if(!readSlot(active,generation)){error="Cannot read history";return false;}
       d=recovered;for(int i=0;i<d.count;i++)d.messages[i].eventTime=readDate(d.messages[i].path);lastPayloadCRC=am1wav::u32(bytes+16);ready=true;return true;
     }
     // Do not overwrite unreadable saved state with a blank database.
-    if(SD.exists(slots[0]) || SD.exists(slots[1])){error="State damaged: see README";return false;}
+    if(SD.exists(slots[0]) || SD.exists(slots[1])){error="History damaged";return false;}
     d.reset(0,am1::Ready,millis());
     ready=true;if(!save(d)){ready=false;return false;}return true;
   }
   bool save(const am1::Experience& d,bool force=false){
     if(!ready){error="SD state unavailable";return false;}
     size_t n=am1store::encode(d,generation+1,bytes);
-    if(!n){error="Cannot save invalid state";return false;}
+    if(!n){error="Invalid saved state";return false;}
     uint32_t fingerprint=am1wav::u32(bytes+16);
     if(!force && active>=0 && fingerprint==lastPayloadCRC)return true;
     int target=active==0?1:0;File f=SD.open(slots[target],FILE_WRITE);
@@ -80,17 +80,17 @@ public:
     for(int i=0;i<d.count;i++){
       const auto& m=d.messages[i];
       if(!all && m.id!=id){recovered.messages[kept++]=m;continue;}
-      if(!am1store::validMessage(m)){error="Invalid message; delete stopped";return false;}
+      if(!am1store::validMessage(m)){error="Delete blocked";return false;}
       ++removed;
       if(!m.outgoing && !wasDeleted(m.path)){
         char marker[80];snprintf(marker,sizeof(marker),"%s.deleted",m.path);
         File f=SD.open(marker,FILE_WRITE);
-        if(!f){error="Cannot save delete receipt";return false;}
+        if(!f){error="Delete save failed";return false;}
         bool ok=f.write(reinterpret_cast<const uint8_t*>("AM1-DELETED\n"),12)==12;f.flush();f.close();
-        if(!ok || !wasDeleted(m.path)){error="Delete receipt failed";return false;}
+        if(!ok || !wasDeleted(m.path)){error="Delete save failed";return false;}
       }
     }
-    if(!removed){error="Message no longer in history";return false;}
+    if(!removed){error="Message not found";return false;}
     recovered.count=kept;recovered.stop();
     recovered.historyRow=std::max(0,std::min(d.historyRow,recovered.historyCount(d.selectedContact)-1));
     recovered.lightCount=recovered.unread();recovered.lightStart=now;
@@ -107,7 +107,7 @@ public:
         if(!shared && SD.exists(m.path) && !SD.remove(m.path))clean=false;
       }
     }
-    d=recovered;error=clean?"":"History cleared; some files kept";
+    d=recovered;error=clean?"":"Some files kept";
     return true;
   }
   int unusedId(int start){
@@ -119,7 +119,7 @@ public:
   }
   bool writeRecording(int id,const int16_t* pcm,uint32_t frames,uint32_t rate,char* path,size_t pathSize){
     am1store::pathFor(id,path,pathSize);char temp[72];snprintf(temp,sizeof(temp),"%s.part",path);
-    if(SD.exists(path) || SD.exists(temp)){error="Recording name in use";return false;}
+    if(SD.exists(path) || SD.exists(temp)){error="Audio name in use";return false;}
     File f=SD.open(temp,FILE_WRITE);if(!f){error="Cannot create WAV";return false;}
     uint8_t h[44];am1wav::header(h,rate,frames);bool ok=f.write(h,44)==44;
     const uint8_t* p=reinterpret_cast<const uint8_t*>(pcm);size_t remaining=size_t(frames)*2;
@@ -127,7 +127,7 @@ public:
     f.flush();f.close();
     f=SD.open(temp,FILE_READ);am1wav::Info info;size_t got=f?f.read(h,44):0;
     ok=ok && f && am1wav::parse(h,got,f.size(),info) && info.frames==frames && info.rate==rate;f.close();
-    if(!ok){error="WAV write failed; draft kept";return false;}
+    if(!ok){error="Audio write failed";return false;}
     if(!SD.rename(temp,path)){error="WAV finalize failed";return false;}
     error="";return true;
   }

@@ -22,7 +22,7 @@ class WiFiSettings {
     WiFi.setAutoReconnect(false); // Reconnect only when audio is idle.
     radioStarted=WiFi.mode(WIFI_STA);
     if(radioStarted){WiFi.setAutoReconnect(false);WiFi.setScanTimeout(12000);}
-    else model.notice="Wi-Fi could not start; reset device";
+    else model.notice="Restart for Wi-Fi";
     return radioStarted;
   }
   void stopScan(){
@@ -36,7 +36,7 @@ class WiFiSettings {
     am1wifi::wipe(attempt);
   }
   void beginAttempt(const am1wifi::Credentials& credentials,bool userRequest,uint32_t now){
-    if(!credentials.valid()){model.notice="Saved Wi-Fi details are invalid";model.page=am1wifi::Home;return;}
+    if(!credentials.valid()){model.notice="Re-enter Wi-Fi";model.page=am1wifi::Home;return;}
     disconnect(now);
     if(!startRadio()){model.page=am1wifi::Home;return;}
     attempt=credentials;manual=userRequest;attemptStart=now;launched=false;
@@ -53,7 +53,7 @@ class WiFiSettings {
   }
   void failed(uint32_t now){
     disconnect(now);
-    model.notice="Check password, signal, and 2.4 GHz";
+    model.notice="Check Wi-Fi setup";
     if(manual)model.page=am1wifi::JoinError;
     Serial.println("Wi-Fi connection failed or timed out; previous saved network retained.");
   }
@@ -75,7 +75,7 @@ public:
     }else am1wifi::wipe(saved);
     startRadio();lastRetry=now;
     if(model.hasSaved)beginAttempt(saved,false,now);
-    if(!preferencesOK)model.notice="Wi-Fi storage unavailable; reset device";
+    if(!preferencesOK)model.notice="Wi-Fi save error";
   }
   const char* label() const {return model.connected?"Wi-Fi connected":model.connecting?"Wi-Fi joining":"Wi-Fi offline";}
   // If audio starts while a boot/retry attempt is pending, suspend that attempt.
@@ -92,17 +92,17 @@ public:
       if(model.connecting)disconnect(now);
       stopScan();model.scanning=true;scanStart=now;
       if(!startRadio() || WiFi.scanNetworks(true,false,false,120)==WIFI_SCAN_FAILED){
-        model.scanning=false;model.notice="Scan failed; select Scan again";
+        model.scanning=false;model.notice="Scan failed; retry";
       }
     }else if(request==Join){beginAttempt(model.candidate,true,now);}
     else if(request==Reconnect){model.candidate=saved;beginAttempt(saved,true,now);}
     else if(request==Disconnect || request==CancelJoin){
       disconnect(now);autoEnabled=false;model.page=Home;wipe(model.candidate);
-      model.notice=request==Disconnect?"Disconnected; saved network kept":"Connection canceled";
+      model.notice=request==Disconnect?"Wi-Fi disconnected":"Connection canceled";
     }else if(request==CancelScan){stopScan();}
     else if(request==Forget){
       if(!preferencesOK || (preferences.isKey("network") && !preferences.remove("network"))){
-        model.notice="Could not forget; saved network kept";
+        model.notice="Forget failed";
       }else{
         disconnect(now);autoEnabled=false;model.hasSaved=false;model.savedSSID[0]=model.activeSSID[0]=0;
         wipe(saved);wipe(model.candidate);model.notice="Network forgotten";
@@ -115,8 +115,8 @@ public:
         // Arduino's scan accessors take uint8_t indexes.
         for(int i=0;i<std::min(n,256);i++)model.addNetwork(WiFi.SSID(i).c_str(),WiFi.RSSI(i),security(WiFi.encryptionType(i)));
         WiFi.scanDelete();model.scanning=false;
-        model.notice=model.count?"Turn dial; click to choose":"No networks found; try Scan again";
-      }else if(n==WIFI_SCAN_FAILED || now-scanStart>=12000){stopScan();model.notice="Scan failed; select Scan again";}
+        model.notice=model.count?"Turn dial to choose":"No networks found";
+      }else if(n==WIFI_SCAN_FAILED || now-scanStart>=12000){stopScan();model.notice="Scan failed; retry";}
     }
     if(model.connecting){
       // Allow the old AP to disconnect before changing credentials; avoid the
@@ -128,7 +128,7 @@ public:
       if(launched && WiFi.status()==WL_CONNECTED && WiFi.SSID()==attempt.ssid){
         model.connecting=false;model.connected=true;autoEnabled=true;
         am1wifi::copy(model.ip,WiFi.localIP().toString().c_str());model.rssi=WiFi.RSSI();
-        bool stored=saveConnected();model.notice=stored?"Connected to router; network saved":"Connected; NOT saved. Try again.";
+        bool stored=saveConnected();model.notice=stored?"Wi-Fi saved":"Online; save failed";
         if(manual)model.page=Home;
         wipe(attempt);wipe(model.candidate);lastRetry=now;
         Serial.printf("Wi-Fi connected. IP: %s. %s\n",model.ip,stored?"Network saved.":"Credential save failed.");
@@ -136,7 +136,7 @@ public:
     }else if(now-lastPoll>=1000){
       lastPoll=now;
       if(model.connected){
-        if(WiFi.status()!=WL_CONNECTED){model.connected=false;model.ip[0]=0;lastRetry=now;model.notice="Connection lost; will retry when idle";}
+        if(WiFi.status()!=WL_CONNECTED){model.connected=false;model.ip[0]=0;lastRetry=now;model.notice="Wi-Fi lost; retrying";}
         else{model.rssi=WiFi.RSSI();am1wifi::copy(model.ip,WiFi.localIP().toString().c_str());}
       }
     }
