@@ -104,7 +104,7 @@ void drawScreen(uint32_t now){
 void drawBand(){
   canvas.beginBand(displayRow);
   if(screenDevice.view==am1::WiFiSettings && screenDevice.awake)wifiUI.draw(screenWiFi,screenTime);
-  else ui.draw(screenDevice,screenTime,screenEncoder,screenCard,screenNetwork,screenSDStatus,screenSDDetail);
+  else ui.draw(screenDevice,screenTime,screenEncoder,screenCard,screenNetwork,screenSDStatus,screenSDDetail,displayRow,displayRow+DisplayCanvas::bandRows);
   tft.drawRGBBitmap(0,displayRow,canvas.getBuffer(),320,DisplayCanvas::bandRows);
   displayRow+=DisplayCanvas::bandRows;
 }
@@ -263,7 +263,7 @@ void printSDStatus(){
 void help(){
   Serial.println("AM-1 S3 FeatherWing: voice recording, WAV playback, and private HTTPS relay.");
   Serial.println("[ / ] scroll, p play/pause, c record/finish/back, k dial click, z sleep, w wake, s SD status, ? help.");
-  Serial.println("Hold Record to capture; release to finish. Limit 20 seconds. Hold again to retry.");
+  Serial.println("Hold Record to capture; release to finish. Limit 60 seconds. Hold again to retry.");
   Serial.println("Settings > Wi-Fi: scan, enter password with dial, Play to connect. Record changes keyboard case/group.");
   Serial.println("Unread received messages: soft bleep on arrival and every minute while idle. Volume 0 mutes it.");
   Serial.println("Settings > Disk > Mount USB exports read-only SD. Eject on computer, then dial Done (serial k). Audio/messaging pause during export.");
@@ -304,7 +304,7 @@ void setup(){
   tft.setCursor(12,16);tft.println("AM-1");
   tft.setTextSize(1);tft.setTextColor(ILI9341_WHITE);
   tft.setCursor(12,52);tft.println("Starting display, card and controls...");
-  Serial.printf("AM-1 S3 FeatherWing UX r4 SD storage. Flash: %u; free internal RAM: %u; largest block: %u\n",
+  Serial.printf("AM-1 S3 FeatherWing UX r5 60-second audio. Flash: %u; free internal RAM: %u; largest block: %u\n",
                 ESP.getFlashChipSize(),unsigned(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)),
                 unsigned(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL)));
   pinMode(board::qtPower,OUTPUT);digitalWrite(board::qtPower,HIGH);delay(100);

@@ -35,7 +35,7 @@ public:
   }
   bool append(const int16_t* pcm,size_t count){
     if(failed || !file)return false;
-    if(count>640000u-received)return fail("Recording too long");
+    if(received>am1audio::maxFrames || count>am1audio::maxFrames-received)return fail("Recording too long");
     for(size_t i=0;i<count;i++){
       if(tailCount==fadeFrames){if(!emit(tail[head]))return false;head=(head+1)%fadeFrames;--tailCount;}
       int32_t sample=pcm[i];

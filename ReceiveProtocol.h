@@ -1,4 +1,5 @@
 #pragma once
+#include "AudioLimits.h"
 #include <cstdio>
 #include <cstring>
 #include <cstdint>
@@ -34,7 +35,7 @@ inline bool parse(char* text,Header& h){
       else if(flag==16){if(!hex(value,8))return false;unsigned c=0;if(sscanf(value,"%x",&c)!=1)return false;h.crc=c;}
       else{
         size_t v=0;if(!*value)return false;
-        for(const char* p=value;*p;p++){if(*p<'0' || *p>'9')return false;v=v*10+size_t(*p-'0');if(v>1280044)return false;}
+        for(const char* p=value;*p;p++){if(*p<'0' || *p>'9')return false;v=v*10+size_t(*p-'0');if(v>am1audio::maxWavBytes)return false;}
         if(flag==1)h.length=v;else if(flag==4){if(v>0)return false;h.contact=int(v);}else h.duration=uint32_t(v);
       }
     }
@@ -45,6 +46,6 @@ inline bool parse(char* text,Header& h){
   if(h.status!=200)return false;
   // ACK bodies have no audio metadata. The caller validates the exact receipt.
   if(seen==1)return h.length<=96;
-  return seen==31 && h.length>=32044 && h.length<=1280044 && h.duration>=500 && h.duration<=20000;
+  return seen==31 && h.length>=32044 && h.length<=am1audio::maxWavBytes && h.duration>=500 && h.duration<=am1audio::maxDurationMs;
 }
 }

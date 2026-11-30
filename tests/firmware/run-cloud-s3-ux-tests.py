@@ -11,7 +11,7 @@ gfx=args.libraries/'Adafruit_GFX_Library'
 if not (gfx/'Adafruit_GFX.cpp').exists():gfx=gfx/'src'
 if not (gfx/'Adafruit_GFX.cpp').exists():parser.error('Adafruit GFX source not found; pass --libraries pointing to your Arduino libraries directory')
 with tempfile.TemporaryDirectory() as tmp:
- for name in ['cloud-s3-ux-test','cloud-s3-ux-display-test','cloud-state-test','cloud-delete-test','cloud-s3-dates-test','usb-blocks-test','usb-drive-test','card-storage-test']:
+ for name in ['cloud-s3-ux-test','cloud-s3-ux-display-test','cloud-state-test','cloud-delete-test','cloud-s3-dates-test','usb-blocks-test','usb-drive-test','card-storage-test','long-audio-test']:
   source=Path(tmp)/(name+'.cpp')
   source.write_text((tests/(name+'.cpp')).read_text().replace('#include "../../', '#include "'+str(fw)+'/'))
   binary=Path(tmp)/name

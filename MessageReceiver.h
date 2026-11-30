@@ -101,7 +101,7 @@ public:
   void service(uint32_t now,am1::Experience& d,Storage& storage,bool allowed){
     if(!allowed || !storage.ready){if(busy())suspend(now);return;}
     if(stage==Idle){if(!polled || now-lastPoll>=(failure[0]?30000u:15000u))start(ackKey[0],now);return;}
-    if(now-started>90000 || now-progress>20000){fail("Receive timed out",now);return;}
+    if(now-started>am1audio::transferTimeoutMs || now-progress>20000){fail("Receive timed out",now);return;}
     if(stage==Connect){
       if(now-started>15000){fail("Relay timed out",now);return;}
       int ready=transport.connect();

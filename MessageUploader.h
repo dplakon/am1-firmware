@@ -1,4 +1,5 @@
 #pragma once
+#include "AudioLimits.h"
 #include <SD.h>
 #include "RelayTransport.h"
 #include "DeviceIdentity.h"
@@ -48,14 +49,14 @@ public:
     for(const char* p=token;*p;p++)if(!strchr("0123456789abcdef",*p)){fail("Pairing key invalid");return false;}
     strcpy(auth,token);strcpy(deviceId,device);strcpy(peerId,peer);strcpy(hostIP,host);port=targetPort;
     file=SD.open(draft.path,FILE_READ);uint8_t h[44];am1wav::Info info;size_t got=file?file.read(h,44):0;total=file?file.size():0;
-    if(!file || !am1wav::parse(h,got,total,info) || info.rate!=32000 || info.frames<16000 || info.frames>640000 || !file.seek(0)){
+    if(!file || !am1wav::parse(h,got,total,info) || info.rate!=32000 || info.frames<16000 || info.frames>am1audio::maxFrames || !file.seek(0)){
       fail("Audio unavailable");return false;
     }
     stage=Hash;return true;
   }
   void service(uint32_t now){
     if(!busy())return;
-    if(now-started>90000 || now-lastProgress>20000){fail("Send timed out");return;}
+    if(now-started>am1audio::transferTimeoutMs || now-lastProgress>20000){fail("Send timed out");return;}
     if(stage==Hash){
       size_t n=file.read(chunk,sizeof(chunk));
       if(n){crc=am1upload::crcUpdate(crc,chunk,n);buffered+=n;lastProgress=now;return;}

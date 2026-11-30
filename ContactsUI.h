@@ -1,19 +1,22 @@
 #pragma once
 #include "ScreenStyle.h"
 #include "Experience.h"
+#include "AudioLimits.h"
+#include "IdleShapes.h"
 #include <time.h>
 #include <ctype.h>
 class ContactsUI {
  ScreenStyle s;
 public:
  explicit ContactsUI(Adafruit_GFX& c):s(c){}
- void draw(am1::Experience& d,uint32_t now,bool encoderOK,bool cardOK,const char* network="",const char* cardStatus="Check SD",const char* cardDetail=""){
+ void draw(am1::Experience& d,uint32_t now,bool encoderOK,bool cardOK,const char* network="",const char* cardStatus="Check SD",const char* cardDetail="",int clipTop=0,int clipBottom=240){
   using namespace am1;char b[96],a[12],z[12];auto draft=d.draft();auto m=d.current();
   bool connected=strstr(network,"connected") && !strstr(network,"disconnected");
   s.start(!d.awake?"AM-1":d.confirmingDeletion()?"CONFIRM":d.view==History?"HISTORY":d.view==Contacts && d.isContact()?"CONTACTS":"SETTINGS",connected);
   if(!d.awake){
-   if(d.unread()==0 || now%1600<1100){snprintf(b,sizeof(b),"%d",d.unread());s.text(b,16,52,5);}
-   s.sub(d.unread()==1?"New message":"New messages");if(!connected)s.text("WI-FI OFF",184,14,2,ScreenStyle::muted,9);
+   if(d.unread()==0){IdleShapes::draw(s.c,now,clipTop,clipBottom);s.text("No new messages",70,180,2,ScreenStyle::muted,15);}
+   else{if(now%1600<1100){snprintf(b,sizeof(b),"%d",d.unread());s.text(b,16,52,5);}s.sub(d.unread()==1?"New message":"New messages");}
+   if(!connected)s.text("WI-FI OFF",184,14,2,ScreenStyle::muted,9);
    s.footer("WAKE","","");return;
   }
   if(d.view==USBExport){
@@ -52,7 +55,7 @@ public:
    bool recording=draft && draft->state==Recording,ready=draft && draft->state==DraftReady;
    s.header(recording?"RECORDING":ready?(d.sending?"SENDING":"DRAFT"):"CONTACTS");
    s.title(d.names[d.selectedContact]);
-   if(recording){ScreenStyle::duration(a,d.recordedMs);snprintf(b,sizeof(b),"%s / 0:20",a);s.sub(b);s.bar(d.micLevel,144,d.micClipped?ScreenStyle::red:ScreenStyle::green);s.text(d.micClipped?"CLIPPING":"MIC LEVEL",16,159,1,ScreenStyle::muted);s.footer("","","");s.c.fillCircle(22,222,7,ScreenStyle::red);s.text(d.saving?"SAVING":"RELEASE TO FINISH",38,215,2,ScreenStyle::white,22);}
+   if(recording){ScreenStyle::duration(a,d.recordedMs);ScreenStyle::duration(z,am1audio::maxDurationMs);snprintf(b,sizeof(b),"%s / %s",a,z);s.sub(b);s.bar(d.micLevel,144,d.micClipped?ScreenStyle::red:ScreenStyle::green);s.text(d.micClipped?"CLIPPING":"MIC LEVEL",16,159,1,ScreenStyle::muted);s.footer("","","");s.c.fillCircle(22,222,7,ScreenStyle::red);s.text(d.saving?"SAVING":"RELEASE TO FINISH",38,215,2,ScreenStyle::white,22);}
    else if(ready){ScreenStyle::duration(a,d.playback==Idle?0:d.position);ScreenStyle::duration(z,draft->message.duration);snprintf(b,sizeof(b),"%s / %s",a,z);s.sub(b);if(d.sending){s.bar(d.sendPercent,146);s.footer("","CANCEL","");}else{s.text(d.playback==Playing?"PREVIEWING":"Ready to send",16,148,2,ScreenStyle::muted);s.footer("SEND","RETRY",d.playback==Playing?"PAUSE":"PLAY");}}
    else{int unread=d.unread(),heard=d.received()-unread;
     int heardX=16,heardY=113;

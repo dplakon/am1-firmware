@@ -2,13 +2,14 @@
 
 AM-1 is a small voice-message box for family communication. Turn the dial to choose a contact, hold Record to speak, preview the draft, and click the dial to send it. Messages travel through an authenticated HTTPS relay and are saved on the device’s SD card for playback.
 
-This repository contains the **ESP32-S3 Feather + 2.4-inch TFT FeatherWing firmware**, currently revision 4. The current configuration is the **Parents** box, paired with **Cecilia**. The original ESP32 Feather V2 box and the relay server are separate projects; this sketch does not target that board or deploy the server.
+This repository contains the **ESP32-S3 Feather + 2.4-inch TFT FeatherWing firmware**, currently revision 5. The current configuration is the **Parents** box, paired with **Cecilia**. Both boxes now use ESP32-S3 hardware. Keep each box’s own private pairing configuration when building; the older ESP32 Feather V2 sketches and relay server remain separate projects. This sketch does not deploy the server.
 
 ## Device features
 
-- Real microphone recording and speaker playback: mono, 32 kHz, 16-bit PCM WAV, up to 20 seconds per recording.
+- Real microphone recording and speaker playback: mono, 32 kHz, 16-bit PCM WAV, up to 60 seconds per recording.
 - Draft preview, retry and send. Failed sends keep the draft; very short or failed recordings preserve the previous draft.
 - One contact or history item per screen, large monospaced text, and status messages limited to 20 characters on one header line.
+- When asleep with no unread messages, a coral ring, mint ball and pink rounded block gently animate using the marketing film's shapes. New messages restore the large unread count; the dial wakes the box as before.
 - Message history with send/receipt dates, heard/unheard counts, individual deletion and clear history.
 - Automatic playback of remaining unheard messages after the latest received message.
 - On-device Wi-Fi selection and password entry, saved credentials, reconnect, and volume control.
@@ -95,7 +96,7 @@ The relay must recognize that identity, token and pairing. Relay provisioning ha
 
 ### Upgrading existing storage
 
-**Back up the SD card before installing revision 4.** On first boot, the firmware imports the verified old message index, drafts, dates and volume into the SD-backed catalog. Old index files are retained as migration backups, but are not updated afterward. Older firmware will not see subsequent messages or deletions; use the pre-upgrade backup if rolling back.
+**Back up the SD card before installing revision 5.** On first boot, the firmware imports the verified old message index, drafts, dates and volume into the SD-backed catalog. Old index files are retained as migration backups, but are not updated afterward. Older firmware will not see subsequent messages or deletions; use the pre-upgrade backup if rolling back.
 
 The firmware does not automatically format a card, import orphan WAV files, or reset a damaged index.
 
@@ -112,7 +113,7 @@ The firmware does not automatically format a card, import orphan WAV files, or r
 | Confirmation | Choose item using the caret | Confirm selection | Cancel | — |
 | USB drive | — | Done after ejecting on computer | — | — |
 
-A recording shorter than 0.5 seconds is discarded. Recording stops automatically at 20 seconds. Browsing, recording or opening history stops the contact autoplay sequence. Delete confirmations initially select Cancel. Clear history preserves unsent drafts.
+A recording shorter than 0.5 seconds is discarded. Recording stops automatically at 60 seconds. Browsing, recording or opening history stops the contact autoplay sequence. Delete confirmations initially select Cancel. Clear history preserves unsent drafts.
 
 ### Wi-Fi
 
@@ -136,7 +137,7 @@ An SD card with a damaged app index can still be exported for file recovery. See
 
 History uses an append-only catalog on the card, with four cached records and a frozen display snapshot in RAM. It does not allocate a larger array as history grows or require PSRAM. Disk settings shows message count and actual free filesystem space in MiB, labelled MB. Startup scans the catalog and sequential browsing reuses its position; very large histories take longer to scan or clear.
 
-Admission checks use actual free space, a **64 KiB safety reserve**, and metadata allowance. Starting a recording requires room for the full 20-second WAV, about 1.28 MB; receiving checks the incoming WAV’s actual size. When space runs out, existing audio remains available, drafts are retained, and incoming messages stay on the relay. Deleting audio frees space for later messages.
+Admission checks use actual free space, a **64 KiB safety reserve**, and metadata allowance. Starting a recording requires room for the full 60-second WAV, about 3.84 MB; receiving checks the incoming WAV’s actual size. When space runs out, existing audio remains available, drafts are retained, and incoming messages stay on the relay. Deleting audio frees space for later messages.
 
 Files under `/am1-net/`:
 
@@ -167,6 +168,7 @@ Date labels show local relay-acceptance time for sent messages and local receipt
 | `BoardConfig.h`, `ContactConfig.h` | Hardware constants and peer display label |
 | `Experience.h` | UX state, draft/history navigation and playback sequencing |
 | `ContactsUI.h`, `WiFiUI.h`, `ScreenStyle.h` | Screens, typography, controls and short status headers |
+| `IdleShapes.h` | Procedurally shaded campaign shapes for the empty sleep screen; no image assets or extra framebuffer |
 | `DisplayCanvas.h` | Eight-row RGB565 rendering buffer, 5,120 bytes |
 | `Storage.h` | Card-backed catalog, checkpoints, receipts and migration orchestration |
 | `LegacyStorage.h`, `Manifest.h` | Legacy index reader/import support and metadata encoding |
@@ -219,7 +221,11 @@ python3 tests/firmware/run-cloud-s3-ux-tests.py \
 
 Change `--libraries` to your Arduino sketchbook’s `libraries` directory. It defaults to `~/Maker/libraries` and supports both root-level and `src/` GFX layouts. Tests build into temporary directories and do not modify a real SD card.
 
-The eight suites cover UX/playback, display-band parity, persistent state/identity, deletion/recovery, dates, USB block boundaries, USB lifecycle/read-only behavior, and SD-backed history. Storage coverage includes 2,026 messages, migration retry, browsing both ways, restart, free-space rejection, partial writes, heard-save failures, duplicate delivery, interrupted clear, frozen frames and corrupt-index rejection.
+The nine suites cover UX/playback, display-band parity, persistent state/identity, deletion/recovery, dates, USB block boundaries, USB lifecycle/read-only behavior, SD-backed history, and one-minute streaming WAV limits. Storage coverage includes 2,026 messages, migration retry, browsing both ways, restart, free-space rejection, partial writes, heard-save failures, duplicate delivery, interrupted clear, frozen frames and corrupt-index rejection.
+
+The display suite also checks the empty sleep animation at several poses, its 12-second loop, band clipping, and absence on awake/unread screens. [Animated preview](docs/idle-shapes-preview.gif) comes from the actual C++ renderer at the existing 150 ms display cadence. Animation uses the frozen frame timestamp and the existing eight-row buffer; each band calculates only its visible shaded pixels. It does not access SD, allocate memory or change audio/network scheduling. Physical frame timing still needs checking on a box.
+
+The sibling relay project’s `npm test` also runs `tests/firmware/relay-client.cpp` over local HTTPS against the real relay handler and a temporary database, including a full one-minute message and failed-transfer recovery. It requires Node 22 and OpenSSL development headers; it never contacts production.
 
 For UI edits, keep important text readable at 320×240, status phrases at **20 characters or fewer**, and rendering independent of filesystem access during USB export. For storage or transport edits, preserve the rule that incoming messages are acknowledged only after a verified durable commit.
 
@@ -244,3 +250,11 @@ During USB export, only `k` acts on serial input. Boot logs report SD mount atte
 The sketch compiles for the target board, and the native tests pass. They use mocked SD, USB and other hardware interfaces; they do not establish physical USB host compatibility, microphone timing, card performance, live relay delivery or power-loss behavior.
 
 Before treating a build as ready for the boxes, test record → preview → send → receive → play, reconnect Wi-Fi, reboot with a draft and history, delete messages, and copy a WAV over USB followed by eject/Done. Verify normal messaging resumes afterward. Use a backed-up test card for migration or interrupted-power checks. The [earlier UX preview](docs/ux-r2-preview.png) illustrates the visual direction; current firmware includes later header and storage changes.
+
+## Recording duration (revision 5)
+
+Both S3 boxes support recordings up to 60 seconds at the existing 32 kHz / 16-bit mono quality. The maximum WAV is 3,840,044 bytes, below the relay's standard 4.5 MB request/response ceiling. Capture still streams to SD through the same bounded queue; longer recordings do not require PSRAM or a larger capture buffer. `AudioLimits.h` defines the shared recording, storage validation and protocol limits, and the timer displays `1:00`.
+
+The card must have room for a full one-minute WAV plus the existing reserve and metadata allowance before capture starts. The full transfer timeout is three minutes; a stalled connection still times out after 20 seconds. The relay and both boxes must be updated to accept one-minute messages. Old 20-second messages remain supported. Keep each box's private pairing configuration when flashing.
+
+The prepared relay update is in `../relay/`. It has **not been deployed**. See that project’s README for the database migration and deployment order. Until then, keep sent recordings within the existing 20-second relay limit.

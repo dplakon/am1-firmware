@@ -1,4 +1,5 @@
 #pragma once
+#include "AudioLimits.h"
 #include "Experience.h"
 #include "Wav.h"
 #include "ReceiveProtocol.h"
@@ -12,7 +13,7 @@ inline bool newer(uint32_t a,uint32_t b){return int32_t(a-b)>0;}
 inline void pathFor(int id,char* out,size_t n){snprintf(out,n,"/am1-net/rec-%08d.wav",id);}
 inline bool validMessage(const am1::Message& m){
   if(m.id<0 || m.id>2000000000 || m.sample<0 || m.sample>=am1::Experience::contactCount || m.contact<0 || m.contact>=am1::Experience::contactCount ||
-     !m.duration || m.duration>20000 || !memchr(m.path,0,sizeof(m.path)))return false;
+     !m.duration || m.duration>am1audio::maxDurationMs || !memchr(m.path,0,sizeof(m.path)))return false;
   if(!m.path[0])return false; // Real recordings only.
   if(!m.outgoing)return am1receive::validPath(m.path);
   char expected[64];pathFor(m.id,expected,sizeof(expected));return m.outgoing && strcmp(m.path,expected)==0;
