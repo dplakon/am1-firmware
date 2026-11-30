@@ -9,7 +9,7 @@ This repository contains the **ESP32-S3 Feather + 2.4-inch TFT FeatherWing firmw
 - Real microphone recording and speaker playback: mono, 32 kHz, 16-bit PCM WAV, up to 60 seconds per recording.
 - Draft preview, retry and send. Failed sends keep the draft; very short or failed recordings preserve the previous draft.
 - One contact or history item per screen, large monospaced text, and status messages limited to 20 characters on one header line.
-- When asleep with no unread messages, a coral ring, mint ball and pink rounded block gently animate using the marketing film's shapes. New messages restore the large unread count; the dial wakes the box as before.
+- When asleep with no unread messages, a blue ring, red ball and white triangular pyramid gently animate, matching the dial, record and play controls in the marketing film's style. New messages restore the large unread count; the dial wakes the box as before.
 - Message history with send/receipt dates, heard/unheard counts, individual deletion and clear history.
 - Automatic playback of remaining unheard messages after the latest received message.
 - On-device Wi-Fi selection and password entry, saved credentials, reconnect, and volume control.

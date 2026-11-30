@@ -4,8 +4,8 @@
 #include <cmath>
 #include <stdint.h>
 
-// The campaign's coral ring, mint ball and bubblegum rounded block, rendered
-// procedurally. No bitmap, allocation, SD access or mutable animation state.
+// Procedural campaign-style shapes matching the dial, record and play controls.
+// No bitmap, allocation, SD access or mutable animation state.
 // Clip to the current display band so each shaded pixel is calculated once.
 class IdleShapes {
  static constexpr float tau=6.28318530718f;
@@ -26,7 +26,7 @@ class IdleShapes {
  static void ball(Adafruit_GFX& c,int x,int y,int radius,int top,int bottom){
   raster(c,x,y,radius,radius,top,bottom,[&](float u,float v,uint16_t& out){
    float nx=u/radius,ny=v/radius,z2=1-nx*nx-ny*ny;if(z2<0)return false;
-   out=shade({.48f,.91f,.74f},light(nx,ny,std::sqrt(z2)));return true;
+   out=shade({1,.20f,.14f},light(nx,ny,std::sqrt(z2)));return true;
   });
  }
  static void ring(Adafruit_GFX& c,int x,int y,float tilt,float turn,int top,int bottom){
@@ -35,20 +35,22 @@ class IdleShapes {
    float a=(cs*u+sn*v)/tilt,b=-sn*u+cs*v;
    float r=std::sqrt(a*a+b*b),tube=r-24;if(std::fabs(tube)>8 || r<1)return false;
    float radial=tube/8,nx=radial*a/r,ny=radial*b/r,nz=std::sqrt(std::max(0.0f,1-radial*radial));
-   out=shade({1,.43f,.34f},light(cs*nx-sn*ny,sn*nx+cs*ny,nz));return true;
+   out=shade({.16f,.38f,1},light(cs*nx-sn*ny,sn*nx+cs*ny,nz));return true;
   });
  }
- static void block(Adafruit_GFX& c,int x,int y,float turn,int top,int bottom){
+ static void pyramid(Adafruit_GFX& c,int x,int y,float turn,int top,int bottom){
   float cs=std::cos(turn),sn=std::sin(turn);
-  raster(c,x,y,39,39,top,bottom,[&](float u,float v,uint16_t& out){
+  // A raised triangular pyramid: barycentric coordinates define its silhouette
+  // and three planar faces. Keep its tip pointing right, like the Play control.
+  float nx[3]={-39.0f/49,39.0f/98,39.0f/98};
+  float ny[3]={0,39.0f/56,-39.0f/56};
+  uint16_t colors[3];
+  for(int i=0;i<3;++i){float length=std::sqrt(nx[i]*nx[i]+ny[i]*ny[i]+1);colors[i]=shade({1,1,1},light((cs*nx[i]-sn*ny[i])/length,(sn*nx[i]+cs*ny[i])/length,1/length));}
+  raster(c,x,y,36,36,top,bottom,[&](float u,float v,uint16_t& out){
    float a=cs*u+sn*v,b=-sn*u+cs*v;
-   float qx=std::fabs(a)-16,qy=std::fabs(b)-16;
-   float dx=std::max(qx,0.0f),dy=std::max(qy,0.0f),edge=std::sqrt(dx*dx+dy*dy);
-   float distance=edge+std::min(std::max(qx,qy),0.0f)-8;
-   if(distance>0)return false;
-   float nx=0,ny=0,nz=1;
-   if(edge>0){nx=std::copysign(dx/8,a);ny=std::copysign(dy/8,b);nz=std::sqrt(std::max(0.0f,1-nx*nx-ny*ny));}
-   out=shade({1,.57f,.74f},light(cs*nx-sn*ny,sn*nx+cs*ny,nz));return true;
+   float tip=(a+20)/49,upper=(1-tip-b/28)/2,lower=(1-tip+b/28)/2;
+   if(tip<0 || upper<0 || lower<0)return false;
+   out=colors[tip<=upper && tip<=lower?0:upper<=lower?1:2];return true;
   });
  }
 public:
@@ -59,6 +61,6 @@ public:
   float phase=float(now%periodMs)*tau/periodMs;
   ring(c,70+int(8*std::sin(phase)),112+int(12*std::sin(phase*2)),.78f+.15f*std::sin(phase),.20f*std::sin(phase),top,bottom);
   ball(c,160+int(9*std::sin(phase+2)),105+int(17*std::sin(phase*2+2)),26,top,bottom);
-  block(c,250+int(7*std::sin(phase+4)),114+int(11*std::sin(phase*2+4)),.30f+.30f*std::sin(phase),top,bottom);
+  pyramid(c,250+int(7*std::sin(phase+4)),114+int(11*std::sin(phase*2+4)),.20f*std::sin(phase),top,bottom);
  }
 };

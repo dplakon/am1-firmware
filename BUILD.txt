@@ -1,7 +1,7 @@
 am1-firmware / Parents / UX revision 5 / 60-second audio + empty sleep animation
 ESP32 core 3.3.12
 Target: esp32:esp32:adafruit_feather_esp32s3_nopsram
-Sketch uses 1306621 bytes (62%) of program storage space. Maximum is 2097152 bytes.
+Sketch uses 1306709 bytes (62%) of program storage space. Maximum is 2097152 bytes.
 Global variables use 147536 bytes (45%) of dynamic memory, leaving 180144 bytes for local variables. Maximum is 327680 bytes.
 
 Nine native suites passed, including migration and 2,026-message SD-backed history.
@@ -16,6 +16,8 @@ Audio buffer sizes and static RAM usage are unchanged.
 Relay changes are prepared only: no production migration, deployment or live one-minute transfer test performed. No board flashed.
 Complete relay regression suite: 30 tests passed, including the minute-limit migration against legacy constraints and unchanged pairing/data.
 
-Empty sleep screen: procedural campaign ring, ball and rounded block.
+Empty sleep screen: procedural blue dial ring, red record ball and white play pyramid.
 All nine native firmware suites passed after the animation change, including full-frame/band pixel equality, loop periodicity, millis rollover and awake/unread exclusion.
 Animated preview rendered from actual C++ at 150 ms/frame. Static RAM remains unchanged; physical animation timing not yet tested.
+
+Control-matched animation revision: display regression and native preview passed; S3 target recompiled successfully. No hardware flashed.
