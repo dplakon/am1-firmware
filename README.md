@@ -8,7 +8,7 @@ This repository contains the **ESP32-S3 Feather + 2.4-inch TFT FeatherWing firmw
 
 - Real microphone recording and speaker playback: mono, 32 kHz, 16-bit PCM WAV, up to 60 seconds per recording.
 - Draft preview, retry and send. Failed sends keep the draft; very short or failed recordings preserve the previous draft.
-- One contact or history item per screen, large monospaced text, and status messages limited to 20 characters on one header line.
+- One contact or history item per screen, smooth antialiased monospaced text, and status messages limited to 20 characters on one header line.
 - When asleep with no unread messages, a blue ring, red ball and white triangular pyramid gently animate, matching the dial, record and play controls in the marketing film's style. New messages restore the large unread count; the dial wakes the box as before.
 - Message history with send/receipt dates, heard/unheard counts, individual deletion and clear history.
 - Automatic playback of remaining unheard messages after the latest received message.
@@ -117,7 +117,7 @@ A recording shorter than 0.5 seconds is discarded. Recording stops automatically
 
 ### Wi-Fi
 
-Open **Settings → Wi-Fi → Find network**. Turn to select a network and click the dial. For password entry, turn through characters and Space/Delete/Back, click to add, press Record to switch character banks, and press Play to join. The screen shows the character count rather than the password. Wi-Fi settings also offer disconnect/reconnect and forget-network actions.
+Open **Settings → Wi-Fi → Find network**. Turn to select a network and click the dial. For password entry, turn through characters and Space/Delete/Back, click to add, press Record to switch character banks, and press Play to join. The screen shows the typed password; beyond 24 characters, it shows a leading ellipsis and the last 21 characters so new input remains visible. Wi-Fi settings also offer disconnect/reconnect and forget-network actions.
 
 ### Copy recordings over USB
 
@@ -168,6 +168,7 @@ Date labels show local relay-acceptance time for sent messages and local receipt
 | `BoardConfig.h`, `ContactConfig.h` | Hardware constants and peer display label |
 | `Experience.h` | UX state, draft/history navigation and playback sequencing |
 | `ContactsUI.h`, `WiFiUI.h`, `ScreenStyle.h` | Screens, typography, controls and short status headers |
+| `SmoothFont.h`, `SmoothFontData.h`, `tools/fonts/` | Native-size antialiased font renderer, flash atlas, source font, license and generator |
 | `IdleShapes.h` | Procedurally shaded campaign shapes for the empty sleep screen; no image assets or extra framebuffer |
 | `DisplayCanvas.h` | Eight-row RGB565 rendering buffer, 5,120 bytes |
 | `Storage.h` | Card-backed catalog, checkpoints, receipts and migration orchestration |
@@ -224,6 +225,24 @@ Change `--libraries` to your Arduino sketchbook’s `libraries` directory. It de
 The nine suites cover UX/playback, display-band parity, persistent state/identity, deletion/recovery, dates, USB block boundaries, USB lifecycle/read-only behavior, SD-backed history, and one-minute streaming WAV limits. Storage coverage includes 2,026 messages, migration retry, browsing both ways, restart, free-space rejection, partial writes, heard-save failures, duplicate delivery, interrupted clear, frozen frames and corrupt-index rejection.
 
 The display suite also checks the empty sleep animation at several poses, its 12-second loop, band clipping, and absence on awake/unread screens. [Animated preview](docs/idle-shapes-preview.gif) comes from the actual C++ renderer at the existing 150 ms display cadence. Animation uses the frozen frame timestamp and the existing eight-row buffer; each band calculates only its visible shaded pixels. It does not access SD, allocate memory or change audio/network scheduling. Physical frame timing still needs checking on a box.
+
+### Smooth typography
+
+[Screen preview](docs/smooth-type-preview.png) shows the actual firmware renderer. AM1 UI uses native-size outlines with 16 coverage levels per pixel, replacing the enlarged 5×7 bitmap font. Fixed advances, line spacing, wrapping and the 20-character status limit remain the same. Header, contact/history, Wi-Fi, settings, sleep, startup and error text share the renderer. Text on the yellow unread badge blends against yellow rather than black.
+
+The four ASCII atlases occupy 100,035 bytes of flash. No SD font files or extra framebuffer are needed; a 32-byte temporary blend palette and 16 bytes of persistent clipping state are the only added rendering storage. Drawing skips rows outside the current eight-row band. Tests check every printable ASCII glyph at every size, antialiased edges on both backgrounds, bounds, and band/full-frame equality. Refresh timing still needs physical verification.
+
+The source font is [IBM Plex Mono Medium](https://github.com/google/fonts/tree/main/ofl/ibmplexmono), copyright 2017 IBM Corp., distributed with its [SIL Open Font License](tools/fonts/OFL.txt). The derived atlas is named AM1 UI and remains under that license. The original TTF is included so normal builds and regeneration do not require downloading a font. Source SHA-256: `a9b4c49bb299e05b5f6c481e7fb5e78943d2793249a0c8874ab574a2d1ea6755`.
+
+Only font regeneration requires FreeType development headers/libraries. With Homebrew FreeType on Apple Silicon, run from the repository root:
+
+```sh
+clang++ -std=c++17 -I /opt/homebrew/include/freetype2 \
+  tools/fonts/bake-font.cpp -L /opt/homebrew/lib -lfreetype -o /tmp/am1-bake-font
+/tmp/am1-bake-font tools/fonts/IBMPlexMono-Medium.ttf SmoothFontData.h
+```
+
+The generator fits all printable glyphs, including descenders and punctuation, into the existing cells and rejects clipping. Regenerate previews and run the display suite after changing the atlas. Regular Arduino builds use the checked-in header and do not need FreeType.
 
 The sibling relay project’s `npm test` also runs `tests/firmware/relay-client.cpp` over local HTTPS against the real relay handler and a temporary database, including a full one-minute message and failed-transfer recovery. It requires Node 22 and OpenSSL development headers; it never contacts production.
 

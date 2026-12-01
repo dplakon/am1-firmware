@@ -15,6 +15,19 @@ template<class Draw> void compare(Draw draw){
 }
 int main(int argc,char** argv){
   assert(sizeof(bands)<6000 && bands.width()==320 && bands.height()==240);
+  // Coverage must have intermediate shades on both black and yellow, while
+  // respecting the existing fixed cell and the band boundary at every size.
+  for(int size:{1,2,3,5})for(uint16_t background:{uint16_t(0),ScreenStyle::yellow}){
+   uint16_t ink=background?0:ScreenStyle::white;bool softened=false;
+   for(int glyph=32;glyph<=126;++glyph){
+    char text[2]={char(glyph),0};full.fillScreen(background);SmoothFont::draw(full,text,5,5,size,ink,background);
+    for(int y=0;y<240;y++)for(int x=0;x<320;x++){
+     uint16_t pixel=full.getPixel(x,y);if(x<5 || x>=5+6*size || y<5 || y>=5+9*size)assert(pixel==background);
+     if(pixel!=background && pixel!=ink)softened=true;
+    }
+   }
+   assert(softened);
+  }
   compare([](Adafruit_GFX& c){c.fillScreen(1);c.fillRect(-10,-10,40,90,2);c.fillRect(310,235,30,30,3);c.fillTriangle(-10,2,199,240,400,130,4);c.drawCircle(170,40,30,5);});
   am1::Experience d;d.reset(3,am1::Ready,0);
   auto contacts=[&](Adafruit_GFX& c){ContactsUI ui(c);ui.draw(d,100,true,true,"Wi-Fi connected");};
@@ -56,5 +69,18 @@ int main(int argc,char** argv){
   m.page=am1wifi::Networks;m.scanning=true;compare(wifi);
   m.scanning=false;m.addNetwork("A very long 32 character network",-40,am1wifi::Personal);compare(wifi);m.row=m.count;compare(wifi);
   m.page=am1wifi::Password;for(int bank=0;bank<4;bank++){m.bank=bank;for(int key=0;key<m.keyCount();key++){m.key=key;compare(wifi);}}
+  // Actual Wi-Fi band path also clips the antialiased text work to eight rows.
+  WiFiUI fullWiFi(full);fullWiFi.draw(m,650);
+  for(int y=0;y<240;y+=DisplayCanvas::bandRows){bands.beginBand(y);WiFiUI bandWiFi(bands);bandWiFi.draw(m,650,y,y+DisplayCanvas::bandRows);std::copy(bands.getBuffer(),bands.getBuffer()+320*DisplayCanvas::bandRows,output.begin()+320*y);}
+  assert(!memcmp(output.data(),full.getBuffer(),output.size()*2));
+  if(argc>2){
+   auto save=[&](const char* name){std::ofstream f(std::string(argv[2])+"/"+name+".ppm",std::ios::binary);assert(f);f<<"P6\n320 240\n255\n";for(int i=0;i<320*240;i++){auto p=full.getBuffer()[i];char rgb[]={char(((p>>11)&31)*255/31),char(((p>>5)&63)*255/63),char((p&31)*255/31)};f.write(rgb,3);}};
+   am1::Experience preview;preview.reset(0,am1::Ready,0);incoming.eventTime=1796131800;preview.append(incoming);
+   ContactsUI page(full);auto render=[&](const char* name){page.draw(preview,100,true,true,"Wi-Fi connected");save(name);};
+   render("contact");preview.view=am1::History;render("history");preview.view=am1::SettingsMenu;render("settings");
+   preview.view=am1::ClearConfirm;render("delete");preview.view=am1::Contacts;preview.notify("Recording saved",100);render("status");
+   preview.notice="";preview.sleep();render("unread");
+   m.page=am1wifi::Password;m.bank=0;m.key=0;am1wifi::copy(m.candidate.password,"Sunshine42!");fullWiFi.draw(m,650);save("wifi");
+  }
   std::cout<<"8-row renderer matches full RGB565 framebuffer pixel-for-pixel across UI and clipped idle animation; loop and unread/awake transitions passed; buffer under 6 KiB\n";
 }

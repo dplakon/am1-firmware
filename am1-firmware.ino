@@ -103,7 +103,7 @@ void drawScreen(uint32_t now){
 }
 void drawBand(){
   canvas.beginBand(displayRow);
-  if(screenDevice.view==am1::WiFiSettings && screenDevice.awake)wifiUI.draw(screenWiFi,screenTime);
+  if(screenDevice.view==am1::WiFiSettings && screenDevice.awake)wifiUI.draw(screenWiFi,screenTime,displayRow,displayRow+DisplayCanvas::bandRows);
   else ui.draw(screenDevice,screenTime,screenEncoder,screenCard,screenNetwork,screenSDStatus,screenSDDetail,displayRow,displayRow+DisplayCanvas::bandRows);
   tft.drawRGBBitmap(0,displayRow,canvas.getBuffer(),320,DisplayCanvas::bandRows);
   displayRow+=DisplayCanvas::bandRows;
@@ -282,9 +282,9 @@ void command(char c,uint32_t now){
 }
 void startupError(const char* title,const char* detail){
   // Draw directly on the TFT: this works even when no framebuffer exists.
-  tft.fillScreen(ILI9341_BLACK);tft.setTextWrap(true);tft.setTextSize(2);
-  tft.setTextColor(ILI9341_RED);tft.setCursor(12,16);tft.println(title);
-  tft.setTextSize(1);tft.setTextColor(ILI9341_WHITE);tft.setCursor(12,60);tft.println(detail);
+  ScreenStyle errorScreen(tft);tft.fillScreen(ILI9341_BLACK);
+  errorScreen.text(title,12,16,2,ScreenStyle::red,24,2);
+  errorScreen.text(detail,12,64,1,ScreenStyle::white,49,12);
   Serial.println(title);Serial.println(detail);
   while(true)delay(1000);
 }
@@ -300,10 +300,8 @@ void setup(){
   tft.begin(16000000);tft.invertDisplay(false);tft.setRotation(board::rotation);
   tft.fillScreen(ILI9341_BLACK);
   // Show progress before SD/I2C/Wi-Fi setup, so a later stall isn't a blank TFT.
-  tft.setTextWrap(false);tft.setTextSize(2);tft.setTextColor(ILI9341_YELLOW);
-  tft.setCursor(12,16);tft.println("AM-1");
-  tft.setTextSize(1);tft.setTextColor(ILI9341_WHITE);
-  tft.setCursor(12,52);tft.println("Starting display, card and controls...");
+  ScreenStyle bootScreen(tft);bootScreen.text("AM-1",12,16,2,ScreenStyle::yellow);
+  bootScreen.text("Starting display, card and controls...",12,52,1,ScreenStyle::white,49);
   Serial.printf("AM-1 S3 FeatherWing UX r5 60-second audio. Flash: %u; free internal RAM: %u; largest block: %u\n",
                 ESP.getFlashChipSize(),unsigned(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)),
                 unsigned(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL)));

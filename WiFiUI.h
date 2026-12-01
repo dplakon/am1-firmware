@@ -6,7 +6,8 @@ class WiFiUI {
  void ssid(const char* p,int y=112){char b[33];am1wifi::copy(b,p);for(char* c=b;*c;c++)if(uint8_t(*c)<32 || uint8_t(*c)>126)*c='?';s.sub(b,y);}
 public:
  explicit WiFiUI(Adafruit_GFX& c):s(c){}
- void draw(const am1wifi::Model& m,uint32_t now){
+ void draw(const am1wifi::Model& m,uint32_t now,int clipTop=0,int clipBottom=240){
+  s.clipTop=clipTop;s.clipBottom=clipBottom;
   using namespace am1wifi;char b[96];s.start("SETTINGS > WI-FI",m.connected);
   if(m.page==Home){
    const char* actions[]={"Find network",m.connected || m.connecting?"Disconnect":"Reconnect","Forget network","Back"};for(int i=0;i<4;i++)s.choice(actions[i],60+i*30,m.homeRow==i);s.footer("SEL","BACK","");
@@ -17,7 +18,10 @@ public:
   }else if(m.page==Password){
    // One large selected character replaces the tiny keyboard grid. All banks/actions remain available.
    s.text("Password",16,52,2);ssid(m.candidate.ssid,78);
-   int n=strlen(m.candidate.password);snprintf(b,sizeof(b),"%d characters entered",n);s.text(b,16,120,2,ScreenStyle::muted);
+   // Keep the most recently entered characters visible on the single line.
+   size_t n=strlen(m.candidate.password);
+   if(n>24){snprintf(b,sizeof(b),"...%s",m.candidate.password+n-21);s.text(b,16,120,2);}
+   else s.text(m.candidate.password,16,120,2);
    int chars=m.characterCount();char glyph[2]={m.key<chars?m.characters()[m.key]:char(0),0};
    const char* label=m.key<chars?glyph:m.key==chars?"SPACE":m.key==chars+1?"DELETE":"BACK";
    s.text(label,16,148,3,ScreenStyle::yellow,16);s.text(m.bankName(),248,152,2,ScreenStyle::muted,4);

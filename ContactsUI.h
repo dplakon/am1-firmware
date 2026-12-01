@@ -10,6 +10,7 @@ class ContactsUI {
 public:
  explicit ContactsUI(Adafruit_GFX& c):s(c){}
  void draw(am1::Experience& d,uint32_t now,bool encoderOK,bool cardOK,const char* network="",const char* cardStatus="Check SD",const char* cardDetail="",int clipTop=0,int clipBottom=240){
+  s.clipTop=clipTop;s.clipBottom=clipBottom;
   using namespace am1;char b[96],a[12],z[12];auto draft=d.draft();auto m=d.current();
   bool connected=strstr(network,"connected") && !strstr(network,"disconnected");
   s.start(!d.awake?"AM-1":d.confirmingDeletion()?"CONFIRM":d.view==History?"HISTORY":d.view==Contacts && d.isContact()?"CONTACTS":"SETTINGS",connected);
@@ -59,7 +60,7 @@ public:
    else if(ready){ScreenStyle::duration(a,d.playback==Idle?0:d.position);ScreenStyle::duration(z,draft->message.duration);snprintf(b,sizeof(b),"%s / %s",a,z);s.sub(b);if(d.sending){s.bar(d.sendPercent,146);s.footer("","CANCEL","");}else{s.text(d.playback==Playing?"PREVIEWING":"Ready to send",16,148,2,ScreenStyle::muted);s.footer("SEND","RETRY",d.playback==Playing?"PAUSE":"PLAY");}}
    else{int unread=d.unread(),heard=d.received()-unread;
     int heardX=16,heardY=113;
-    if(unread){snprintf(b,sizeof(b),"%d new",unread);int width=int(strlen(b))*12+8;s.c.fillRect(16,110,width,22,ScreenStyle::yellow);s.text(b,20,113,2,ScreenStyle::bg,24);heardX=16+width+12;}
+    if(unread){snprintf(b,sizeof(b),"%d new",unread);int width=int(strlen(b))*12+8;s.c.fillRect(16,110,width,22,ScreenStyle::yellow);s.text(b,20,113,2,ScreenStyle::bg,24,1,ScreenStyle::yellow);heardX=16+width+12;}
     snprintf(b,sizeof(b),"%d heard",heard);if(heardX+int(strlen(b))*12>304){heardX=16;heardY=140;}s.text(b,heardX,heardY,2,ScreenStyle::muted,24);
     if(m && d.playback!=Idle){ScreenStyle::duration(a,d.position);ScreenStyle::duration(z,m->duration);snprintf(b,sizeof(b),"%s / %s",a,z);s.sub(b,heardY==140?174:146);}
     s.footer("SEL","REC",d.playback==Playing?"PAUSE":"PLAY");

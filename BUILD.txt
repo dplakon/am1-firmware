@@ -1,8 +1,8 @@
-am1-firmware / Parents / UX revision 5 / 60-second audio + empty sleep animation
+am1-firmware / Parents / UX revision 5 / 60-second audio + empty sleep animation + smooth typography
 ESP32 core 3.3.12
 Target: esp32:esp32:adafruit_feather_esp32s3_nopsram
-Sketch uses 1306709 bytes (62%) of program storage space. Maximum is 2097152 bytes.
-Global variables use 147536 bytes (45%) of dynamic memory, leaving 180144 bytes for local variables. Maximum is 327680 bytes.
+Sketch uses 1407169 bytes (67%) of program storage space. Maximum is 2097152 bytes.
+Global variables use 147552 bytes (45%) of dynamic memory, leaving 180128 bytes for local variables. Maximum is 327680 bytes.
 
 Nine native suites passed, including migration and 2,026-message SD-backed history.
 Verified paging, date/draft/volume persistence, heard/deleted receipts, duplicate delivery, full-card rejection, migration retry, partial writes, checkpoint fallback, interrupted clear and corrupt-catalog rejection.
@@ -12,12 +12,19 @@ Private pairing retained locally and ignored by Git.
 
 One-minute WAV size, fades, boundary rejection and legacy 20-second compatibility passed.
 Eight additional local HTTPS tests passed using the actual current firmware upload/receive state machines with full 60-second audio, retry, SD failures and reboot recovery.
-Audio buffer sizes and static RAM usage are unchanged.
+Audio buffer sizes are unchanged. The later typography change adds 16 bytes of clipping state.
 Relay changes are prepared only: no production migration, deployment or live one-minute transfer test performed. No board flashed.
 Complete relay regression suite: 30 tests passed, including the minute-limit migration against legacy constraints and unchanged pairing/data.
 
 Empty sleep screen: procedural blue dial ring, red record ball and white play pyramid.
 All nine native firmware suites passed after the animation change, including full-frame/band pixel equality, loop periodicity, millis rollover and awake/unread exclusion.
-Animated preview rendered from actual C++ at 150 ms/frame. Static RAM remains unchanged; physical animation timing not yet tested.
+Animated preview rendered from actual C++ at 150 ms/frame. Animation buffers remain unchanged; physical animation timing not yet tested.
 
 Control-matched animation revision: display regression and native preview passed; S3 target recompiled successfully. No hardware flashed.
+
+Smooth typography: native-size 4-bit antialiased glyphs in flash (100,035-byte atlas).
+All nine native suites passed after this change, including all printable glyphs at four sizes, black/yellow backgrounds, glyph bounds and clipped Wi-Fi/sleep rendering.
+S3 build: 1,407,169 bytes flash; 147,552 bytes static RAM. Audio queue and display buffer sizes unchanged.
+Actual renderer previews inspected across sleep, contacts, history, settings, Wi-Fi and deletion screens. Physical display timing not yet verified; no board flashed.
+
+Wi-Fi password entry now displays typed text, keeping the last 21 characters with a leading ellipsis when longer than 24. Display regression passed; preview inspected; S3 target recompiled. No hardware flashed.

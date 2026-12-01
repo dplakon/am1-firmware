@@ -3,21 +3,22 @@
 #include <cstring>
 #include <cstdio>
 #include <algorithm>
+#include "SmoothFont.h"
 // Fixed-width typography and bounded wrapping keep every screen readable at 320x240.
 class ScreenStyle {
 public:
  Adafruit_GFX& c;
+ int clipTop=0,clipBottom=240;
  static constexpr uint16_t bg=0,white=0xffff,muted=0xad55,yellow=0xff20,red=0xe986,blue=0x52df,green=0x4d69,panel=0x2104;
  explicit ScreenStyle(Adafruit_GFX& canvas):c(canvas){}
- void text(const char* s,int x,int y,int size=2,uint16_t ink=white,int columns=24,int lines=1){
-  c.setFont(nullptr);c.setTextWrap(false);c.setTextSize(size);c.setTextColor(ink);
+ void text(const char* s,int x,int y,int size=2,uint16_t ink=white,int columns=24,int lines=1,uint16_t background=bg){
   const char* p=s;
   for(int line=0;*p && line<lines;line++){
    char b[65];int n=std::min(int(strlen(p)),std::min(columns,64));
    if(int(strlen(p))>n && line+1<lines){int split=n;while(split>0 && p[split]!=' ')--split;if(split>0)n=split;}
    memcpy(b,p,n);b[n]=0;p+=n;while(*p==' ')++p;
    if(*p && line+1==lines && n>=3){b[n-3]='.';b[n-2]='.';b[n-1]='.';}
-   c.setCursor(x,y+line*size*9);c.print(b);
+   SmoothFont::draw(c,b,x,y+line*size*9,size,ink,background,clipTop,clipBottom);
   }
  }
  void start(const char* title,bool connected=true){c.fillScreen(bg);text(title,16,12,2,muted,23);c.fillCircle(302,18,3,connected?green:muted);}
