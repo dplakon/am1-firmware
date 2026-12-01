@@ -2,12 +2,13 @@
 #include "MessageUploader.h" // Platform socket includes and incremental CRC.
 #include "ReceiveProtocol.h"
 #include "Storage.h"
+#include "ContactBook.h"
 
 // Single-threaded pull receiver. At most one 2 KB SD/socket chunk per loop;
 // user audio input cancels the transfer and leaves the server queue intact.
 class MessageReceiver {
   enum Stage {Idle,Connect,Request,Header,Body,Verify,VerifyExisting};
-  Stage stage=Idle;RelayTransport transport;File file;
+  Stage stage=Idle;ContactBook* contacts=nullptr;RelayTransport transport;File file;
   const char *host="",*token="",*identity="";uint16_t port=0;
   char request[768]={},header[4096]={},path[64]={},temp[72]={},ackKey[33]={},ackBody[97]={};
   uint8_t chunk[2048],wavHeader[44];
@@ -25,7 +26,7 @@ class MessageReceiver {
     started=progress=lastPoll=now;polled=true;crc=~uint32_t(0);
     if(!am1receive::hex(token,64) || !validUUID(identity) || port!=443){fail("Set up relay first",now);return false;}
     char route[80];if(ack)snprintf(route,sizeof(route),"/api/device/ack/%s",ackKey);else strcpy(route,"/api/device/next");
-    int n=snprintf(request,sizeof(request),"%s %s HTTP/1.1\r\nHost: %s:%u\r\nAuthorization: Bearer %s\r\nX-AM1-Device: %s\r\nContent-Length: 0\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n",ack?"POST":"GET",route,host,port,token,identity);
+    int n=snprintf(request,sizeof(request),"%s %s HTTP/1.1\r\nHost: %s:%u\r\nAuthorization: Bearer %s\r\nX-AM1-Device: %s\r\nContent-Length: 0\r\nX-AM1-Protocol: %d\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n",ack?"POST":"GET",route,host,port,token,identity,contacts?2:1);
     if(n<0 || size_t(n)>=sizeof(request)){fail("Receive header error",now);return false;}requestSize=size_t(n);
     if(!transport.begin(host,port)){fail("Waiting for clock",now);return false;}
     stage=Connect;return true;
@@ -36,6 +37,7 @@ class MessageReceiver {
     if(metadata.status==204 && !ack){failure="";close();return false;}
     if(metadata.status!=200 || (ack && metadata.key[0]) || (!ack && !metadata.key[0])){fail("Relay rejected fetch",now);return false;}
     if(!ack){
+      if(contacts){int slot=contacts->find(metadata.sender);if(!contacts->ready || !validUUID(metadata.sender) || slot<0 || !contacts->items[slot].active){fail("Sync contacts first",now);return false;}metadata.contact=slot;}
       am1receive::pathFor(metadata.key,path,sizeof(path));snprintf(temp,sizeof(temp),"%s.part",path);
       bool known=SD.exists(path) && storage.byPath(path)!=nullptr;
       if(!storage.ready){fail(storage.error,now);return false;}
@@ -94,6 +96,7 @@ class MessageReceiver {
   }
 public:
   ~MessageReceiver(){close();}
+  void contactBook(ContactBook& book){contacts=&book;}
   bool busy() const{return stage!=Idle;}
   const char* error() const{return failure;}
   void configure(const char* ip,uint16_t p,const char* auth,const char* device){host=ip;port=p;token=auth;identity=device;}

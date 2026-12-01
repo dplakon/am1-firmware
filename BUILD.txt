@@ -1,8 +1,8 @@
-am1-firmware / Parents / UX revision 5 / 60-second audio + empty sleep animation + smooth typography
+am1-firmware / Parents / UX revision 6 / contact management
 ESP32 core 3.3.12
 Target: esp32:esp32:adafruit_feather_esp32s3_nopsram
-Sketch uses 1407169 bytes (67%) of program storage space. Maximum is 2097152 bytes.
-Global variables use 147552 bytes (45%) of dynamic memory, leaving 180128 bytes for local variables. Maximum is 327680 bytes.
+Sketch uses 1446041 bytes (68%) of program storage space. Maximum is 2097152 bytes.
+Global variables use 172984 bytes (52%) of dynamic memory, leaving 154696 bytes for local variables. Maximum is 327680 bytes.
 
 Nine native suites passed, including migration and 2,026-message SD-backed history.
 Verified paging, date/draft/volume persistence, heard/deleted receipts, duplicate delivery, full-card rejection, migration retry, partial writes, checkpoint fallback, interrupted clear and corrupt-catalog rejection.
@@ -28,3 +28,11 @@ S3 build: 1,407,169 bytes flash; 147,552 bytes static RAM. Audio queue and displ
 Actual renderer previews inspected across sleep, contacts, history, settings, Wi-Fi and deletion screens. Physical display timing not yet verified; no board flashed.
 
 Wi-Fi password entry now displays typed text, keeping the last 21 characters with a leading ellipsis when longer than 24. Display regression passed; preview inspected; S3 target recompiled. No hardware flashed.
+
+Control audio (2026-12-01): 16 ms damped dial tap and distinct 40 ms dial-click/Record/Play bleeps with an 8 ms quiet tail. Uses the existing NotificationSound stereo buffer and I2S0 owner; nonblocking button handoff releases output before capture/playback. Live recording and USB export suppress cues; volume zero mutes them.
+All twelve native suites passed, including actual generated stereo PCM under simulated DMA/partial writes, mute, cancellation, I2S error cleanup and Record release during a pending cue. Final S3 target compilation passed: 1,446,009 bytes flash (68%), 172,984 bytes static RAM (52%). No device flashed; speaker character, perceived volume and physical input/capture timing still need hardware validation.
+
+Revision 6 contact management: six-digit, ten-minute invitation codes; explicit acceptance; per-contact drafts/history; local nicknames; archived removal; stable slot migration.
+Current native runner: 12 suites passed (including the concurrent control-sound suite). Contact storage and all twelve contact screens verified; current S3 build passes.
+Relay coverage: 42 tests passed across the full regression run and final targeted reruns, including actual firmware TLS handshake/contact control, third-peer audio receipt, and Wi-Fi-drop/background-sync recovery.
+The relay migration, deployment and physical two-box exchange remain unperformed. Both firmware and parent relay worktrees use codex/contact-management. No credentials changed, deployment performed, or hardware flashed.

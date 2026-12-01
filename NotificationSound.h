@@ -6,6 +6,7 @@
 #include <esp_err.h>
 #include "BoardConfig.h"
 #include "MessageAlert.h"
+#include "ControlSound.h"
 
 // Shares I2S0 with the existing speaker player and recorder. The controller
 // starts this only when both are idle and stops it before any local audio input.
@@ -16,6 +17,7 @@ class NotificationSound {
   portMUX_TYPE counterMux=portMUX_INITIALIZER_UNLOCKED;
   uint32_t played=0,generated=0,started=0;
   int volume=0;
+  am1sound::Kind kind=am1sound::Kind::Alert;
   int16_t stereo[512];
   size_t offset=0;
   static bool IRAM_ATTR sent(i2s_chan_handle_t,i2s_event_data_t* event,void* user){
@@ -25,7 +27,7 @@ class NotificationSound {
   }
   void fill(){
     for(int i=0;i<256;i++){
-      int16_t pcm=generated<am1alert::frames?am1alert::sample(generated,volume):0;
+      int16_t pcm=am1sound::sample(kind,generated,volume);
       stereo[i*2]=stereo[i*2+1]=pcm;++generated;
     }
     offset=0;
@@ -37,8 +39,8 @@ public:
     if(tx){if(running)i2s_channel_disable(tx);i2s_del_channel(tx);tx=nullptr;}
     running=false;offset=sizeof(stereo);
   }
-  bool begin(int percent,uint32_t now){
-    stop();if(percent<=0)return false;volume=std::min(100,percent);played=generated=0;started=now;
+  bool begin(int percent,uint32_t now,am1sound::Kind sound=am1sound::Kind::Alert){
+    stop();if(percent<=0)return false;kind=sound;volume=std::min(100,percent);played=generated=0;started=now;
     i2s_chan_config_t config=I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0,I2S_ROLE_MASTER);
     config.dma_desc_num=6;config.dma_frame_num=256;config.auto_clear=true;
     if(i2s_new_channel(&config,&tx,nullptr)!=ESP_OK)return fail("Notification audio allocation failed");
@@ -61,7 +63,8 @@ public:
   void service(uint32_t now){
     if(!running)return;
     portENTER_CRITICAL(&counterMux);uint32_t completed=played;portEXIT_CRITICAL(&counterMux);
-    if(completed>=am1alert::frames || now-started>3000){stop();return;}
+    const uint32_t timeout=kind==am1sound::Kind::Alert?3000:150;
+    if(completed>=am1sound::frames(kind) || now-started>timeout){stop();return;}
     if(offset==sizeof(stereo))fill();
     size_t accepted=0;
     esp_err_t result=i2s_channel_write(tx,reinterpret_cast<uint8_t*>(stereo)+offset,sizeof(stereo)-offset,&accepted,0);

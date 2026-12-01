@@ -3,10 +3,12 @@
 #include "ContactConfig.h"
 #include <cstring>
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
 namespace am1 {
 enum Health { Ready, Offline, Full, Missing, Suspended };
 enum Playback { Idle, Playing, Paused };
-enum View { Contacts, History, SettingsMenu, VolumeEdit, WiFiSettings, DeleteConfirm, ClearConfirm, DiskMenu, USBExport };
+enum View { Contacts, History, SettingsMenu, VolumeEdit, WiFiSettings, DeleteConfirm, ClearConfirm, DiskMenu, USBExport, ContactSettings };
 enum DraftState { None, Recording, DraftReady };
 inline int16_t scaleVolume(int16_t sample,int percent) {
   int p=std::max(0,std::min(100,percent));return int16_t(int64_t(sample)*p*p*p/1000000);
@@ -22,25 +24,31 @@ struct HistoryStore {
  virtual Message* at(int row)=0;
  virtual Message* byId(int id)=0;
  virtual Message* byPath(const char* path)=0;
- virtual Message* latestReceived(bool unreadOnly=false)=0;
+ virtual Message* latestReceived(bool unreadOnly=false,int contact=-1)=0;
+ virtual int countFor(int contact) {int n=0;for(int i=0;i<size();i++){auto m=at(i);if(m && m->contact==contact)n++;}return n;}
+ virtual int receivedFor(int contact,bool unreadOnly=false){int n=0;for(int i=0;i<size();i++){auto m=at(i);if(m && m->contact==contact && !m->outgoing && (!unreadOnly || !m->listened))n++;}return n;}
+ virtual Message* atContact(int contact,int row){for(int i=0;i<size();i++){auto m=at(i);if(m && m->contact==contact && row--==0)return m;}return nullptr;}
+ virtual int activeUnread(const bool* active,int capacity){int n=0;for(int i=0;i<capacity;i++)if(active[i])n+=receivedFor(i,true);return n;}
  virtual bool add(const Message& m)=0;
  virtual bool heard(int id)=0;
 };
 struct Draft { DraftState state=None;Message message;uint32_t started=0; };
 struct Experience {
-  static constexpr int legacyCapacity=24,contactCount=1;
-  const char* names[contactCount]={am1contact::peerName};
-  uint32_t durations[contactCount]={0};
-  Message messages[legacyCapacity];Draft drafts[contactCount];
+  static constexpr int legacyCapacity=24,contactCapacity=16;
+  int contactCount=1,contactRequests=0;bool contactActive[contactCapacity]={true};
+  const char* names[contactCapacity]={am1contact::peerName};
+  uint32_t durations[contactCapacity]={0};
+  Message messages[legacyCapacity];Draft drafts[contactCapacity];
   HistoryStore* history=nullptr;
   bool frozen=false,hasFrozenCurrent=false,hasFrozenHistory=false;
   Message frozenCurrent,frozenHistory;
-  int frozenUnread=0,frozenReceived=0;
+  int frozenUnread=0,frozenReceived=0,frozenContactCount=0,frozenContactNew=0,frozenContactReceived=0;char frozenName[25]={};
   uint64_t diskFree=0,diskTotal=0;
   void freeze(){
     auto m=current();hasFrozenCurrent=m;if(m)frozenCurrent=*m;
     auto h=view==History?historyAt(selectedContact,historyRow):nullptr;hasFrozenHistory=h;if(h)frozenHistory=*h;
-    frozenUnread=unread();frozenReceived=received();frozen=true;
+    frozenUnread=unread();frozenReceived=received();frozenContactCount=historyCount(selectedContact);frozenContactNew=unreadFor(selectedContact);frozenContactReceived=receivedFor(selectedContact);
+    if(isContact()){snprintf(frozenName,sizeof(frozenName),"%s",names[selectedContact]?names[selectedContact]:"Contact");names[selectedContact]=frozenName;}frozen=true;
   }
   int received()const{if(frozen)return frozenReceived;if(history)return history->receivedCount();int n=0;for(int i=0;i<count;i++)n+=!messages[i].outgoing;return n;}
   int newestIncoming()const{if(history)return history->newestIncoming();int id=-1;for(int i=0;i<count;i++)if(!messages[i].outgoing && messages[i].path[0])id=std::max(id,messages[i].id);return id;}
@@ -62,13 +70,13 @@ struct Experience {
   bool isContact() const {return selectedContact>=0 && selectedContact<contactCount;}
   Draft* draft() {return isContact()?&drafts[selectedContact]:nullptr;}
   bool recording() const {for(auto &d:drafts) if(d.state==Recording)return true;return false;}
-  int historyCount(int contact) const {if(history || frozen)return contact==0?count:0;int n=0;for(int i=0;i<count;i++)n+=messages[i].contact==contact;return n;}
+  int historyCount(int contact) const {if(frozen)return frozenContactCount;if(history)return history->countFor(contact);int n=0;for(int i=0;i<count;i++)n+=messages[i].contact==contact;return n;}
   Message* historyAt(int contact,int row) {
     if(frozen)return hasFrozenHistory?&frozenHistory:nullptr;
-    if(history)return contact==0?history->at(row):nullptr;
+    if(history)return history->atContact(contact,row);
     for(int i=0;i<count;i++)if(messages[i].contact==contact && row--==0)return &messages[i];return nullptr;
   }
-  Message* latest(int contact) {if(history)return history->latestReceived();for(int i=0;i<count;i++)if(messages[i].contact==contact && !messages[i].outgoing)return &messages[i];return nullptr;}
+  Message* latest(int contact) {if(history)return history->latestReceived(false,contact);for(int i=0;i<count;i++)if(messages[i].contact==contact && !messages[i].outgoing)return &messages[i];return nullptr;}
   Message* find(int id) {
     for(auto &d:drafts)if(d.state==DraftReady && d.message.id==id)return &d.message;
     if(history)return history->byId(id);
@@ -81,7 +89,10 @@ struct Experience {
     if(view==History)return historyAt(selectedContact,historyRow);
     auto d=draft();return d && d->state==DraftReady?&d->message:latest(selectedContact);
   }
-  int unread() const {if(frozen)return frozenUnread;if(history)return history->unreadCount();int n=0;for(int i=0;i<count;i++)n+=!messages[i].outgoing && !messages[i].listened;return n;}
+  int unread() const {if(frozen)return frozenUnread;if(history)return history->activeUnread(contactActive,contactCount);int n=0;for(int i=0;i<count;i++)n+=contactActive[messages[i].contact] && !messages[i].outgoing && !messages[i].listened;return n;}
+  int receivedFor(int contact) const {if(frozen)return frozenContactReceived;if(history)return history->receivedFor(contact);int n=0;for(int i=0;i<count;i++)n+=messages[i].contact==contact && !messages[i].outgoing;return n;}
+  int unreadFor(int contact) const {if(frozen)return frozenContactNew;if(history)return history->receivedFor(contact,true);int n=0;for(int i=0;i<count;i++)n+=messages[i].contact==contact && !messages[i].outgoing && !messages[i].listened;return n;}
+  void selectFirst(){selectedContact=0;while(selectedContact<contactCount && !contactActive[selectedContact])++selectedContact;}
   void notify(const char* text,uint32_t now) {notice=text;noticeStart=now;}
   void stop() {playback=Idle;position=0;playbackId=-1;}
   void reset(int n,Health h,uint32_t now) {
@@ -100,11 +111,11 @@ struct Experience {
     if(view==DiskMenu){diskItem=std::max(0,std::min(2,diskItem+delta));return;}
     if(view==USBExport)return;
     if(view==VolumeEdit) {volumePercent=std::max(0,std::min(100,volumePercent+delta*5));return;}
-    if(view==SettingsMenu) {settingsItem=std::max(0,std::min(3,settingsItem+delta));return;}
-    if(view==WiFiSettings)return; // Wi-Fi controller owns these inputs.
+    if(view==SettingsMenu) {settingsItem=std::max(0,std::min(4,settingsItem+delta));return;}
+    if(view==WiFiSettings || view==ContactSettings)return; // Wi-Fi controller owns these inputs.
     stop();
     if(view==History)historyRow=std::max(0,std::min(std::max(0,historyCount(selectedContact)-1),historyRow+delta));
-    else selectedContact=std::max(0,std::min(contactCount,selectedContact+delta));
+    else{int step=delta<0?-1:1;for(int move=0;move<std::abs(delta);++move){int next=selectedContact+step;while(next>=0 && next<contactCount && !contactActive[next])next+=step;if(next<0 || next>contactCount)break;selectedContact=next;}}
   }
   bool append(Message message) {
     if(history){
@@ -130,13 +141,14 @@ struct Experience {
     if(view==VolumeEdit){view=SettingsMenu;return;}
     if(view==SettingsMenu){
       if(settingsItem==2){stop();diskItem=0;view=DiskMenu;return;}
-      view=settingsItem==0?VolumeEdit:settingsItem==1?WiFiSettings:Contacts;return;
+      view=settingsItem==0?VolumeEdit:settingsItem==1?WiFiSettings:settingsItem==3?ContactSettings:Contacts;return;
     }
-    if(view==WiFiSettings)return;
-    if(view==History){auto item=historyAt(selectedContact,historyRow);if(!item){view=Contacts;return;}deleteId=item->id;stop();confirmChoice=0;view=DeleteConfirm;return;}
+    if(view==WiFiSettings || view==ContactSettings)return;
+    if(view==History){auto item=historyAt(selectedContact,historyRow);if(!item){view=Contacts;if(!contactActive[selectedContact])selectFirst();return;}deleteId=item->id;stop();confirmChoice=0;view=DeleteConfirm;return;}
     if(!isContact()){stop();view=SettingsMenu;settingsItem=0;return;}
     auto d=draft();
     if(d->state==DraftReady) {
+      if(!contactActive[selectedContact]){notify("Contact removed",now);return;}
       if(health!=Ready){notify("Send unavailable",now);return;}
       if(!history && count>=legacyCapacity){notify("History full",now);return;}
       stop();sendRequested=true;return; // Controller must receive a durable server receipt first.
@@ -156,10 +168,10 @@ struct Experience {
     if(confirmingDeletion()){cancelDeletion();return;}
     if(view==USBExport)return;
     if(view==DiskMenu){view=SettingsMenu;return;}
-    if(view==History){stop();view=Contacts;return;} // Back only; never starts recording here.
+    if(view==History){stop();view=Contacts;if(!contactActive[selectedContact])selectFirst();return;} // Back only; never starts recording here.
     if(view==VolumeEdit){view=SettingsMenu;return;}
     if(view==SettingsMenu){view=Contacts;return;}
-    if(view!=Contacts || !isContact())return;
+    if(view!=Contacts || !isContact() || !contactActive[selectedContact])return;
     auto d=draft();
     if(d->state==Recording){finishRequested=true;return;}
     if(health==Missing || health==Full){notify("Storage unavailable",now);return;}
@@ -190,7 +202,7 @@ struct Experience {
       if(!m->listened && (!history || history->heard(m->id)))m->listened=true;
       // Only contact playback continues; history and draft previews are single-message.
       if(view==Contacts && draft() && draft()->state==None){
-        if(history){auto next=history->latestReceived(true);if(next && next->id!=finishedId){playbackId=next->id;position=0;lastInteraction=now;return;}}
+        if(history){auto next=history->latestReceived(true,selectedContact);if(next && next->id!=finishedId){playbackId=next->id;position=0;lastInteraction=now;return;}}
         else for(int i=0;i<count;i++){auto& next=messages[i];
           if(next.contact==selectedContact && !next.outgoing && !next.listened && next.id!=m->id){
             playbackId=next.id;position=0;lastInteraction=now;return;

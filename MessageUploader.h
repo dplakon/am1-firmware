@@ -100,7 +100,7 @@ public:
       else if(n==0 || !waiting()){fail("No receipt; retry");return;}
       int status=0;auto reply=am1upload::parseReply(response,replySize,key,status);
       if(reply==am1upload::Accepted){close();stage=Success;}
-      else if(reply==am1upload::Rejected){fail(status==401?"Pairing rejected":status==403?"Boxes not paired":status==429?"Daily send limit":status==507?"Other inbox full":status==503?"Relay unavailable":"Audio rejected");}
+      else if(reply==am1upload::Rejected){fail(status==401?"Pairing rejected":status==403?"Boxes not paired":status==410?"Record again to send":status==429?"Daily send limit":status==507?"Other inbox full":status==503?"Relay unavailable":"Audio rejected");}
       else if(reply==am1upload::Malformed || replySize==sizeof(response)-1)fail("Invalid send receipt");
     }
   }

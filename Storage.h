@@ -10,6 +10,7 @@ class Storage : public LegacyStorage, public am1::HistoryStore {
  static constexpr const char* marker="/am1-net/card-store.ready";
  const char* checkpoints[2]={"/am1-net/card0.bin","/am1-net/card1.bin"};
  uint32_t slots=0,generation=0;int active=-1,total=0,newCount=0,received=0,newest=-1,maxId=99;
+ int contactTotal[am1::Experience::contactCapacity]={},contactReceived[am1::Experience::contactCapacity]={},contactNew[am1::Experience::contactCapacity]={};
  am1::Experience meta,scratch;
  uint8_t bytes[am1store::bufferSize+16],verify[am1store::bufferSize+16];
  struct Cache {int slot=-1;am1::Message message;};Cache cache[4];int nextCache=0,cursorRow=-1,cursorSlot=-1;
@@ -35,10 +36,10 @@ class Storage : public LegacyStorage, public am1::HistoryStore {
   c.message.listened|=receipt(c.message.path,"heard","AM1-HEARD\n");c.message.eventTime=readDate(c.message.path);return &c.message;
  }
  bool scan(){
-  total=newCount=received=0;newest=-1;maxId=99;invalidate();
+  std::fill(contactTotal,contactTotal+am1::Experience::contactCapacity,0);std::fill(contactReceived,contactReceived+am1::Experience::contactCapacity,0);std::fill(contactNew,contactNew+am1::Experience::contactCapacity,0);total=newCount=received=0;newest=-1;maxId=99;invalidate();
   for(uint32_t i=0;i<slots;i++){
    am1::Message m;if(!raw(i,m))return false;maxId=std::max(maxId,m.id);
-   if(!wasDeleted(m.path)){++total;if(!m.outgoing){++received;newest=std::max(newest,m.id);if(!m.listened && !receipt(m.path,"heard","AM1-HEARD\n"))++newCount;}}
+   if(!wasDeleted(m.path)){++total;++contactTotal[m.contact];if(!m.outgoing){++received;++contactReceived[m.contact];newest=std::max(newest,m.id);if(!m.listened && !receipt(m.path,"heard","AM1-HEARD\n")){++newCount;++contactNew[m.contact];}}}
    if(i%32==0)delay(1);
   }
   return true;
@@ -110,7 +111,7 @@ public:
   if(!ready){error="SD state unavailable";return false;}
   // Only small preferences/draft metadata is saved; history lives in the catalog.
   bool changed=d.nextId!=meta.nextId || d.volumePercent!=meta.volumePercent;
-  for(int i=0;i<d.contactCount;i++)changed|=d.drafts[i].state!=meta.drafts[i].state || d.drafts[i].message.id!=meta.drafts[i].message.id || strcmp(d.drafts[i].message.path,meta.drafts[i].message.path);
+  for(int i=0;i<d.contactCapacity;i++)changed|=d.drafts[i].state!=meta.drafts[i].state || d.drafts[i].message.id!=meta.drafts[i].message.id || strcmp(d.drafts[i].message.path,meta.drafts[i].message.path);
   if(!changed && !force)return true;
   metadata(d);return checkpoint();
  }
@@ -118,6 +119,13 @@ public:
  int unreadCount()const override{return newCount;}
  int receivedCount()const override{return received;}
  int newestIncoming()const override{return newest;}
+ int countFor(int contact) override{return contact>=0 && contact<am1::Experience::contactCapacity?contactTotal[contact]:0;}
+ int receivedFor(int contact,bool unreadOnly=false) override{return contact>=0 && contact<am1::Experience::contactCapacity?(unreadOnly?contactNew[contact]:contactReceived[contact]):0;}
+ int activeUnread(const bool* active,int capacity) override{int n=0;for(int i=0;i<capacity;i++)if(active[i])n+=contactNew[i];return n;}
+ am1::Message* atContact(int contact,int row) override{
+  if(row<0 || row>=countFor(contact))return nullptr;if(contactTotal[contact]==total)return at(row);
+  for(int i=int(slots)-1;i>=0;i--){if(i%32==0)delay(1);am1::Message m;if(!raw(i,m))return nullptr;if(m.contact==contact && !wasDeleted(m.path) && row--==0)return load(i,m);}return nullptr;
+ }
  am1::Message* at(int row) override{
   if(row<0 || row>=total)return nullptr;
   if(row==cursorRow){for(auto& c:cache)if(c.slot==cursorSlot)return &c.message;}
@@ -137,29 +145,29 @@ public:
   for(auto& c:cache)if(c.slot>=0 && !strcmp(c.message.path,path))return &c.message;
   for(int i=int(slots)-1;i>=0;i--){if(i%32==0)delay(1);am1::Message m;if(!raw(i,m))return nullptr;if(!strcmp(m.path,path) && !wasDeleted(m.path))return load(i,m);}return nullptr;
  }
- am1::Message* latestReceived(bool unreadOnly=false) override{
+ am1::Message* latestReceived(bool unreadOnly=false,int contact=-1) override{
   if(newest<0 || (unreadOnly && !newCount))return nullptr;
   // The newest received ID is monotonically allocated; common playback is cached.
-  if(!unreadOnly && newest>=0)return byId(newest);
+  if(!unreadOnly && newest>=0 && contact<0)return byId(newest);
   for(int i=int(slots)-1;i>=0;i--){if(i%32==0)delay(1);am1::Message m;if(!raw(i,m))return nullptr;
-   if(!m.outgoing && !wasDeleted(m.path) && (!unreadOnly || (!m.listened && !receipt(m.path,"heard","AM1-HEARD\n"))))return load(i,m);
+   if((contact<0 || m.contact==contact) && !m.outgoing && !wasDeleted(m.path) && (!unreadOnly || (!m.listened && !receipt(m.path,"heard","AM1-HEARD\n"))))return load(i,m);
   }return nullptr;
  }
  bool add(const am1::Message& m) override{
   if(!ready || !am1store::validMessage(m)){error="Invalid message";return false;}
-  if(auto existing=byId(m.id)){return !strcmp(existing->path,m.path) && existing->duration==m.duration;}
+  if(auto existing=byId(m.id)){return !strcmp(existing->path,m.path) && existing->duration==m.duration && existing->contact==m.contact && existing->outgoing==m.outgoing;}
   if(!ready)return false;
   if(!canFit(recordBytes+8192)){error="SD full";return false;}
   if(!appendRecord(m))return false;
   meta.nextId=std::max(meta.nextId,m.id+1);
   if(!checkpoint())return false; // No caller acknowledges a failed commit.
-  ++total;maxId=std::max(maxId,m.id);if(!m.outgoing){++received;newest=std::max(newest,m.id);if(!m.listened)++newCount;}
+  ++total;++contactTotal[m.contact];maxId=std::max(maxId,m.id);if(!m.outgoing){++received;++contactReceived[m.contact];newest=std::max(newest,m.id);if(!m.listened){++newCount;++contactNew[m.contact];}}
   invalidate();return true;
  }
  bool heard(int id) override{
   auto m=byId(id);if(!m || m->listened)return bool(m);
   if(!putReceipt(m->path,"heard","AM1-HEARD\n")){error="Heard save failed";return false;}
-  m->listened=true;if(!m->outgoing)--newCount;return true;
+  m->listened=true;if(!m->outgoing){--newCount;--contactNew[m->contact];}return true;
  }
  bool wasDeleted(const char* path){return receipt(path,"deleted","AM1-DELETED\n");}
  bool eraseHistory(am1::Experience& d,bool all,int id,uint32_t now){

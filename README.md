@@ -2,7 +2,7 @@
 
 AM-1 is a small voice-message box for family communication. Turn the dial to choose a contact, hold Record to speak, preview the draft, and click the dial to send it. Messages travel through an authenticated HTTPS relay and are saved on the device’s SD card for playback.
 
-This repository contains the **ESP32-S3 Feather + 2.4-inch TFT FeatherWing firmware**, currently revision 5. The current configuration is the **Parents** box, paired with **Cecilia**. Both boxes now use ESP32-S3 hardware. Keep each box’s own private pairing configuration when building; the older ESP32 Feather V2 sketches and relay server remain separate projects. This sketch does not deploy the server.
+This repository contains the **ESP32-S3 Feather + 2.4-inch TFT FeatherWing firmware**, currently revision 6. The current configuration is the **Parents** box, paired with **Cecilia**. Both boxes now use ESP32-S3 hardware. Keep each box’s own private pairing configuration when building; the older ESP32 Feather V2 sketches and relay server remain separate projects. This sketch does not deploy the server.
 
 ## Device features
 
@@ -13,9 +13,11 @@ This repository contains the **ESP32-S3 Feather + 2.4-inch TFT FeatherWing firmw
 - Message history with send/receipt dates, heard/unheard counts, individual deletion and clear history.
 - Automatic playback of remaining unheard messages after the latest received message.
 - On-device Wi-Fi selection and password entry, saved credentials, reconnect, and volume control.
+- Soft dial ticks and distinct short bleeps for dial click, Record and Play; generated locally and controlled by the volume setting.
 - SD-capacity-based history with bounded RAM use; no fixed 24-message limit.
 - Read-only USB access to the SD card for copying recordings to a computer.
 - Sleep screen with an unread count, notification bleeps on arrival and periodic reminders while idle. Volume zero mutes notifications.
+- On-device contact invitations using six-digit codes, explicit acceptance, local nicknames, removal and archived conversations. Anyone using the box can manage contacts; no parent PIN.
 - Per-device UUID and relay credentials, certificate-verified HTTPS, durable receive acknowledgements and duplicate-delivery handling.
 
 A send confirmation means the relay has queued the message, not that the other box has received or heard it. Receiving normally polls every 15 seconds while idle, with a longer retry interval after errors. The relay’s separate queue and daily rate limits still apply.
@@ -96,7 +98,7 @@ The relay must recognize that identity, token and pairing. Relay provisioning ha
 
 ### Upgrading existing storage
 
-**Back up the SD card before installing revision 5.** On first boot, the firmware imports the verified old message index, drafts, dates and volume into the SD-backed catalog. Old index files are retained as migration backups, but are not updated afterward. Older firmware will not see subsequent messages or deletions; use the pre-upgrade backup if rolling back.
+**Back up the SD card before installing revision 6.** On first boot, the firmware imports the verified old message index, drafts, dates and volume into the SD-backed catalog. Old index files are retained as migration backups, but are not updated afterward. Older firmware will not see subsequent messages or deletions; use the pre-upgrade backup if rolling back.
 
 The firmware does not automatically format a card, import orphan WAV files, or reset a damaged index.
 
@@ -114,6 +116,8 @@ The firmware does not automatically format a card, import orphan WAV files, or r
 | USB drive | — | Done after ejecting on computer | — | — |
 
 A recording shorter than 0.5 seconds is discarded. Recording stops automatically at 60 seconds. Browsing, recording or opening history stops the contact autoplay sequence. Delete confirmations initially select Cancel. Clear history preserves unsent drafts.
+
+Turning the dial produces a soft 16 ms damped tap. Clicking the dial, pressing Record and pressing Play produce distinct 40 ms bleeps with soft edges and an 8 ms quiet tail. Button actions wait for their cue through the main loop, then release the shared I²S interface before recording or playback begins. Releasing Record during its cue still finishes the attempted recording; short attempts preserve the previous draft. New input completes a waiting action before routing the next input. Feedback is muted at volume zero and during microphone capture and USB export. Dial ticks are skipped while message playback or relay/contact transfers remain active. No sound files are needed on the card.
 
 ### Wi-Fi
 
@@ -146,6 +150,7 @@ Files under `/am1-net/`:
 | `history.bin` | Immutable message records in arrival/send order |
 | `card0.bin`, `card1.bin` | Verified checkpoints for committed catalog length, volume and draft state |
 | `card-store.ready` | Published only after migration completes |
+| `contacts0.bin`, `contacts1.bin`, `contacts.ready` | Verified per-card contact identity map, names and pending offline removals |
 | `state0.bin`, `state1.bin` | Retained legacy index files; no longer updated after migration |
 | `rec-*.wav`, `in-*.wav` | Local and received audio |
 | `*.wav.date` | Checksummed send/receipt date; unavailable dates are not invented |
@@ -169,6 +174,8 @@ Date labels show local relay-acceptance time for sent messages and local receipt
 | `Experience.h` | UX state, draft/history navigation and playback sequencing |
 | `ContactsUI.h`, `WiFiUI.h`, `ScreenStyle.h` | Screens, typography, controls and short status headers |
 | `SmoothFont.h`, `SmoothFontData.h`, `tools/fonts/` | Native-size antialiased font renderer, flash atlas, source font, license and generator |
+| `ContactBook.h`, `ContactProtocol.h` | Verified contact persistence, stable conversation slots and relay snapshot validation |
+| `ContactManager.h`, `ContactHTTP.h`, `ContactSettingsUI.h` | Contact controls, incremental HTTPS exchanges and Settings pages |
 | `IdleShapes.h` | Procedurally shaded campaign shapes for the empty sleep screen; no image assets or extra framebuffer |
 | `DisplayCanvas.h` | Eight-row RGB565 rendering buffer, 5,120 bytes |
 | `Storage.h` | Card-backed catalog, checkpoints, receipts and migration orchestration |
@@ -177,7 +184,7 @@ Date labels show local relay-acceptance time for sent messages and local receipt
 | `SdPlayer.h`, `Wav.h` | WAV parsing and I²S speaker playback |
 | `MessageUploader.h`, `MessageReceiver.h`, `RelayTransport.h` | Incremental authenticated HTTPS transfers and receive acknowledgement |
 | `WiFiModel.h`, `WiFiSettings.h`, `DeviceIdentity.h` | Network setup, saved credentials and persistent device identity |
-| `MessageAlert.h`, `NotificationSound.h` | Unread-message reminders and generated audio |
+| `MessageAlert.h`, `ControlSound.h`, `NotificationSound.h` | Unread-message reminders, control feedback and shared generated-audio output |
 | `USBDrive.h`, `ReadOnlyBlocks.h` | Read-only mass-storage callbacks and bounded raw-sector reads |
 | `tests/firmware/` | Native C++ regression tests and hardware/filesystem mocks |
 | `BUILD.txt` | Last recorded board build size and validation results |
@@ -213,7 +220,7 @@ Use a separate build directory for simultaneous builds. Uploading is a separate 
 
 ### Run native tests
 
-Requirements: Python 3, `clang++` with C++17 and UndefinedBehaviorSanitizer support, and the installed Adafruit GFX source. On macOS, the compiler comes with Xcode Command Line Tools. No board, relay credentials or live relay is needed.
+Requirements: Python 3, `clang++` with C++17 and UndefinedBehaviorSanitizer support, the installed Adafruit GFX source, and OpenSSL development headers/libraries for the contact UI/controller test. Set `OPENSSL_PREFIX` if OpenSSL is outside `/opt/homebrew/opt/openssl`. On macOS, the compiler comes with Xcode Command Line Tools. No board, relay credentials or live relay is needed.
 
 ```sh
 python3 tests/firmware/run-cloud-s3-ux-tests.py \
@@ -222,7 +229,7 @@ python3 tests/firmware/run-cloud-s3-ux-tests.py \
 
 Change `--libraries` to your Arduino sketchbook’s `libraries` directory. It defaults to `~/Maker/libraries` and supports both root-level and `src/` GFX layouts. Tests build into temporary directories and do not modify a real SD card.
 
-The nine suites cover UX/playback, display-band parity, persistent state/identity, deletion/recovery, dates, USB block boundaries, USB lifecycle/read-only behavior, SD-backed history, and one-minute streaming WAV limits. Storage coverage includes 2,026 messages, migration retry, browsing both ways, restart, free-space rejection, partial writes, heard-save failures, duplicate delivery, interrupted clear, frozen frames and corrupt-index rejection.
+The native suites cover UX/playback, display-band parity, persistent state/identity, deletion/recovery, dates, USB block boundaries, USB lifecycle/read-only behavior, SD-backed history, and one-minute streaming WAV limits. Storage coverage includes 2,026 messages, migration retry, browsing both ways, restart, free-space rejection, partial writes, heard-save failures, duplicate delivery, interrupted clear, frozen frames and corrupt-index rejection.
 
 The display suite also checks the empty sleep animation at several poses, its 12-second loop, band clipping, and absence on awake/unread screens. [Animated preview](docs/idle-shapes-preview.gif) comes from the actual C++ renderer at the existing 150 ms display cadence. Animation uses the frozen frame timestamp and the existing eight-row buffer; each band calculates only its visible shaded pixels. It does not access SD, allocate memory or change audio/network scheduling. Physical frame timing still needs checking on a box.
 
@@ -277,3 +284,30 @@ Both S3 boxes support recordings up to 60 seconds at the existing 32 kHz / 16-bi
 The card must have room for a full one-minute WAV plus the existing reserve and metadata allowance before capture starts. The full transfer timeout is three minutes; a stalled connection still times out after 20 seconds. The relay and both boxes must be updated to accept one-minute messages. Old 20-second messages remain supported. Keep each box's private pairing configuration when flashing.
 
 The prepared relay update is in `../relay/`. It has **not been deployed**. See that project’s README for the database migration and deployment order. Until then, keep sent recordings within the existing 20-second relay limit.
+
+
+## Contact management (revision 6)
+
+Built on `codex/contact-management`. **The relay changes in `../relay/` must be migrated and deployed before flashing this firmware.** They are prepared locally, not deployed. The firmware needs the new contact endpoint and sender-UUID audio headers. Older firmware continues to work with its original partner after the relay upgrade, but cannot manage additional contacts.
+
+Open **Settings → Contacts**:
+
+- **Add contact → Show my code:** displays a random six-digit code for ten minutes. Clicking New generates a fresh code.
+- **Add contact → Enter a code:** turn to set each digit, click Next, then Find after the sixth digit. Record goes back one digit. Confirm the displayed box name with Send request.
+- **Requests:** shows incoming and outgoing requests. The receiving box chooses Accept or Decline; the sender can cancel. Requests expire after 24 hours. Entering a code alone never enables messaging.
+- **Manage contacts:** open history, assign a local nickname, or remove a contact. Removed entries are marked `~` and remain accessible as archived history. Removal defaults to Cancel and requires confirmation.
+- **My box:** shows this box's UUID and name. Click Rename to change its name on the relay. In either name editor, turn/click to enter characters, Record changes character banks, Play saves, and the Back entry cancels. Names are limited to 24 printable characters.
+
+No parent PIN is required. Anyone with the controls can approve requests. New requests wake the screen with a notice and appear on the Settings tile and Contacts settings item. The main list shows active contacts followed by Settings. Each contact has its own draft, history, received/heard counts and playback sequence; unread notifications cover active contacts only.
+
+Removal immediately archives the contact locally and durably queues a relay disconnect, even offline. Once synchronized, the relay disconnects both boxes, cancels requests between them and drops their undelivered audio. Already downloaded recordings and unsent drafts stay on the card. A transfer already in progress may complete. Reconnecting requires a fresh invitation and approval; the same UUID regains its previous conversation and local nickname. Local nicknames do not rename the other person's box. If an old draft was already queued before disconnection and that queue entry was canceled, retrying it after reconnecting shows "Record again to send"; it cannot silently resurrect canceled delivery.
+
+This no-PSRAM prototype supports **16 distinct contact identities including archives** and **eight pending requests per box**. Slots are never reassigned to another UUID, so older recordings cannot move to a different person's history. Reconnecting a known box does not consume another slot. Contact state lives beside history on the SD card and is bound to the owning device UUID; do not swap cards between boxes. Corrupt contact metadata fails closed rather than recreating an empty contact map.
+
+Existing Parents/Cecilia configurations bootstrap slot zero using the existing peer UUID. Old single-draft metadata is read and migrated to a versioned multi-contact format without changing WAV paths, dates, volume or UUIDs. New firmware accepts the old format; older firmware cannot read newly written revision-6 metadata. Keep a pre-upgrade SD backup for rollback.
+
+Contact operations share the existing single TLS connection budget with audio delivery. They poll about every 15 seconds when idle and pause for recording, playback, Wi-Fi setup and USB export. Font and audio buffer sizes are unchanged; contact state, UI snapshots and the bounded HTTP parser add about 25 KiB of static RAM. Physical timing still needs verification on both boxes.
+
+[Contact screen preview](docs/contact-management-preview.png) is generated by the actual C++ renderer. Tests cover stable slot mapping despite reordered snapshots, legacy draft migration, separate conversations and autoplay, offline removal/reboot, failed writes and corrupt metadata, six-digit entry and all twelve contact pages. Relay tests additionally cover real firmware HTTPS requests, approval/revocation, expired/consumed codes, attempt limits, retries and receiving a third box's one-minute recording into the correct conversation.
+
+Additional boxes must first be registered with unique private credentials. The sibling relay's `scripts/register-box.mjs` prepares an unpaired development box without modifying Parents or Cecilia; see its README. Device registration and production deployment remain explicit developer steps.
