@@ -6,10 +6,14 @@
 // Removed entries stay archived and can be reactivated only by a relay approval.
 class ContactBook {
  static constexpr int recordSize=88,headerSize=75,maxBytes=headerSize+16*recordSize+4;
+ // Contact persistence runs synchronously on the Arduino task. Share one I/O
+ // workspace across books rather than nesting large arrays on its 8 KiB stack.
+ // This is deliberately not a member: snapshots/candidate books are copied.
+ static uint8_t* ioBuffer(){static uint8_t data[maxBytes];return data;}
  uint32_t generation=0;
  bool read(int slot,ContactBook& out){
-  char path[40];snprintf(path,sizeof(path),"/am1-net/contacts%d.bin",slot);File f=SD.open(path,FILE_READ);uint8_t data[maxBytes];size_t n=f?f.size():0;
-  bool ok=n>=headerSize+4 && n<=sizeof(data) && f.read(data,n)==n;f.close();
+  char path[40];snprintf(path,sizeof(path),"/am1-net/contacts%d.bin",slot);File f=SD.open(path,FILE_READ);uint8_t* data=ioBuffer();size_t n=f?f.size():0;
+  bool ok=n>=headerSize+4 && n<=maxBytes && f.read(data,n)==n;f.close();
   if(!ok || memcmp(data,"AM1CT001",8) || am1wav::u32(data+n-4)!=am1store::crc(data,n-4))return false;
   out.generation=am1wav::u32(data+8);out.count=data[12];if(out.count>16 || n!=size_t(headerSize+out.count*recordSize+4))return false;
   memcpy(out.selfUUID,data+13,37);memcpy(out.selfName,data+50,25);
@@ -28,12 +32,13 @@ public:
  int find(const char* uuid)const{for(int i=0;i<count;i++)if(!strcmp(items[i].uuid,uuid))return i;return -1;}
  const char* label(int i)const{return i>=0 && i<count?(items[i].alias[0]?items[i].alias:items[i].name):"Contact";}
  bool save(){
-  uint8_t data[maxBytes]={},check[maxBytes];memcpy(data,"AM1CT001",8);am1wav::put32(data+8,generation+1);data[12]=count;memcpy(data+13,selfUUID,37);memcpy(data+50,selfName,25);
+  uint8_t* data=ioBuffer();uint8_t check[64];memset(data,0,maxBytes);memcpy(data,"AM1CT001",8);am1wav::put32(data+8,generation+1);data[12]=count;memcpy(data+13,selfUUID,37);memcpy(data+50,selfName,25);
   for(int i=0;i<count;i++){auto& c=items[i];auto p=data+headerSize+i*recordSize;memcpy(p,c.uuid,37);memcpy(p+37,c.name,25);memcpy(p+62,c.alias,25);p[87]=(c.active?1:0)|(c.removePending?2:0);}
   size_t n=headerSize+count*recordSize+4;am1wav::put32(data+n-4,am1store::crc(data,n-4));
   for(int slot=0;slot<2;slot++){
    char path[40];snprintf(path,sizeof(path),"/am1-net/contacts%d.bin",slot);File f=SD.open(path,FILE_WRITE);bool ok=f && f.write(data,n)==n;f.flush();f.close();
-   f=SD.open(path,FILE_READ);ok=ok && f && f.size()==n && f.read(check,n)==n && !memcmp(data,check,n);f.close();
+   f=SD.open(path,FILE_READ);ok=ok && f && f.size()==n;
+   for(size_t offset=0;ok && offset<n;){size_t chunk=std::min(sizeof(check),n-offset);ok=f.read(check,chunk)==chunk && !memcmp(data+offset,check,chunk);offset+=chunk;}f.close();
    if(!ok){ready=false;error="Contacts save failed";return false;}
   }
   ++generation;ready=true;error="";return true;

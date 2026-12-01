@@ -40,5 +40,19 @@ int main(){
  auto a=SD.files["/am1-net/contacts0.bin"],b=SD.files["/am1-net/contacts1.bin"];a->bytes[0]^=1;b->bytes[0]^=1;assert(!ContactBook{}.begin(own,legacy,"Cecilia"));
  // Sender UUID metadata must be present for contact-aware receivers; legacy parser still accepts old framing.
  char wire[600];snprintf(wire,sizeof(wire),"AM1-CONTACTS 1\nSELF %s 506172656e7473\nCONTACT %s 1 436563696c6961\nEND\n",own,legacy);am1contacts::Snapshot parsed;assert(am1contacts::parse(wire,parsed) && parsed.count==1);
+ // Exercise every record and the short final verification chunk with the
+ // shared I/O workspace; successive books must not retain each other's bytes.
+ SD.files.clear();ContactBook full;assert(full.begin(own,legacy,"Cecilia"));full.count=16;
+ for(int i=0;i<full.count;i++){
+  auto& c=full.items[i];snprintf(c.uuid,sizeof(c.uuid),"%08x-2222-4222-8222-222222222222",i+10);
+  snprintf(c.name,sizeof(c.name),"Box %d",i);snprintf(c.alias,sizeof(c.alias),"Alias %d",i);
+  c.active=i%2==0;c.removePending=!c.active;
+ }
+ assert(full.save());ContactBook loaded;assert(loaded.begin(own,legacy,"Unused"));assert(loaded.count==16);
+ for(int i=0;i<16;i++){assert(!strcmp(full.items[i].uuid,loaded.items[i].uuid));assert(!strcmp(full.items[i].alias,loaded.items[i].alias));assert(full.items[i].active==loaded.items[i].active && full.items[i].removePending==loaded.items[i].removePending);}
+ // A partial write to the second checkpoint leaves the complete first copy
+ // available, including the final contact beyond all full 64-byte chunks.
+ strcpy(loaded.items[15].alias,"Last entry");writeBudget=1487+100;assert(!loaded.save());writeBudget=-1;
+ ContactBook recoveredFull;assert(recoveredFull.begin(own,legacy,"Unused"));assert(!strcmp(recoveredFull.items[15].alias,"Last entry"));
  std::cout<<"Multi-contact stable IDs, filtered playback, draft migration, archives, offline deletion and storage recovery passed\n";
 }

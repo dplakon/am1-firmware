@@ -7,6 +7,7 @@
 #include "DeviceIdentity.h"
 #include <time.h>
 #include <esp_heap_caps.h>
+#include <esp_system.h>
 #include "BoardConfig.h"
 #include "Experience.h"
 #include "SdPlayer.h"
@@ -342,8 +343,28 @@ void startupError(const char* title,const char* detail){
   Serial.println(title);Serial.println(detail);
   while(true)delay(1000);
 }
+// RTC memory survives a software/watchdog reset, even if native USB disconnects
+// before the panic text reaches Serial Monitor. No SD/NVS writes are needed.
+enum BootStage { BootUnknown, BootUSB, BootDisplay, BootEncoder, BootCard,
+                 BootHistory, BootWiFi, BootIdentity, BootClock, BootContacts, BootReady };
+RTC_NOINIT_ATTR uint32_t bootTrace[2];
+uint32_t previousBootStage=BootUnknown;
+const char* bootLabel(uint32_t stage){
+  static const char* const labels[]={"unknown","USB","display","encoder","SD mount",
+    "saved history","Wi-Fi","identity","clock","contacts","ready"};
+  return stage<=BootReady?labels[stage]:labels[0];
+}
+void bootStage(uint32_t stage){
+  bootTrace[0]=0x414d3142;bootTrace[1]=stage;
+  Serial.printf("[BOOT] %s; free RAM=%u; largest=%u; stack low-water=%u bytes\n",bootLabel(stage),
+    unsigned(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)),
+    unsigned(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL)),
+    unsigned(uxTaskGetStackHighWaterMark(nullptr)));
+}
 void setup(){
+  previousBootStage=bootTrace[0]==0x414d3142 && esp_reset_reason()!=ESP_RST_POWERON?bootTrace[1]:BootUnknown;
   Serial.begin(115200);
+  bootStage(BootUSB);
   usbReady=usbDrive.begin();
   pinMode(board::play,INPUT_PULLUP);pinMode(board::record,INPUT_PULLUP);pinMode(board::led,OUTPUT);
   pinMode(board::speakerData,OUTPUT);digitalWrite(board::speakerData,LOW);
@@ -351,6 +372,7 @@ void setup(){
   pinMode(board::tftCS,OUTPUT);digitalWrite(board::tftCS,HIGH);
   SPI.begin(board::spiClock,board::spiMISO,board::spiMOSI);
   delay(100); // Allow the FeatherWing display to settle after a cold power-up.
+  bootStage(BootDisplay);
   tft.begin(16000000);tft.invertDisplay(false);tft.setRotation(board::rotation);
   tft.fillScreen(ILI9341_BLACK);
   // Show progress before SD/I2C/Wi-Fi setup, so a later stall isn't a blank TFT.
@@ -360,24 +382,32 @@ void setup(){
                 ESP.getFlashChipSize(),unsigned(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)),
                 unsigned(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL)));
   pinMode(board::qtPower,OUTPUT);digitalWrite(board::qtPower,HIGH);delay(100);
+  bootStage(BootEncoder);
   Wire.begin(board::sda,board::scl);Wire.setClock(100000);Wire.setTimeOut(10);
   encoderOK=encoder.begin(board::encoderAddress);
   if(encoderOK){encoder.pinMode(24,INPUT_PULLUP);encoderPosition=encoder.getEncoderPosition();}
   else Serial.println("Encoder missing: QT cable and encoder A0 bridge -> 0x37.");
   device.reset(0,am1::Ready,millis());
+  bootStage(BootCard);
   player.cardOK=mountCard();
+  bootStage(BootHistory);
   if(player.cardOK){if(!storage.begin(device))device.notify(storage.error,millis());}
   else{device.health=am1::Missing;device.notify("SD mount failed",millis());}
   printSDStatus();
+  Serial.printf("[BOOT] Reset reason=%d; previous boot reached: %s\n",int(esp_reset_reason()),bootLabel(previousBootStage));
   device.lastTick=device.lastInteraction=device.lightStart=millis();device.lightCount=device.unread();
   alerts.observe(device,millis());
-  wifi.begin(millis());
+  bootStage(BootWiFi);wifi.begin(millis());
+  bootStage(BootIdentity);
   if(identity.begin(relay::deviceUUID))snprintf(deviceIdentity,sizeof(deviceIdentity),"%s",identity.uuid);
   else device.notify("Device ID missing",millis());
+  bootStage(BootClock);
   configTzTime("CST6CDT,M3.2.0,M11.1.0","time.cloudflare.com","pool.ntp.org"); // Required for certificate validity checks.
+  bootStage(BootContacts);
   if(identity.ready && storage.ready){if(contacts.book.begin(deviceIdentity,relay::peerUUID,am1contact::peerName))contacts.book.attach(device);else device.notify(contacts.book.error,millis());}
   contacts.configure(relay::host,relay::token,deviceIdentity);inbox.contactBook(contacts.book);
   inbox.configure(relay::host,relay::port,relay::token,deviceIdentity);
+  bootStage(BootReady);
   Serial.printf("Wi-Fi ready; free internal RAM: %u\n",unsigned(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)));
   help();
 }

@@ -271,6 +271,18 @@ Open Serial Monitor at **115200 baud**. These commands help test without the phy
 
 During USB export, only `k` acts on serial input. Boot logs report SD mount attempts, saved-state readiness, free internal memory and relay identity information; do not post private configuration files with diagnostics.
 
+If startup restarts, capture the `[BOOT]` lines at 115200 baud. They identify Wi-Fi, identity, clock and contact initialization, along with free RAM, the largest free block and task stack low-water bytes. The reset reason and previous boot stage are printed after the SD status so a native-USB disconnect does not hide where the previous boot stopped. A successful boot ends with `[BOOT] ready`. An SD mount that succeeds at 1 MHz after a failed 4 MHz attempt uses the existing fallback; it is not a reason to format the card.
+
+Contact persistence shares a single 1,487-byte I/O workspace on the main task and verifies each saved copy in 64-byte chunks. It must not be called concurrently from a worker or USB callback. This avoids nesting two large local buffers beneath the contact-book copy on the default 8 KiB task stack. After compiling, check the actual ESP32 frames with:
+
+```sh
+python3 tests/firmware/check-contact-stack.py \
+  --elf build/am1-firmware.ino.elf \
+  --objdump /PATH/TO/xtensa-esp32s3-elf-objdump
+```
+
+The frame check guards this regression; hardware low-water logs are still needed to assess complete library call depth.
+
 ### Hardware validation
 
 The sketch compiles for the target board, and the native tests pass. They use mocked SD, USB and other hardware interfaces; they do not establish physical USB host compatibility, microphone timing, card performance, live relay delivery or power-loss behavior.
@@ -283,12 +295,12 @@ Both S3 boxes support recordings up to 60 seconds at the existing 32 kHz / 16-bi
 
 The card must have room for a full one-minute WAV plus the existing reserve and metadata allowance before capture starts. The full transfer timeout is three minutes; a stalled connection still times out after 20 seconds. The relay and both boxes must be updated to accept one-minute messages. Old 20-second messages remain supported. Keep each box's private pairing configuration when flashing.
 
-The prepared relay update is in `../relay/`. It has **not been deployed**. See that project’s README for the database migration and deployment order. Until then, keep sent recordings within the existing 20-second relay limit.
+The relay update in `../relay/` was migrated and deployed to CodeMom on December 1, 2026. Live tests verified full 60-second audio in both directions. Update both boxes to the current firmware before using longer messages; no hardware was flashed during the relay deployment.
 
 
 ## Contact management (revision 6)
 
-Built on `codex/contact-management`. **The relay changes in `../relay/` must be migrated and deployed before flashing this firmware.** They are prepared locally, not deployed. The firmware needs the new contact endpoint and sender-UUID audio headers. Older firmware continues to work with its original partner after the relay upgrade, but cannot manage additional contacts.
+Built on `codex/contact-management`. **The relay changes in `../relay/` were migrated and deployed on December 1, 2026 and are ready for this firmware.** Live contact and one-minute audio tests passed; physical box verification remains. The firmware needs the new contact endpoint and sender-UUID audio headers. Older firmware continues to work with its original partner after the relay upgrade, but cannot manage additional contacts.
 
 Open **Settings → Contacts**:
 

@@ -1,8 +1,8 @@
 am1-firmware / Parents / UX revision 6 / contact management
 ESP32 core 3.3.12
 Target: esp32:esp32:adafruit_feather_esp32s3_nopsram
-Sketch uses 1446041 bytes (68%) of program storage space. Maximum is 2097152 bytes.
-Global variables use 172984 bytes (52%) of dynamic memory, leaving 154696 bytes for local variables. Maximum is 327680 bytes.
+Sketch uses 1446241 bytes (68%) of program storage space. Maximum is 2097152 bytes.
+Global variables use 174488 bytes (53%) of dynamic memory, leaving 153192 bytes for local variables. Maximum is 327680 bytes.
 
 Nine native suites passed, including migration and 2,026-message SD-backed history.
 Verified paging, date/draft/volume persistence, heard/deleted receipts, duplicate delivery, full-card rejection, migration retry, partial writes, checkpoint fallback, interrupted clear and corrupt-catalog rejection.
@@ -36,3 +36,13 @@ Revision 6 contact management: six-digit, ten-minute invitation codes; explicit 
 Current native runner: 12 suites passed (including the concurrent control-sound suite). Contact storage and all twelve contact screens verified; current S3 build passes.
 Relay coverage: 42 tests passed across the full regression run and final targeted reruns, including actual firmware TLS handshake/contact control, third-peer audio receipt, and Wi-Fi-drop/background-sync recovery.
 The relay migration, deployment and physical two-box exchange remain unperformed. Both firmware and parent relay worktrees use codex/contact-management. No credentials changed, deployment performed, or hardware flashed.
+
+Production relay deployment (2026-12-01): one-minute audio and contacts migrations applied; CodeMom production updated at https://am1-relay.vercel.app. Supersedes the earlier prepared-only deployment notes above.
+Live legacy and contact smoke checks passed: full 60-second WAVs both directions, sender UUIDs, invitations/approval, multiple contacts, removal/reapproval, cancellation, rename and retry/ACK behavior. Temporary test devices removed. Parents and Cecilia remain enabled and paired with unchanged identities/credentials.
+No hardware flashed; physical contact UX, ESP32 Wi-Fi timing and two-box audio exchange remain to verify with the current firmware.
+
+Boot restart investigation (2026-12-01): reported SD mount and saved-state readiness, without panic backtrace. Found excessive nested contact-persistence stack frames after history loads; hardware root cause remains to confirm.
+ContactBook now shares a main-task-only 1,487-byte I/O workspace, verifies both copies with 64-byte chunks, and preserves the existing file format, generation selection and failure behavior. No heap allocation or task-stack enlargement added.
+Actual ESP32-S3 ELF frames: ContactBook::begin + save reduced from 6,288 to 1,872 bytes; snapshot apply + save is 1,792 bytes; save alone is 224 bytes. New check-contact-stack.py passes this ELF and rejects the prior ELF.
+All 12 native suites passed; added full 16-contact round-trip and interrupted second-checkpoint tests also passed. S3 compilation passed at the sizes above. Boot diagnostics now include stage, free/largest internal RAM, stack low-water, reset reason and RTC-retained previous stage.
+No board was connected or flashed. Upload and confirm [BOOT] ready; if it still resets, capture the new [BOOT] diagnostics. Do not format SD or erase saved configuration to apply this fix.
