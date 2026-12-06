@@ -83,11 +83,16 @@ public:
    if(book.remove(model.slot)){suspend();book.attach(d);changePage(Manage);model.tell("Removed; syncing",now);polled=false;}else model.tell(book.error,now);
   }else if(model.page==MyBox){model.editSelf=true;changePage(Rename);model.keyboard.page=am1wifi::Password;model.keyboard.bank=model.keyboard.key=0;am1wifi::copy(model.keyboard.candidate.password,book.selfName);}
  }
- void service(uint32_t now,am1::Experience& d,bool online,bool allowed){
+ void service(uint32_t now,am1::Experience& d,bool online,bool allowed,bool backgroundAllowed=true){
   using namespace am1contacts;
   if(model.notice[0] && int32_t(now-model.noticeUntil)>=0)model.notice="";
   if(!configured || !book.ready || !allowed){if(busy())suspend();return;}
   if(!online){if(busy()){http.cancel();model.busy=false;command[0]=0;polled=true;lastPoll=now;model.tell("Connect Wi-Fi first",now);}return;}
+  // Explicit invite/accept/name commands still run immediately. A passive sync
+  // must not start (or keep handshaking) while the user turns the dial.
+  if(!backgroundAllowed && !model.busy){
+   if(http.busy() || http.finished()){http.cancel();lastPoll=now;polled=true;}return;
+  }
   if(http.finished()){
    bool ok=http.ok();char* reply=http.response();model.busy=false;lastPoll=now;polled=true;
    if(!ok){model.tell(error(reply),now);http.cancel();command[0]=0;return;}

@@ -11,6 +11,8 @@ class Storage : public LegacyStorage, public am1::HistoryStore {
  const char* checkpoints[2]={"/am1-net/card0.bin","/am1-net/card1.bin"};
  uint32_t slots=0,generation=0;int active=-1,total=0,newCount=0,received=0,newest=-1,maxId=99;
  int contactTotal[am1::Experience::contactCapacity]={},contactReceived[am1::Experience::contactCapacity]={},contactNew[am1::Experience::contactCapacity]={};
+ int contactTail[am1::Experience::contactCapacity],contactLatest[am1::Experience::contactCapacity];
+ int filteredContact=-1,filteredRow=-1,filteredSlot=-1;
  am1::Experience meta,scratch;
  uint8_t bytes[am1store::bufferSize+16],verify[am1store::bufferSize+16];
  struct Cache {int slot=-1;am1::Message message;};Cache cache[4];int nextCache=0,cursorRow=-1,cursorSlot=-1;
@@ -29,17 +31,22 @@ class Storage : public LegacyStorage, public am1::HistoryStore {
   char name[88];snprintf(name,sizeof(name),"%s.%s",path,suffix);File f=SD.open(name,FILE_WRITE);if(!f)return false;
   size_t n=strlen(value);bool ok=f.write(reinterpret_cast<const uint8_t*>(value),n)==n;f.flush();f.close();return ok && receipt(path,suffix,value);
  }
- void invalidate(){for(auto& c:cache)c.slot=-1;cursorRow=cursorSlot=-1;}
+ void invalidate(){for(auto& c:cache)c.slot=-1;cursorRow=cursorSlot=-1;filteredContact=filteredRow=filteredSlot=-1;}
  am1::Message* load(int slot,const am1::Message& rawMessage){
   for(auto& c:cache)if(c.slot==slot)return &c.message;
   auto& c=cache[nextCache++%4];c.slot=slot;c.message=rawMessage;
   c.message.listened|=receipt(c.message.path,"heard","AM1-HEARD\n");c.message.eventTime=readDate(c.message.path);return &c.message;
  }
+ am1::Message* loadSlot(int slot){
+  for(auto& c:cache)if(c.slot==slot)return &c.message;
+  am1::Message m;if(!raw(slot,m))return nullptr;return load(slot,m);
+ }
  bool scan(){
+  std::fill(contactTail,contactTail+am1::Experience::contactCapacity,-1);std::fill(contactLatest,contactLatest+am1::Experience::contactCapacity,-1);
   std::fill(contactTotal,contactTotal+am1::Experience::contactCapacity,0);std::fill(contactReceived,contactReceived+am1::Experience::contactCapacity,0);std::fill(contactNew,contactNew+am1::Experience::contactCapacity,0);total=newCount=received=0;newest=-1;maxId=99;invalidate();
   for(uint32_t i=0;i<slots;i++){
    am1::Message m;if(!raw(i,m))return false;maxId=std::max(maxId,m.id);
-   if(!wasDeleted(m.path)){++total;++contactTotal[m.contact];if(!m.outgoing){++received;++contactReceived[m.contact];newest=std::max(newest,m.id);if(!m.listened && !receipt(m.path,"heard","AM1-HEARD\n")){++newCount;++contactNew[m.contact];}}}
+   if(!wasDeleted(m.path)){contactTail[m.contact]=int(i);++total;++contactTotal[m.contact];if(!m.outgoing){contactLatest[m.contact]=int(i);++received;++contactReceived[m.contact];newest=std::max(newest,m.id);if(!m.listened && !receipt(m.path,"heard","AM1-HEARD\n")){++newCount;++contactNew[m.contact];}}}
    if(i%32==0)delay(1);
   }
   return true;
@@ -124,7 +131,16 @@ public:
  int activeUnread(const bool* active,int capacity) override{int n=0;for(int i=0;i<capacity;i++)if(active[i])n+=contactNew[i];return n;}
  am1::Message* atContact(int contact,int row) override{
   if(row<0 || row>=countFor(contact))return nullptr;if(contactTotal[contact]==total)return at(row);
-  for(int i=int(slots)-1;i>=0;i--){if(i%32==0)delay(1);am1::Message m;if(!raw(i,m))return nullptr;if(m.contact==contact && !wasDeleted(m.path) && row--==0)return load(i,m);}return nullptr;
+  if(contact==filteredContact && row==filteredRow)return loadSlot(filteredSlot);
+  int slot=contactTail[contact],ordinal=0,step=-1;
+  if(contact==filteredContact && filteredRow>=0){
+   if(row>filteredRow){slot=filteredSlot-1;ordinal=filteredRow+1;}
+   else if(filteredRow-row<row){slot=filteredSlot+1;ordinal=filteredRow-1;step=1;}
+  }
+  for(;slot>=0 && slot<int(slots);slot+=step){if(slot%32==0)delay(1);am1::Message m;if(!raw(slot,m))return nullptr;
+   if(m.contact!=contact || wasDeleted(m.path))continue;
+   if(ordinal==row){filteredContact=contact;filteredRow=row;filteredSlot=slot;return load(slot,m);}ordinal+=step<0?1:-1;
+  }return nullptr;
  }
  am1::Message* at(int row) override{
   if(row<0 || row>=total)return nullptr;
@@ -146,6 +162,11 @@ public:
   for(int i=int(slots)-1;i>=0;i--){if(i%32==0)delay(1);am1::Message m;if(!raw(i,m))return nullptr;if(!strcmp(m.path,path) && !wasDeleted(m.path))return load(i,m);}return nullptr;
  }
  am1::Message* latestReceived(bool unreadOnly=false,int contact=-1) override{
+  if(contact>=am1::Experience::contactCapacity)return nullptr;
+  if(contact>=0){
+   if(!contactReceived[contact] || (unreadOnly && !contactNew[contact]))return nullptr;
+   if(!unreadOnly)return loadSlot(contactLatest[contact]);
+  }
   if(newest<0 || (unreadOnly && !newCount))return nullptr;
   // The newest received ID is monotonically allocated; common playback is cached.
   if(!unreadOnly && newest>=0 && contact<0)return byId(newest);
@@ -161,7 +182,7 @@ public:
   if(!appendRecord(m))return false;
   meta.nextId=std::max(meta.nextId,m.id+1);
   if(!checkpoint())return false; // No caller acknowledges a failed commit.
-  ++total;++contactTotal[m.contact];maxId=std::max(maxId,m.id);if(!m.outgoing){++received;++contactReceived[m.contact];newest=std::max(newest,m.id);if(!m.listened){++newCount;++contactNew[m.contact];}}
+  contactTail[m.contact]=int(slots)-1;++total;++contactTotal[m.contact];maxId=std::max(maxId,m.id);if(!m.outgoing){contactLatest[m.contact]=int(slots)-1;++received;++contactReceived[m.contact];newest=std::max(newest,m.id);if(!m.listened){++newCount;++contactNew[m.contact];}}
   invalidate();return true;
  }
  bool heard(int id) override{

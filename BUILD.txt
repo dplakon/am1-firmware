@@ -1,8 +1,8 @@
-am1-firmware / Parents / UX revision 6 / contact management
+AM-1 shared S3 firmware / UX revision 6 / independent setup
 ESP32 core 3.3.12
 Target: esp32:esp32:adafruit_feather_esp32s3_nopsram
-Sketch uses 1446241 bytes (68%) of program storage space. Maximum is 2097152 bytes.
-Global variables use 174488 bytes (53%) of dynamic memory, leaving 153192 bytes for local variables. Maximum is 327680 bytes.
+Sketch uses 1461701 bytes (69%) of program storage space. Maximum is 2097152 bytes.
+Global variables use 174992 bytes (53%) of dynamic memory, leaving 152688 bytes for local variables. Maximum is 327680 bytes.
 
 Nine native suites passed, including migration and 2,026-message SD-backed history.
 Verified paging, date/draft/volume persistence, heard/deleted receipts, duplicate delivery, full-card rejection, migration retry, partial writes, checkpoint fallback, interrupted clear and corrupt-catalog rejection.
@@ -60,3 +60,10 @@ Independent first-run setup (2026-12-06): shared RelayEndpoint.h replaces compil
 4 MB/2 MB PSRAM build, TinyUF2 No OTA: 1,464,163 bytes program (50%); 174,932 bytes static RAM, 152,748 remaining.
 Both ELF contact-stack checks passed: startup application frames 1,744 bytes, sync 1,792, persistence 224. No task-stack enlargement.
 CodeMom production registration migration/deploy completed; live registration, idempotent retry, key ownership, contact approval/removal/reconnection and full 60-second audio both ways passed for temporary devices, then cleanup verified. Existing Parents/Cecilia accounts untouched. No board flashed. Keep erase disabled and complete first-run setup once on each box.
+
+Responsiveness fix (2026-12-06): archived/multiple-contact history exposed an unbounded SD lookup in idle audio servicing and repeated latest-message/frame queries. Added per-contact tail/latest record positions, cached filtered history paging, empty-contact early returns, and idle/paused player early exit. Sleeping frame snapshots no longer resolve current/history messages. No on-card format changes or new hardware identities.
+Regression reproducer: 2,002 history records and 100 empty-contact lookups opened 200,200 SD files in the prior implementation; fixed build performs zero opens. Latest-message queries: three total opens for 100 repetitions. Repeated history snapshots: four total. Sleeping snapshots: zero. Arrival, heard state, deletion, cache invalidation and reboot cases passed. All 17 native suites passed, including idle-player lookup prevention and display parity.
+Passive contact/inbox work waits for two seconds without control interaction; explicit contact commands and sends stay immediate. Contact controller test verifies defer/cancel of passive sync while explicit invitation still completes.
+8 MB/no-PSRAM: 1,461,701 bytes program; 174,992 static RAM. 4 MB/2 MB PSRAM No OTA: 1,464,679 bytes program; 175,076 static RAM. Both contact-stack checks pass. Indexing adds 140 bytes plus alignment, not a history-sized RAM allocation.
+No hardware flashed or SD data changed. These tests count filesystem calls and check behavior; actual frame rate and DNS/TLS/radio timing require a box test.
+Current-firmware local HTTPS suite: all 12 tests passed, including full 60-second transfers, failed writes, reboot/dedup recovery, contact approval/receiver mapping, active-navigation polling deferral and first-run registration. An earlier filtered run omitted a prerequisite pairing test; the complete suite passed without firmware changes.

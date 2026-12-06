@@ -108,7 +108,7 @@ void drawScreen(uint32_t now){
   static const char* wifiNotice="";static uint32_t wifiNoticeSince=0;
   if(strcmp(wifiNotice,wifi.model.notice)){wifiNotice=wifi.model.notice;wifiNoticeSince=now;}
   if(wifi.model.notice[0] && now-wifiNoticeSince>=2200){wifi.model.notice="";wifiNotice="";}
-  screenFirstRun=firstRun.active();screenSetup=firstRun.frame(wifi.model.connected);
+  screenFirstRun=firstRun.active();if(screenFirstRun)screenSetup=firstRun.frame(wifi.model.connected);
   screenDevice=device;screenDevice.freeze();screenContacts=contacts.model;screenBook=contacts.book;screenWiFi=wifi.model;screenTime=now;
   snprintf(screenNetwork,sizeof(screenNetwork),"%s",wifi.label());
   screenEncoder=encoderOK;screenCard=player.cardOK && storage.ready;displayRow=0;
@@ -469,8 +469,9 @@ void loop(){
   firstRun.service(relay::host,millis(),WiFi.status()==WL_CONNECTED,device.view!=am1::WiFiSettings);
   if(setupActive){device.wake(millis());if(!firstRun.active()){contacts.forceSync();device.selectFirst();device.notify("Setup complete",millis());}}
   bool audioBusy=device.recording() || device.playback==am1::Playing || alertSound.active() || pendingControl.input;
-  if(!firstRun.active())contacts.service(millis(),device,WiFi.status()==WL_CONNECTED,!uploader.busy() && !inbox.busy() && !audioBusy && device.view!=am1::WiFiSettings && !device.confirmingDeletion() && identity.ready);
-  inbox.service(millis(),device,storage,!firstRun.active() && !contacts.busy() && contacts.book.ready && !uploader.busy() && !audioBusy && device.view!=am1::WiFiSettings && !device.confirmingDeletion() && identity.ready && WiFi.status()==WL_CONNECTED);
+  bool backgroundQuiet=millis()-device.lastInteraction>=2000;
+  if(!firstRun.active())contacts.service(millis(),device,WiFi.status()==WL_CONNECTED,!uploader.busy() && !inbox.busy() && !audioBusy && device.view!=am1::WiFiSettings && !device.confirmingDeletion() && identity.ready,backgroundQuiet);
+  inbox.service(millis(),device,storage,backgroundQuiet && !firstRun.active() && !contacts.busy() && contacts.book.ready && !uploader.busy() && !audioBusy && device.view!=am1::WiFiSettings && !device.confirmingDeletion() && identity.ready && WiFi.status()==WL_CONNECTED);
   static const char* lastReceiveError="";
   if(strcmp(lastReceiveError,inbox.error())){
     lastReceiveError=inbox.error();if(lastReceiveError[0])Serial.printf("Incoming: %s\n",lastReceiveError);

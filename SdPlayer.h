@@ -76,8 +76,10 @@ public:
   }
   void service(am1::Experience& d) {
     volumePercent=d.volumePercent;
+    // Idle/sleep rendering must not cause an SD history lookup on every loop.
+    if(d.playback!=am1::Playing || d.health==am1::Missing){stop();return;}
     auto m=d.current();
-    if(!m || d.playback!=am1::Playing || d.health==am1::Missing) {stop();return;}
+    if(!m) {stop();return;}
     if(tx && messageId!=m->id) stop();
     if(!tx) {
       if(!cardOK) {fail(d,"Check SD connection");return;}

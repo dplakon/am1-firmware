@@ -1,4 +1,5 @@
 #include "../../SdPlayer.h"
+#include "../../Storage.h"
 #include <iostream>
 #include <vector>
 
@@ -81,6 +82,14 @@ void verifyPlayback(uint32_t rate,int volume,bool pause){
 }
 
 int main(){
+  // No idle/paused service may look up the current message, even when the
+  // selected conversation has SD-backed history.
+  struct CountingStorage:Storage {int lookups=0;am1::Message* latestReceived(bool unread=false,int contact=-1)override{++lookups;return nullptr;}} history;
+  am1::Experience idle;idle.history=&history;SdPlayer quiet;
+  for(int i=0;i<100;i++)quiet.service(idle);
+  idle.playback=am1::Paused;for(int i=0;i<100;i++)quiet.service(idle);
+  assert(history.lookups==0);
+
   for(uint32_t rate:{8000u,32000u}){
     constexpr double amplitude=0.02;
     const double rms=amplitude/std::sqrt(2.0);

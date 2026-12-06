@@ -47,8 +47,8 @@ struct Experience {
   int frozenUnread=0,frozenReceived=0,frozenContactCount=0,frozenContactNew=0,frozenContactReceived=0;char frozenName[25]={};
   uint64_t diskFree=0,diskTotal=0;
   void freeze(){
-    auto m=current();hasFrozenCurrent=m;if(m)frozenCurrent=*m;
-    auto h=view==History?historyAt(selectedContact,historyRow):nullptr;hasFrozenHistory=h;if(h)frozenHistory=*h;
+    auto m=awake?current():nullptr;hasFrozenCurrent=m;if(m)frozenCurrent=*m;
+    auto h=awake && view==History?historyAt(selectedContact,historyRow):nullptr;hasFrozenHistory=h;if(h)frozenHistory=*h;
     frozenUnread=unread();frozenReceived=received();frozenContactCount=historyCount(selectedContact);frozenContactNew=unreadFor(selectedContact);frozenContactReceived=receivedFor(selectedContact);
     if(isContact()){snprintf(frozenName,sizeof(frozenName),"%s",names[selectedContact]?names[selectedContact]:"Contact");names[selectedContact]=frozenName;}frozen=true;
   }

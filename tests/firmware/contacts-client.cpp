@@ -21,9 +21,12 @@ int main(int argc,char** argv){
  }
  if(command=="MANAGER"){
   SD.mkdir("/am1-net");ContactManager manager;am1::Experience d;assert(manager.book.begin(argv[1],"",""));manager.book.attach(d);manager.configure("localhost",token.c_str(),argv[1]);manager.model.open();
+  manager.service(now(),d,true,true,false);assert(!manager.busy()); // Active navigation defers passive GET.
   manager.service(now(),d,true,true);assert(manager.busy()); // Background GET.
+  manager.service(now(),d,true,true,false);assert(!manager.busy()); // A turn cancels passive TLS work.
+  manager.forceSync();manager.service(now(),d,true,true);assert(manager.busy());
   manager.input('k',0,now(),d);manager.input('k',0,now(),d); // Show code preempts it.
-  while(manager.busy()){assert(now()<40000);manager.service(now(),d,true,true);std::this_thread::sleep_for(std::chrono::milliseconds(1));}
+  while(manager.busy()){assert(now()<40000);manager.service(now(),d,true,true,false);std::this_thread::sleep_for(std::chrono::milliseconds(1));}
   assert(manager.model.page==am1contacts::ShowCode && manager.model.expires>now());
   manager.forceSync();manager.service(now(),d,true,true);assert(manager.busy());manager.service(now(),d,false,true);assert(!manager.busy()); // Wi-Fi can reconnect.
   std::cout<<"Manager preemption and offline cancellation passed\n";return 0;
