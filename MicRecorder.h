@@ -9,9 +9,10 @@
 #include "BoardConfig.h"
 #include "MicFilter.h"
 #include "StreamingWav.h"
-// Core 0 drains I2S into a bounded 32 KiB PCM queue while the foreground writes
+// Core 0 drains I2S into a bounded PCM queue while the foreground writes
 // SD and updates TFT. Neither the worker nor its ISR uses SPI or the filesystem.
 class MicRecorder {
+  static constexpr size_t endTrimBytes=StreamingWav::endTrimFrames*sizeof(int16_t);
   i2s_chan_handle_t rx=nullptr;
   StreamBufferHandle_t queue=nullptr;
   bool running=false;
@@ -36,7 +37,7 @@ class MicRecorder {
     int32_t raw[512];int16_t pcm[256];am1::MicFilter filter;
     uint32_t total=0,discard=board::captureRate/10,lastData=millis();
     int meter=0,peakMeter=0;bool clippedInput=false;const char* failure="";
-    while(total<maxFrames){
+    while(total<StreamingWav::maxInputFrames){
       portENTER_CRITICAL(&mux);bool done=stopRequested,over=overflow;portEXIT_CRITICAL(&mux);
       if(done)break;
       if(over){failure="Mic overloaded";break;}
@@ -45,7 +46,7 @@ class MicRecorder {
       if(bytes%8){failure="Mic data error";break;}
       if(!bytes){if(millis()-lastData>1000){failure="Check mic wiring";break;}continue;}
       lastData=millis();size_t count=0;int peak=0;
-      for(size_t i=0;i<bytes/8 && total<maxFrames;i++){
+      for(size_t i=0;i<bytes/8 && total<StreamingWav::maxInputFrames;i++){
         bool sampleClipped=false;int16_t sample=filter.process(raw[2*i],board::micGain,sampleClipped);
         if(discard){--discard;continue;}
         pcm[count++]=sample;++total;clippedInput|=sampleClipped;peak=std::max(peak,std::abs(int(sample)));
@@ -56,7 +57,7 @@ class MicRecorder {
       value=std::max(0,std::min(100,value));meter=std::max(meter*9/10,value);peakMeter=std::max(peakMeter,value);
       portENTER_CRITICAL(&mux);
       captured=total;workerLevel=meter;workerPeak=peakMeter;workerClipped=clippedInput;
-      if(total>=maxFrames)acceptOverrun=false;
+      if(total>=StreamingWav::maxInputFrames)acceptOverrun=false;
       portEXIT_CRITICAL(&mux);
     }
     portENTER_CRITICAL(&mux);workerError=failure;workerDone=true;portEXIT_CRITICAL(&mux);
@@ -71,7 +72,12 @@ class MicRecorder {
     if(failure[0]){error=failure;return false;}return true;
   }
   bool drain(){
-    size_t bytes=xStreamBufferReceive(queue,pending,sizeof(pending),0);
+    const size_t available=xStreamBufferBytesAvailable(queue);
+    // Leave the newest 75 ms in the queue. Only the producer can add bytes,
+    // so this snapshot is a safe bound on how much the sole reader can remove.
+    if(available<=endTrimBytes)return true;
+    const size_t wanted=std::min(sizeof(pending),available-endTrimBytes);
+    size_t bytes=xStreamBufferReceive(queue,pending,wanted,0);
     if(bytes%2){error="Mic buffer error";return false;}
     if(bytes && !wav.append(pending,bytes/2)){error=wav.error;return false;}return true;
   }
@@ -81,8 +87,8 @@ public:
   int level=0,peakLevel=0;bool clipped=false;
   bool active() const{return running;}
   uint32_t frames(){portENTER_CRITICAL(&mux);uint32_t n=captured;portEXIT_CRITICAL(&mux);return n;}
-  bool full(){return frames()>=maxFrames;}
-  uint32_t duration(){return uint64_t(frames())*1000/board::captureRate;}
+  bool full(){return frames()>=StreamingWav::maxInputFrames;}
+  uint32_t duration(){return uint64_t(StreamingWav::savedFrames(frames()))*1000/board::captureRate;}
   bool lostAudio(){return !status();}
   void stop(){
     portENTER_CRITICAL(&mux);stopRequested=true;acceptOverrun=false;portEXIT_CRITICAL(&mux);
@@ -96,7 +102,12 @@ public:
     release();error="";captured=0;level=peakLevel=workerLevel=workerPeak=0;clipped=workerClipped=false;
     stopRequested=overflow=false;workerError="";workerDone=true;
     if(!wav.begin(id)){error=wav.error;return false;}
-    queue=xStreamBufferCreate(32768,1);
+    // Maintain a large SD-stall buffer when possible; a fragmented heap may
+    // only have a smaller contiguous allocation available on a no-PSRAM S3.
+    for(size_t capacity:{32768u,24576u,16384u}){
+      queue=xStreamBufferCreate(capacity,1);
+      if(queue)break;
+    }
     if(!queue){error="Audio memory low";release();return false;}
     i2s_chan_config_t config=I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0,I2S_ROLE_MASTER);
     config.dma_desc_num=12;config.dma_frame_num=256;
@@ -119,13 +130,17 @@ public:
   bool service(){
     if(!running)return true;
     if(!status())return false;
-    for(int block=0;block<4 && xStreamBufferBytesAvailable(queue);block++)if(!drain())return false;
+    for(int block=0;block<4 && xStreamBufferBytesAvailable(queue)>endTrimBytes;block++)if(!drain())return false;
     return status();
   }
   bool finalize(char* path,size_t size){
     stop();if(!status())return false;
-    while(xStreamBufferBytesAvailable(queue))if(!drain())return false;
-    if(wav.frames()!=frames()){error="Recording incomplete";return false;}
-    if(!wav.finish(path,size)){error=wav.error;return false;}return true;
+    if(duration()<500){error="Too short; try again";return false;}
+    while(xStreamBufferBytesAvailable(queue)>endTrimBytes)if(!drain())return false;
+    if(xStreamBufferBytesAvailable(queue)!=endTrimBytes || wav.frames()+StreamingWav::endTrimFrames!=frames()){
+      error="Recording incomplete";return false;
+    }
+    if(!wav.finish(path,size)){error=wav.error;return false;}
+    clipped=wav.clipped;return true;
   }
 };

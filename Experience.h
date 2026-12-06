@@ -1,6 +1,5 @@
 #pragma once
 #include <stdint.h>
-#include "ContactConfig.h"
 #include <cstring>
 #include <algorithm>
 #include <cstdio>
@@ -10,8 +9,11 @@ enum Health { Ready, Offline, Full, Missing, Suspended };
 enum Playback { Idle, Playing, Paused };
 enum View { Contacts, History, SettingsMenu, VolumeEdit, WiFiSettings, DeleteConfirm, ClearConfirm, DiskMenu, USBExport, ContactSettings };
 enum DraftState { None, Recording, DraftReady };
+inline int volumeGainMillionths(int percent) {
+  int p=std::max(0,std::min(100,percent));return p*p*p;
+}
 inline int16_t scaleVolume(int16_t sample,int percent) {
-  int p=std::max(0,std::min(100,percent));return int16_t(int64_t(sample)*p*p*p/1000000);
+  return int16_t(int64_t(sample)*volumeGainMillionths(percent)/1000000);
 }
 struct Message { int id=0,sample=0;uint32_t duration=0;bool listened=false,incoming=false;int contact=0;bool outgoing=false; char path[64]={}; uint32_t eventTime=0; };
 // Disk-backed history; RAM-only fixtures and the old manifest use the legacy array.
@@ -36,7 +38,7 @@ struct Draft { DraftState state=None;Message message;uint32_t started=0; };
 struct Experience {
   static constexpr int legacyCapacity=24,contactCapacity=16;
   int contactCount=1,contactRequests=0;bool contactActive[contactCapacity]={true};
-  const char* names[contactCapacity]={am1contact::peerName};
+  const char* names[contactCapacity]={"Contact"};
   uint32_t durations[contactCapacity]={0};
   Message messages[legacyCapacity];Draft drafts[contactCapacity];
   HistoryStore* history=nullptr;

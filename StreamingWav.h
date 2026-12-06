@@ -1,11 +1,20 @@
 #pragma once
 #include <SD.h>
 #include "Manifest.h"
-// Foreground-only SD access. Hold 10 ms of PCM back for the final fade-out.
+// Foreground-only SD access. The recorder keeps the end trim in its PCM queue;
+// this writer only keeps the 10 ms fade-out in RAM.
 class StreamingWav {
+public:
+  static constexpr uint32_t startTrimFrames=am1audio::sampleRate*25/1000;
+  static constexpr uint32_t endTrimFrames=am1audio::sampleRate*75/1000;
+  static constexpr uint32_t trimFrames=startTrimFrames+endTrimFrames;
+  static constexpr uint32_t maxInputFrames=am1audio::maxFrames+trimFrames;
+  static uint32_t savedFrames(uint32_t inputFrames){return inputFrames-std::min(inputFrames,trimFrames);}
+
+private:
   File file;
   char destination[64]={},temp[72]={};
-  static constexpr size_t fadeFrames=320;
+  static constexpr size_t fadeFrames=am1audio::sampleRate*10/1000;
   int16_t tail[fadeFrames]={};
   size_t head=0,tailCount=0,buffered=0;
   uint8_t output[1024];
@@ -17,47 +26,52 @@ class StreamingWav {
     buffered=0;return true;
   }
   bool emit(int16_t sample){
+    clipped|=sample==INT16_MIN || sample==INT16_MAX;
     am1wav::put16(output+buffered,uint16_t(sample));buffered+=2;
     return buffered<sizeof(output) || flushPCM();
   }
 public:
   const char* error="";
+  bool clipped=false;
   uint32_t frames() const{return received;}
   void abort(){file.close();} // Incomplete .part remains for recovery, never indexed.
   bool begin(int id){
-    abort();head=tailCount=buffered=received=0;failed=false;error="";
+    abort();head=tailCount=buffered=received=0;failed=clipped=false;error="";
     am1store::pathFor(id,destination,sizeof(destination));snprintf(temp,sizeof(temp),"%s.part",destination);
     if(SD.exists(destination) || SD.exists(temp))return fail("Audio name in use");
     file=SD.open(temp,FILE_WRITE);if(!file)return fail("Cannot save audio");
-    uint8_t h[44];am1wav::header(h,32000,0);
+    uint8_t h[44];am1wav::header(h,am1audio::sampleRate,0);
     if(file.write(h,sizeof(h))!=sizeof(h)){abort();return fail("Audio save failed");}
     return true;
   }
   bool append(const int16_t* pcm,size_t count){
     if(failed || !file)return false;
-    if(received>am1audio::maxFrames || count>am1audio::maxFrames-received)return fail("Recording too long");
-    for(size_t i=0;i<count;i++){
+    if(count>maxInputFrames-endTrimFrames-received)return fail("Recording too long");
+    for(size_t i=0;i<count;i++,++received){
+      if(received<startTrimFrames)continue;
       if(tailCount==fadeFrames){if(!emit(tail[head]))return false;head=(head+1)%fadeFrames;--tailCount;}
       int32_t sample=pcm[i];
-      if(received<fadeFrames)sample=sample*int32_t(received)/int32_t(fadeFrames);
-      tail[(head+tailCount)%fadeFrames]=int16_t(sample);++tailCount;++received;
+      uint32_t frame=received-startTrimFrames;
+      if(frame<fadeFrames)sample=sample*int32_t(frame)/int32_t(fadeFrames);
+      tail[(head+tailCount)%fadeFrames]=int16_t(sample);++tailCount;
     }
     return true;
   }
   bool finish(char* path,size_t capacity){
     if(failed || !file)return false;
-    if(received<16000)return fail("Too short; try again");
+    const uint32_t framesToSave=received-std::min(received,startTrimFrames);
+    if(framesToSave<am1audio::minFrames)return fail("Too short; try again");
     if(capacity<=strlen(destination))return fail("Audio path too long");
     for(size_t i=0;i<tailCount;i++){
       int32_t value=tail[(head+i)%fadeFrames];
       if(!emit(int16_t(value*int32_t(tailCount-1-i)/int32_t(tailCount))))return false;
     }
     tailCount=0;if(!flushPCM())return false;
-    uint8_t h[44];am1wav::header(h,32000,received);
+    uint8_t h[44];am1wav::header(h,am1audio::sampleRate,framesToSave);
     if(!file.seek(0) || file.write(h,sizeof(h))!=sizeof(h))return fail("Audio save failed");
     file.flush();file.close();
     File check=SD.open(temp,FILE_READ);am1wav::Info info;
-    bool ok=check && am1wav::parse(h,check.read(h,44),check.size(),info) && info.frames==received && info.rate==32000;
+    bool ok=check && am1wav::parse(h,check.read(h,44),check.size(),info) && info.frames==framesToSave && info.rate==am1audio::sampleRate;
     check.close();if(!ok)return fail("Audio check failed");
     if(!SD.rename(temp,destination))return fail("WAV finalize failed");
     strcpy(path,destination);return true;

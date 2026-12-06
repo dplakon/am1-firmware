@@ -22,7 +22,10 @@ begin = next((n for name, n in frames.items() if name.startswith("ContactBook::b
 save = frames.get("ContactBook::save()")
 apply = next((n for name, n in frames.items() if name.startswith("am1contacts::apply(")), None)
 assert None not in (begin, save, apply), "Expected contact symbols missing; review the generated code"
-assert begin + save <= 2048, f"Contact boot stack regression: {begin} + {save} bytes"
+load = frames.get("ContactBook::loadLatest()", 0)
+independent = next((n for name, n in frames.items() if name.startswith("ContactBook::beginIndependent(")), 0)
+boot = independent + begin + max(load, save)
+assert boot <= 2048, f"Contact boot stack regression: {boot} bytes"
 assert apply + save <= 2048, f"Contact sync stack regression: {apply} + {save} bytes"
 assert save <= 512, f"Contact persistence stack regression: {save} bytes"
-print(f"Contact application frames: boot {begin + save} bytes; sync {apply + save} bytes; save {save} bytes")
+print(f"Contact application frames: boot {boot} bytes; sync {apply + save} bytes; save {save} bytes")

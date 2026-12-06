@@ -5,10 +5,12 @@
 int main(){
  const char* id="11111111-1111-4111-8111-111111111111";
  assert(validUUID(id) && !validUUID("001122334455") && !validUUID("11111111-1111-1111-8111-111111111111"));
- DeviceIdentity first;assert(first.begin(id) && !strcmp(first.uuid,id));
- DeviceIdentity reboot;assert(reboot.begin(id) && !strcmp(reboot.uuid,id));
- DeviceIdentity wrong;assert(!wrong.begin("22222222-2222-4222-8222-222222222222"));
- Preferences::values.clear();Preferences::writeOK=false;DeviceIdentity failed;assert(!failed.begin(id));Preferences::writeOK=true;
+ DeviceIdentity first;assert(first.begin("001122334455") && first.needsName && !first.ready);
+ assert(first.create("Parents") && first.ready && !first.registered && validUUID(first.uuid));
+ std::string generated=first.uuid,key=first.token;assert(first.confirm());
+ DeviceIdentity reboot;assert(reboot.begin("001122334455") && reboot.registered && generated==reboot.uuid && key==reboot.token);
+ DeviceIdentity wrong;assert(!wrong.begin("aabbccddeeff"));
+ Preferences::values.clear();Preferences::writeOK=false;DeviceIdentity failed;assert(failed.begin("001122334455"));assert(!failed.create("Parents"));Preferences::writeOK=true;
  // Demo filesystem is kept intact and never imported into the new conversation.
  auto old=std::make_shared<FakeFileData>();old->bytes={1,2,3};SD.files["/am1-v2/state0.bin"]=old;SD.files["/grandma.wav"]=old;
  am1::Experience d;Storage store;assert(store.begin(d));assert(d.count==0 && d.contactCount==1);

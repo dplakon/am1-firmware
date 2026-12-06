@@ -46,3 +46,17 @@ ContactBook now shares a main-task-only 1,487-byte I/O workspace, verifies both 
 Actual ESP32-S3 ELF frames: ContactBook::begin + save reduced from 6,288 to 1,872 bytes; snapshot apply + save is 1,792 bytes; save alone is 224 bytes. New check-contact-stack.py passes this ELF and rejects the prior ELF.
 All 12 native suites passed; added full 16-contact round-trip and interrupted second-checkpoint tests also passed. S3 compilation passed at the sizes above. Boot diagnostics now include stage, free/largest internal RAM, stack low-water, reset reason and RTC-retained previous stage.
 No board was connected or flashed. Upload and confirm [BOOT] ready; if it still resets, capture the new [BOOT] diagnostics. Do not format SD or erase saved configuration to apply this fix.
+
+4 MB flash / 2 MB PSRAM Feather support (2026-12-02): BoardConfig now accepts ADAFRUIT_FEATHER_ESP32S3 as well as the original no-PSRAM variant. Pin mapping is identical in ESP32 core 3.3.12.
+Target: esp32:esp32:adafruit_feather_esp32s3:PartitionScheme=tinyuf2_noota,PSRAM=enabled
+Sketch uses 1460091 bytes (50%) of program storage space. Maximum is 2883584 bytes.
+Global variables use 174652 bytes (53%) of dynamic memory, leaving 153028 bytes for local variables. Maximum is 327680 bytes.
+Verified all selected partition extents and TinyUF2 at 0x2d0000 fit within 4 MB. Compiled the current worktree, including existing audio changes; no hardware uploaded or credentials changed. Use the matching target and partition for compile and upload.
+
+Independent first-run setup (2026-12-06): shared RelayEndpoint.h replaces compiled per-box credentials. Each device asks for its name, generates a UUID v4 and 256-bit secret, atomically verifies the hardware-bound NVS record, then registers via HTTPS. Legacy identities transition once; local contact slots/audio remain archived and require new contact approval. Old server identities/queues are retained, not transferred or deleted.
+16 native suites passed, including new identity/name input, two independent boxes, restart persistence, failed writes, wrong-chip/corrupt NVS, interrupted contact rebind and first-run full-frame/band parity. Setup renderer preview inspected.
+47 relay tests passed, including actual first-run C++ control and TLS exchange; the targeted first-run TLS case also passed after the final generic-contact-label cleanup.
+8 MB/no-PSRAM build: 1,461,257 bytes program (69%); 174,848 bytes static RAM, 152,832 remaining.
+4 MB/2 MB PSRAM build, TinyUF2 No OTA: 1,464,163 bytes program (50%); 174,932 bytes static RAM, 152,748 remaining.
+Both ELF contact-stack checks passed: startup application frames 1,744 bytes, sync 1,792, persistence 224. No task-stack enlargement.
+CodeMom production registration migration/deploy completed; live registration, idempotent retry, key ownership, contact approval/removal/reconnection and full 60-second audio both ways passed for temporary devices, then cleanup verified. Existing Parents/Cecilia accounts untouched. No board flashed. Keep erase disabled and complete first-run setup once on each box.

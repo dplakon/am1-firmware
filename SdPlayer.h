@@ -8,6 +8,7 @@
 #include "Experience.h"
 #include "BoardConfig.h"
 #include "Wav.h"
+#include "VoiceFilter.h"
 // Single-threaded SD/display access; DMA clocks audio independently.
 class SdPlayer {
   i2s_chan_handle_t tx=nullptr;
@@ -18,6 +19,7 @@ class SdPlayer {
   uint32_t startFrame=0,totalFrames=0,readFrames=0,sampleRate=8000;
   int messageId=-1;
   int volumePercent=50;
+  am1::VoiceFilter voice;
   uint8_t input[2048];
   int16_t stereo[2048];
   size_t pendingBytes=0,pendingOffset=0;
@@ -34,8 +36,15 @@ class SdPlayer {
   bool fill(size_t frames) {
     size_t real=std::min(uint32_t(frames),totalFrames-readFrames);
     if(real && file.read(input,real*2)!=int(real*2)) return false;
+    constexpr float makeupGain=1.12201845f; // +1 dB for gentle playback compression.
+    const float outputGain=32768.0f*makeupGain*am1::volumeGainMillionths(volumePercent)/1000000.0f;
     for(size_t i=0;i<frames;i++) {
-      int16_t value=i<real?am1::scaleVolume(int16_t(u16(input+i*2)),volumePercent):0;
+      int16_t value=0;
+      if(i<real){
+        const float sample=int16_t(u16(input+i*2))/32768.0f;
+        const float processed=voice.process(sample)*outputGain;
+        value=int16_t(std::clamp(processed,-32768.0f,32767.0f));
+      }
       stereo[i*2]=stereo[i*2+1]=value;
     }
     readFrames+=real;pendingOffset=0;pendingBytes=frames*4;return true;
@@ -51,12 +60,18 @@ public:
     file.close();messageId=-1;pendingBytes=pendingOffset=0;
   }
   void progress(am1::Experience& d) {
-    if(tx && d.current() && d.current()->id==messageId && d.playback==am1::Playing) {
+    if(!tx || d.playback!=am1::Playing)return;
+    auto m=d.current();
+    if(m && m->id==messageId) {
       portENTER_CRITICAL(&counterMux);
       uint32_t completed=playedFrames;
       portEXIT_CRITICAL(&counterMux);
       uint32_t frames=std::min(totalFrames,startFrame+completed);
-      d.audioProgress(uint64_t(frames)*1000/sampleRate,millis(),frames>=totalFrames);
+      const uint32_t millisPlayed=uint64_t(frames)*1000/sampleRate;
+      // A WAV can contain a fractional final millisecond. Wait for those last
+      // samples to reach the speaker before marking playback complete.
+      if(frames<totalFrames && millisPlayed>=m->duration)return;
+      d.audioProgress(millisPlayed,millis(),frames>=totalFrames);
     }
   }
   void service(am1::Experience& d) {
@@ -75,6 +90,7 @@ public:
         fail(d,"Invalid audio file");return;
       }
       sampleRate=info.rate;totalFrames=info.frames;
+      voice.configure(sampleRate,3,1.5f);
       m->duration=uint64_t(totalFrames)*1000/sampleRate;
       startFrame=std::min(uint32_t(uint64_t(d.position)*sampleRate/1000),totalFrames);readFrames=startFrame;
       if(!file.seek(44+startFrame*2)) {fail(d,"SD seek failed");return;}

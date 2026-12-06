@@ -2,16 +2,19 @@
 
 AM-1 is a small voice-message box for family communication. Turn the dial to choose a contact, hold Record to speak, preview the draft, and click the dial to send it. Messages travel through an authenticated HTTPS relay and are saved on the device’s SD card for playback.
 
-This repository contains the **ESP32-S3 Feather + 2.4-inch TFT FeatherWing firmware**, currently revision 6. The current configuration is the **Parents** box, paired with **Cecilia**. Both boxes now use ESP32-S3 hardware. Keep each box’s own private pairing configuration when building; the older ESP32 Feather V2 sketches and relay server remain separate projects. This sketch does not deploy the server.
+This repository contains the **ESP32-S3 Feather + 2.4-inch TFT FeatherWing firmware**, currently revision 6. Each box asks for a name on first run and generates its own persistent UUID and secret key. The same firmware can be installed on every box; the older ESP32 Feather V2 sketches and relay server remain separate projects. This sketch does not deploy the server.
 
 ## Device features
 
 - Real microphone recording and speaker playback: mono, 32 kHz, 16-bit PCM WAV, up to 60 seconds per recording.
+- Recording EQ reduces 375 Hz by 6 dB and boosts 3 kHz by 6 dB. A soft-knee 2:1 compressor follows the EQ, with a threshold near −18 dBFS, 12 ms attack, 120 ms release and 4 dB of fixed makeup gain.
+- Message playback uses gentler EQ (−3 dB at 375 Hz, +3 dB at 3 kHz), soft-knee 1.5:1 compression at the same threshold and timing, and 1 dB of fixed makeup gain before the volume control. The effect runs during playback and supports both 32 kHz and legacy 8 kHz WAVs.
 - Draft preview, retry and send. Failed sends keep the draft; very short or failed recordings preserve the previous draft.
 - One contact or history item per screen, smooth antialiased monospaced text, and status messages limited to 20 characters on one header line.
 - When asleep with no unread messages, a blue ring, red ball and white triangular pyramid gently animate, matching the dial, record and play controls in the marketing film's style. New messages restore the large unread count; the dial wakes the box as before.
 - Message history with send/receipt dates, heard/unheard counts, individual deletion and clear history.
 - Automatic playback of remaining unheard messages after the latest received message.
+- First-run name entry, independent UUID and secret key, automatic relay registration, and six-digit contact invitations.
 - On-device Wi-Fi selection and password entry, saved credentials, reconnect, and volume control.
 - Soft dial ticks and distinct short bleeps for dial click, Record and Play; generated locally and controlled by the volume setting.
 - SD-capacity-based history with bounded RAM use; no fixed 24-message limit.
@@ -24,7 +27,7 @@ A send confirmation means the relay has queued the message, not that the other b
 
 ## Hardware
 
-The supported target is **Adafruit Feather ESP32-S3, 8 MB flash / no PSRAM**, with **Adafruit 2.4-inch TFT FeatherWing v2 (#3315)** stacked onto it. Other parts are an SPH0645 I²S microphone, MAX98357A I²S amplifier and speaker, a seesaw rotary encoder, Record/Play buttons, and a FAT16/FAT32 SD card in the FeatherWing slot.
+Supported boards are **Adafruit Feather ESP32-S3, 8 MB flash / no PSRAM** and **Adafruit Feather ESP32-S3, 4 MB flash / 2 MB PSRAM**, with **Adafruit 2.4-inch TFT FeatherWing v2 (#3315)** stacked onto it. Other parts are an SPH0645 I²S microphone, MAX98357A I²S amplifier and speaker, a seesaw rotary encoder, Record/Play buttons, and a FAT16/FAT32 SD card in the FeatherWing slot.
 
 [`BoardConfig.h`](BoardConfig.h) is the source of truth for wiring and audio settings. The current pin map is:
 
@@ -53,7 +56,7 @@ The display is landscape at 320×240 with rotation `3`. Buttons use internal pul
 1. Clone or open this repository in a folder named **`am1-firmware`**, matching `am1-firmware.ino`.
 2. Install **esp32 by Espressif Systems 3.3.12** through Boards Manager.
 3. Install the libraries below through Library Manager.
-4. Supply a private `RelayConfig.h` as described below.
+4. No private configuration header is needed. Each box creates its own identity during first-run setup.
 5. Open [`am1-firmware.ino`](am1-firmware.ino), select the board and port, and upload.
 
 Validated library versions:
@@ -67,11 +70,19 @@ Validated library versions:
 
 SPI, Wire, SD, Preferences, Wi-Fi and USB support come with the ESP32 core.
 
-Use these board settings:
+Select the board and partition scheme to match the physical Feather:
+
+| Hardware | Tools > Board | Partition Scheme | PSRAM |
+| --- | --- | --- | --- |
+| 8 MB flash / no PSRAM | Adafruit Feather ESP32-S3 No PSRAM | TinyUF2 8MB (2MB APP/3.7MB FATFS) | Not applicable |
+| 4 MB flash / 2 MB PSRAM | Adafruit Feather ESP32-S3 2MB PSRAM | TinyUF2 4MB No OTA (2.7MB APP/960KB FATFS) | QSPI PSRAM |
+
+The 4 MB board needs the larger **No OTA** app partition for this sketch. Recordings remain on the SD card, and the firmware does not implement over-the-air updates. The two Feather variants have the same application pin mapping; FeatherWing wiring is unchanged.
+
+Shared board settings:
 
 | Setting | Value |
 | --- | --- |
-| Board | Adafruit Feather ESP32-S3 No PSRAM |
 | USB Mode | USB-OTG (TinyUSB) |
 | USB CDC On Boot | Enabled |
 | USB Firmware MSC On Boot | Disabled |
@@ -80,21 +91,20 @@ Use these board settings:
 
 The firmware implements its own SD export interface. **USB Firmware MSC On Boot** exposes a different firmware-update interface and must remain disabled.
 
-### Pairing configuration
+### First-run name and identity
 
-[`RelayConfig.example.h`](RelayConfig.example.h) contains placeholders. A fresh checkout can compile with those placeholders, but cannot exchange messages until provisioned.
+The firmware contains no per-box UUID, name or access key. [`RelayEndpoint.h`](RelayEndpoint.h) contains only the shared HTTPS relay hostname and port; old `RelayConfig.h` files are ignored by the sketch.
 
-Create a local, ignored `RelayConfig.h` using the same structure, supplying:
+1. On the welcome screen, turn the encoder to select a letter, click to add it, and use Record to switch character groups. Choose DELETE to correct a letter. Press Play to save your name (1–24 printable ASCII characters).
+2. Connect through Wi-Fi setup if needed. A previously saved Wi-Fi network is reused.
+3. The box creates a random UUID v4 and independent 256-bit access key, saves and verifies them in one NVS record, and registers with the relay over HTTPS. It retries interrupted registration using the same identity and key. Registration creates an unpaired box; it grants no permission to send to another box.
+4. In Settings > Contacts, show a six-digit code on one box, enter it on the other, and accept the request on the first box.
 
-- Relay hostname and HTTPS port `443`.
-- This box’s UUID and its paired box’s UUID.
-- This box’s 64-character hexadecimal relay token.
+Names need not be unique. Names can later be changed under Settings > Contacts > My box. Normal restarts and firmware updates keep the identity; keep flash erase disabled. The saved identity is bound to the physical chip, and corrupt/foreign saved identity data fails closed instead of silently creating another account. Audio and contact slots stay on the SD card. No secret key is printed in Serial Monitor or stored on the SD card.
 
-The relay must recognize that identity, token and pairing. Relay provisioning happens outside this repository. Retain the existing private file when updating an already provisioned device; do not reuse one box’s credentials on another. The firmware persists the device UUID and rejects a conflicting configured identity.
+**Transition from the old baked-in firmware:** both boxes complete this setup once and receive new identities, even if they previously shared Parents' credentials. The existing NVS UUID is used only to recognize and migrate that box's contact file. Existing conversations, labels and drafts retain their local slots and audio; contacts become archived and must be added again under the new identities. Find old conversations under Settings > Contacts > Manage contacts (~ marks archived). Queued server messages addressed to the old identity are not forwarded to a new identity. The old server accounts are not deleted by the update. Back up the card before migration; do not erase NVS or format the card to apply this update.
 
-[`ContactConfig.h`](ContactConfig.h) sets the displayed peer name; changing that label does not change the server pairing. Wi-Fi credentials and volume do not need re-entering after a normal firmware update. Network time is needed for TLS certificate validation. Dates currently use US Central time, configured by `configTzTime()` in the sketch.
-
-`RelayConfig.h`, build outputs and export archives are ignored by Git. Never commit a populated credential file.
+Wi-Fi credentials and volume survive a normal firmware update. Network time is required for TLS certificate validation. Dates use US Central time, configured by `configTzTime()` in the sketch. Keep old private configs/backups out of Git even though the new sketch does not read them.
 
 ### Upgrading existing storage
 
@@ -115,7 +125,7 @@ The firmware does not automatically format a card, import orphan WAV files, or r
 | Confirmation | Choose item using the caret | Confirm selection | Cancel | — |
 | USB drive | — | Done after ejecting on computer | — | — |
 
-A recording shorter than 0.5 seconds is discarded. Recording stops automatically at 60 seconds. Browsing, recording or opening history stops the contact autoplay sequence. Delete confirmations initially select Cancel. Clear history preserves unsent drafts.
+New recordings trim 25 ms from the start after mic warm-up and 75 ms from the end to remove Record-button noise. A 10 ms fade smooths each new edge. A recording with less than 0.5 seconds of audio after trimming is discarded. Recording stops automatically when it has enough audio for a 60-second WAV. Browsing, recording or opening history stops the contact autoplay sequence. Delete confirmations initially select Cancel. Clear history preserves unsent drafts.
 
 Turning the dial produces a soft 16 ms damped tap. Clicking the dial, pressing Record and pressing Play produce distinct 40 ms bleeps with soft edges and an 8 ms quiet tail. Button actions wait for their cue through the main loop, then release the shared I²S interface before recording or playback begins. Releasing Record during its cue still finishes the attempted recording; short attempts preserve the previous draft. New input completes a waiting action before routing the next input. Feedback is muted at volume zero and during microphone capture and USB export. Dial ticks are skipped while message playback or relay/contact transfers remain active. No sound files are needed on the card.
 
@@ -170,7 +180,8 @@ Date labels show local relay-acceptance time for sent messages and local receipt
 | File / directory | Responsibility |
 | --- | --- |
 | `am1-firmware.ino` | Hardware startup, input routing, audio/network scheduling, USB mode and screen snapshots |
-| `BoardConfig.h`, `ContactConfig.h` | Hardware constants and peer display label |
+| `BoardConfig.h`, `RelayEndpoint.h` | Hardware constants and the shared relay hostname |
+| `FirstRun.h`, `FirstRunUI.h`, `DeviceIdentity.h` | First-run name entry, registration and hardware-bound persistent credentials |
 | `Experience.h` | UX state, draft/history navigation and playback sequencing |
 | `ContactsUI.h`, `WiFiUI.h`, `ScreenStyle.h` | Screens, typography, controls and short status headers |
 | `SmoothFont.h`, `SmoothFontData.h`, `tools/fonts/` | Native-size antialiased font renderer, flash atlas, source font, license and generator |
@@ -189,7 +200,7 @@ Date labels show local relay-acceptance time for sent messages and local receipt
 | `tests/firmware/` | Native C++ regression tests and hardware/filesystem mocks |
 | `BUILD.txt` | Last recorded board build size and validation results |
 
-Normal audio, SD and display work runs through the main loop. A microphone worker drains I²S into a bounded queue; it does not access the filesystem. USB callbacks access SD only in the dedicated export mode. Screen snapshots prevent incoming state changes from tearing the band-rendered UI.
+Normal audio, SD and display work runs through the main loop. A microphone worker drains I²S into a 32 KiB PCM queue (24 or 16 KiB if contiguous RAM is limited); it does not access the filesystem. The queue retains the final 75 ms for trimming, and the WAV writer holds just the 10 ms fade. USB callbacks access SD only in the dedicated export mode. Screen snapshots prevent incoming state changes from tearing the band-rendered UI.
 
 ### Build and upload with Arduino CLI
 
@@ -215,6 +226,8 @@ arduino-cli upload \
   --port /dev/cu.YOUR_DEVICE \
   --input-dir build .
 ```
+
+For the **4 MB flash / 2 MB PSRAM** board, use `--fqbn esp32:esp32:adafruit_feather_esp32s3:PartitionScheme=tinyuf2_noota,PSRAM=enabled` for both compile and upload. Recompile when switching board types; an 8 MB build places TinyUF2 at `0x410000`, beyond the end of a 4 MB chip. Do not work around this by declaring more flash than the physical board has.
 
 Use a separate build directory for simultaneous builds. Uploading is a separate step from compiling; the test/build commands do not flash a device.
 
@@ -293,7 +306,7 @@ Before treating a build as ready for the boxes, test record → preview → send
 
 Both S3 boxes support recordings up to 60 seconds at the existing 32 kHz / 16-bit mono quality. The maximum WAV is 3,840,044 bytes, below the relay's standard 4.5 MB request/response ceiling. Capture still streams to SD through the same bounded queue; longer recordings do not require PSRAM or a larger capture buffer. `AudioLimits.h` defines the shared recording, storage validation and protocol limits, and the timer displays `1:00`.
 
-The card must have room for a full one-minute WAV plus the existing reserve and metadata allowance before capture starts. The full transfer timeout is three minutes; a stalled connection still times out after 20 seconds. The relay and both boxes must be updated to accept one-minute messages. Old 20-second messages remain supported. Keep each box's private pairing configuration when flashing.
+The card must have room for a full one-minute WAV plus the existing reserve and metadata allowance before capture starts. The full transfer timeout is three minutes; a stalled connection still times out after 20 seconds. The relay and both boxes must be updated to accept one-minute messages. Old 20-second messages remain supported. Use the shared firmware and keep flash erase disabled to retain each box's saved identity.
 
 The relay update in `../relay/` was migrated and deployed to CodeMom on December 1, 2026. Live tests verified full 60-second audio in both directions. Update both boxes to the current firmware before using longer messages; no hardware was flashed during the relay deployment.
 
@@ -322,4 +335,4 @@ Contact operations share the existing single TLS connection budget with audio de
 
 [Contact screen preview](docs/contact-management-preview.png) is generated by the actual C++ renderer. Tests cover stable slot mapping despite reordered snapshots, legacy draft migration, separate conversations and autoplay, offline removal/reboot, failed writes and corrupt metadata, six-digit entry and all twelve contact pages. Relay tests additionally cover real firmware HTTPS requests, approval/revocation, expired/consumed codes, attempt limits, retries and receiving a third box's one-minute recording into the correct conversation.
 
-Additional boxes must first be registered with unique private credentials. The sibling relay's `scripts/register-box.mjs` prepares an unpaired development box without modifying Parents or Cecilia; see its README. Device registration and production deployment remain explicit developer steps.
+Additional boxes self-register through the first-run screen. The sibling relay must support `/api/register`; see its README for deployment and enrollment limits. The older developer provisioning scripts are legacy tools, not part of the current setup flow.

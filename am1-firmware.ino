@@ -22,11 +22,8 @@
 #include "NotificationSound.h"
 #include "USBDrive.h"
 #include "ContactSettingsUI.h"
-#if __has_include("RelayConfig.h")
-#include "RelayConfig.h"
-#else
-#include "RelayConfig.example.h"
-#endif
+#include "RelayEndpoint.h"
+#include "FirstRunUI.h"
 
 // ILI9341's SPIClass overload takes DC, CS; ST7789 took CS, DC.
 Adafruit_ILI9341 tft(&SPI,board::tftDC,board::tftCS,board::tftReset);
@@ -49,6 +46,9 @@ MessageReceiver inbox;
 ContactManager contacts;ContactSettingsUI contactUI(canvas);
 am1contacts::Model screenContacts;ContactBook screenBook;
 DeviceIdentity identity;
+FirstRun firstRun(identity,contacts.setupTransport(),contacts.model.keyboard);
+FirstRunUI firstRunUI(canvas);FirstRun::Frame screenSetup;bool screenFirstRun=false;
+bool identityAttached=false;
 char deviceIdentity[37]={};
 am1::Draft previousDraft;
 int displayRow=240;
@@ -108,6 +108,7 @@ void drawScreen(uint32_t now){
   static const char* wifiNotice="";static uint32_t wifiNoticeSince=0;
   if(strcmp(wifiNotice,wifi.model.notice)){wifiNotice=wifi.model.notice;wifiNoticeSince=now;}
   if(wifi.model.notice[0] && now-wifiNoticeSince>=2200){wifi.model.notice="";wifiNotice="";}
+  screenFirstRun=firstRun.active();screenSetup=firstRun.frame(wifi.model.connected);
   screenDevice=device;screenDevice.freeze();screenContacts=contacts.model;screenBook=contacts.book;screenWiFi=wifi.model;screenTime=now;
   snprintf(screenNetwork,sizeof(screenNetwork),"%s",wifi.label());
   screenEncoder=encoderOK;screenCard=player.cardOK && storage.ready;displayRow=0;
@@ -117,6 +118,7 @@ void drawScreen(uint32_t now){
 void drawBand(){
   canvas.beginBand(displayRow);
   if(screenDevice.view==am1::WiFiSettings && screenDevice.awake)wifiUI.draw(screenWiFi,screenTime,displayRow,displayRow+DisplayCanvas::bandRows);
+  else if(screenFirstRun)firstRunUI.draw(screenSetup,displayRow,displayRow+DisplayCanvas::bandRows);
   else if(screenDevice.view==am1::ContactSettings && screenDevice.awake)contactUI.draw(screenContacts,screenBook,screenTime,displayRow,displayRow+DisplayCanvas::bandRows,strstr(screenNetwork,"connected") && !strstr(screenNetwork,"disconnected"));
   else ui.draw(screenDevice,screenTime,screenEncoder,screenCard,screenNetwork,screenSDStatus,screenSDDetail,displayRow,displayRow+DisplayCanvas::bandRows);
   tft.drawRGBBitmap(0,displayRow,canvas.getBuffer(),320,DisplayCanvas::bandRows);
@@ -160,7 +162,12 @@ void recordPressAction(uint32_t now){
   if(id<0){device.notify("Audio IDs exhausted",now);return;}
   previousDraft=*device.draft();
   wifi.prepareAudio(now);
-  if(!recorder.begin(id)){device.notify(recorder.error,millis());Serial.println(recorder.error);return;}
+  if(!recorder.begin(id)){
+    device.notify(recorder.error,millis());Serial.println(recorder.error);
+    Serial.printf("[MIC] free internal RAM=%u; largest block=%u bytes\n",
+      unsigned(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)),unsigned(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL)));
+    return;
+  }
   device.nextId=id;device.record(millis());
   if(!device.recording())recorder.release();
 }
@@ -218,7 +225,7 @@ void dialPressAction(uint32_t now){
     if(!storage.save(device)){device.notify("Save failed",now);return;}
     if(!identity.ready){device.notify("Device ID missing",now);return;}
     wifi.prepareAudio(now); // Keep scans/reconnects out of this transfer as well.
-    if(!uploader.begin(device.draft()->message,relay::host,relay::port,relay::token,deviceIdentity,contacts.book.items[device.selectedContact].uuid,millis())){
+    if(!uploader.begin(device.draft()->message,relay::host,relay::port,identity.token,deviceIdentity,contacts.book.items[device.selectedContact].uuid,millis())){
       device.notify(uploader.error(),millis());uploader.reset();return;
     }
     device.sending=true;device.sendPercent=0;device.sendPhase=uploader.phase();device.wake(millis());
@@ -234,6 +241,12 @@ void finishControl(uint32_t now){
   if(input=='c' && released && device.recording())device.finishRequested=true;
 }
 void control(char input,int delta,uint32_t now){
+  if(firstRun.active()){
+    device.wake(now);
+    if(device.view==am1::WiFiSettings){routeWiFi(input,delta,now);if(device.view!=am1::WiFiSettings)device.view=am1::Contacts;}
+    else{firstRun.input(input,delta);if(firstRun.openWiFi){firstRun.openWiFi=false;device.view=am1::WiFiSettings;wifi.model.open();}}
+    return;
+  }
   finishControl(now);
   if(usbMode)return;
   hushAlert(now);
@@ -277,7 +290,7 @@ void serviceUpload(uint32_t now){
 }
 void printReceiver(){
   Serial.printf("Relay: https://%s/api/messages\n",relay::host);
-  Serial.printf("Box UUID: %s; paired contact: %s\n",deviceIdentity,am1contact::peerName);
+  Serial.printf("Box UUID: %s; name: %s\n",deviceIdentity,identity.name);
   Serial.println("Record, preview with Play, click dial to send. Failed sends keep the draft.");
   Serial.println("Queued means stored on the relay; it does not mean received or heard yet.");
   Serial.println("Incoming messages poll every 15 seconds while idle and are acknowledged only after SD save.");
@@ -361,6 +374,14 @@ void bootStage(uint32_t stage){
     unsigned(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL)),
     unsigned(uxTaskGetStackHighWaterMark(nullptr)));
 }
+void attachIndependentIdentity(){
+  if(identityAttached || !identity.ready)return;
+  snprintf(deviceIdentity,sizeof(deviceIdentity),"%s",identity.uuid);
+  if(storage.ready){if(contacts.book.beginIndependent(deviceIdentity,identity.legacyUUID,identity.name))contacts.book.attach(device);else device.notify(contacts.book.error,millis());}
+  contacts.configure(relay::host,identity.token,deviceIdentity);inbox.contactBook(contacts.book);
+  inbox.configure(relay::host,relay::port,identity.token,deviceIdentity);identityAttached=true;
+  Serial.printf("Box UUID: %s; first-run registration: %s\n",deviceIdentity,identity.registered?"saved":"pending");
+}
 void setup(){
   previousBootStage=bootTrace[0]==0x414d3142 && esp_reset_reason()!=ESP_RST_POWERON?bootTrace[1]:BootUnknown;
   Serial.begin(115200);
@@ -399,14 +420,13 @@ void setup(){
   alerts.observe(device,millis());
   bootStage(BootWiFi);wifi.begin(millis());
   bootStage(BootIdentity);
-  if(identity.begin(relay::deviceUUID))snprintf(deviceIdentity,sizeof(deviceIdentity),"%s",identity.uuid);
-  else device.notify("Device ID missing",millis());
+  char hardwareID[13];snprintf(hardwareID,sizeof(hardwareID),"%012llx",(unsigned long long)ESP.getEfuseMac());
+  if(!identity.begin(hardwareID)){Serial.println(identity.error);device.notify(identity.error,millis());}
+  firstRun.begin();
   bootStage(BootClock);
   configTzTime("CST6CDT,M3.2.0,M11.1.0","time.cloudflare.com","pool.ntp.org"); // Required for certificate validity checks.
   bootStage(BootContacts);
-  if(identity.ready && storage.ready){if(contacts.book.begin(deviceIdentity,relay::peerUUID,am1contact::peerName))contacts.book.attach(device);else device.notify(contacts.book.error,millis());}
-  contacts.configure(relay::host,relay::token,deviceIdentity);inbox.contactBook(contacts.book);
-  inbox.configure(relay::host,relay::port,relay::token,deviceIdentity);
+  attachIndependentIdentity();
   bootStage(BootReady);
   Serial.printf("Wi-Fi ready; free internal RAM: %u\n",unsigned(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)));
   help();
@@ -444,15 +464,19 @@ void loop(){
   digitalWrite(board::led,device.light(millis())?HIGH:LOW);
   if(!device.recording() && !alertSound.active() && !pendingControl.input)player.service(device);
   serviceUpload(millis());
+  attachIndependentIdentity();
+  bool setupActive=firstRun.active();
+  firstRun.service(relay::host,millis(),WiFi.status()==WL_CONNECTED,device.view!=am1::WiFiSettings);
+  if(setupActive){device.wake(millis());if(!firstRun.active()){contacts.forceSync();device.selectFirst();device.notify("Setup complete",millis());}}
   bool audioBusy=device.recording() || device.playback==am1::Playing || alertSound.active() || pendingControl.input;
-  contacts.service(millis(),device,WiFi.status()==WL_CONNECTED,!uploader.busy() && !inbox.busy() && !audioBusy && device.view!=am1::WiFiSettings && !device.confirmingDeletion() && identity.ready);
-  inbox.service(millis(),device,storage,!contacts.busy() && contacts.book.ready && !uploader.busy() && !audioBusy && device.view!=am1::WiFiSettings && !device.confirmingDeletion() && identity.ready && WiFi.status()==WL_CONNECTED);
+  if(!firstRun.active())contacts.service(millis(),device,WiFi.status()==WL_CONNECTED,!uploader.busy() && !inbox.busy() && !audioBusy && device.view!=am1::WiFiSettings && !device.confirmingDeletion() && identity.ready);
+  inbox.service(millis(),device,storage,!firstRun.active() && !contacts.busy() && contacts.book.ready && !uploader.busy() && !audioBusy && device.view!=am1::WiFiSettings && !device.confirmingDeletion() && identity.ready && WiFi.status()==WL_CONNECTED);
   static const char* lastReceiveError="";
   if(strcmp(lastReceiveError,inbox.error())){
     lastReceiveError=inbox.error();if(lastReceiveError[0])Serial.printf("Incoming: %s\n",lastReceiveError);
   }
   alerts.observe(device,millis());
-  if(alerts.due(device,millis(),!storage.ready || !player.cardOK || device.confirmingDeletion() || device.view==am1::ContactSettings || contacts.busy() || recorder.active() || uploader.busy() || inbox.busy() || alertSound.active())){
+  if(alerts.due(device,millis(),firstRun.active() || !storage.ready || !player.cardOK || device.confirmingDeletion() || device.view==am1::ContactSettings || contacts.busy() || recorder.active() || uploader.busy() || inbox.busy() || alertSound.active())){
     player.stop();wifi.prepareAudio(millis());inbox.suspend(millis());
     alerts.attempted(millis());alertSound.begin(device.volumePercent,millis());
   }

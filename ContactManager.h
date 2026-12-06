@@ -27,6 +27,8 @@ class ContactManager {
   if(strstr(reply,"missing"))return "Request unavailable";return "Contact sync failed";
  }
 public:
+ // Setup owns this transport exclusively until registration completes.
+ ContactHTTP& setupTransport(){return http;}
  ContactBook book;am1contacts::Model model;
  bool busy()const{return http.busy() || http.finished() || model.busy;}
  bool configured=false;

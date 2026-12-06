@@ -11,7 +11,7 @@ int main(int argc,char** argv){
  std::string mode=argv[1],token;std::getline(std::cin,token);
  std::ifstream input(argv[4],std::ios::binary);std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(input)),{});
  Storage store;am1::Experience d;assert(store.begin(d) && d.count==0 && d.contactCount==1);
- assert(d.names[0]==std::string("Cecilia"));
+ assert(d.names[0]==std::string("Contact"));
  ContactBook contacts;int expectedContact=0;
  if(argc==7){
   assert(contacts.begin(argv[2],argv[3],"Cecilia"));am1contacts::Snapshot snapshot;strcpy(snapshot.self,argv[2]);strcpy(snapshot.name,"Parents");snapshot.count=2;

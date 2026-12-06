@@ -29,9 +29,9 @@ public:
  bool ok()const{return stage==Done && status==200;}
  char* response(){return body;}
  void cancel(){transport.close();stage=Idle;memset(request,0,sizeof(request));}
- bool begin(const char* host,const char* token,const char* uuid,const char* command,uint32_t now){
+ bool begin(const char* host,const char* token,const char* uuid,const char* command,uint32_t now,const char* path="/api/contacts"){
   cancel();inBody=false;headerSize=received=sent=length=0;status=0;body[0]=header[0]=0;started=progress=now;
-  int n=snprintf(request,sizeof(request),"%s /api/contacts HTTP/1.1\r\nHost: %s\r\nAuthorization: Bearer %s\r\nX-AM1-Device: %s\r\nContent-Type: text/plain\r\nContent-Length: %u\r\nConnection: close\r\nAccept-Encoding: identity\r\n\r\n%s",command[0]?"POST":"GET",host,token,uuid,unsigned(strlen(command)),command);
+  int n=snprintf(request,sizeof(request),"%s %s HTTP/1.1\r\nHost: %s\r\nAuthorization: Bearer %s\r\nX-AM1-Device: %s\r\nContent-Type: text/plain\r\nContent-Length: %u\r\nConnection: close\r\nAccept-Encoding: identity\r\n\r\n%s",command[0]?"POST":"GET",path,host,token,uuid,unsigned(strlen(command)),command);
   if(n<0 || size_t(n)>=sizeof(request) || !transport.begin(host,443)){fail();return false;}requestSize=n;stage=Connect;return true;
  }
  void service(uint32_t now){

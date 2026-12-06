@@ -11,6 +11,12 @@ class ContactBook {
  // This is deliberately not a member: snapshots/candidate books are copied.
  static uint8_t* ioBuffer(){static uint8_t data[maxBytes];return data;}
  uint32_t generation=0;
+ // Keep the candidate frame out of the later SD save call chain.
+ __attribute__((noinline)) bool loadLatest(){
+  ContactBook candidate;bool found=false;
+  for(int slot=0;slot<2;slot++)if(read(slot,candidate) && (!found || am1store::newer(candidate.generation,generation))){*this=candidate;found=true;}
+  return found;
+ }
  bool read(int slot,ContactBook& out){
   char path[40];snprintf(path,sizeof(path),"/am1-net/contacts%d.bin",slot);File f=SD.open(path,FILE_READ);uint8_t* data=ioBuffer();size_t n=f?f.size():0;
   bool ok=n>=headerSize+4 && n<=maxBytes && f.read(data,n)==n;f.close();
@@ -45,13 +51,24 @@ public:
  }
  bool begin(const char* own,const char* legacy,const char* name){
   ready=false;if(!validUUID(own)){error="Device ID missing";return false;}
-  ContactBook candidate;bool found=false;
-  for(int slot=0;slot<2;slot++)if(read(slot,candidate) && (!found || am1store::newer(candidate.generation,generation))){*this=candidate;found=true;}
+  bool found=loadLatest();
   if(found){if(strcmp(selfUUID,own)){error="Wrong box SD card";return false;}return save();}
   if(SD.exists("/am1-net/contacts0.bin") || SD.exists("/am1-net/contacts1.bin") || SD.exists("/am1-net/contacts.ready")){error="Contacts damaged";return false;}
   snprintf(selfUUID,sizeof(selfUUID),"%s",own);
   if(validUUID(legacy) && strcmp(own,legacy)){count=1;snprintf(items[0].uuid,37,"%s",legacy);snprintf(items[0].name,25,"%s",name);items[0].active=true;}
   if(!save())return false;File f=SD.open("/am1-net/contacts.ready",FILE_WRITE);uint8_t marker=1;bool ok=f && f.write(&marker,1)==1;f.flush();f.close();if(!ok){ready=false;error="Contacts save failed";}return ok;
+ }
+ bool beginIndependent(const char* own,const char* previous,const char* name){
+  bool found=loadLatest();
+  if(found && strcmp(selfUUID,own)){
+   if(!validUUID(previous) || strcmp(selfUUID,previous)){ready=false;error="Wrong box SD card";return false;}
+   // Explicit transition from the old baked-in identity. Keep conversation
+   // slots/audio, but never inherit its authority to send to approved peers.
+   snprintf(selfUUID,sizeof(selfUUID),"%s",own);snprintf(selfName,sizeof(selfName),"%s",name);
+   for(auto& c:items){c.active=false;c.removePending=false;}return save();
+  }
+  if(!begin(own,"",""))return false;
+  if(!found){snprintf(selfName,sizeof(selfName),"%s",name);return save();}return true;
  }
  void attach(am1::Experience& d){
   int previous=d.selectedContact;bool settingsFocused=previous==d.contactCount;d.contactCount=count;if(settingsFocused)d.selectedContact=count;for(int i=0;i<d.contactCapacity;i++){d.contactActive[i]=i<count && items[i].active;d.names[i]=i<count?label(i):"Contact";}

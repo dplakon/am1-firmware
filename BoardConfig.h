@@ -1,8 +1,8 @@
 #pragma once
 #include <stdint.h>
 #include "AudioLimits.h"
-#if !defined(ARDUINO_ADAFRUIT_FEATHER_ESP32S3_NOPSRAM)
-#error "Select Adafruit Feather ESP32-S3 No PSRAM in Tools > Board."
+#if !defined(ARDUINO_ADAFRUIT_FEATHER_ESP32S3_NOPSRAM) && !defined(ARDUINO_ADAFRUIT_FEATHER_ESP32S3)
+#error "Select the matching Adafruit Feather ESP32-S3 board: No PSRAM (8MB flash) or 2MB PSRAM (4MB flash)."
 #endif
 namespace board {
 constexpr int tftCS=9,tftDC=10,tftReset=-1,sdCS=5,touchIRQ=6;
