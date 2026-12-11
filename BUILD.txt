@@ -67,3 +67,6 @@ Passive contact/inbox work waits for two seconds without control interaction; ex
 8 MB/no-PSRAM: 1,461,701 bytes program; 174,992 static RAM. 4 MB/2 MB PSRAM No OTA: 1,464,679 bytes program; 175,076 static RAM. Both contact-stack checks pass. Indexing adds 140 bytes plus alignment, not a history-sized RAM allocation.
 No hardware flashed or SD data changed. These tests count filesystem calls and check behavior; actual frame rate and DNS/TLS/radio timing require a box test.
 Current-firmware local HTTPS suite: all 12 tests passed, including full 60-second transfers, failed writes, reboot/dedup recovery, contact approval/receiver mapping, active-navigation polling deferral and first-run registration. An earlier filtered run omitted a prerequisite pairing test; the complete suite passed without firmware changes.
+
+Native audio test helpers (2026-12-10): all 17 native suites passed in the checkout and in a copy with no sibling tests directory. Control cues, WAV playback and microphone capture use in-repository I2S and FreeRTOS mocks.
+8 MB/no PSRAM: 1,461,669 bytes program, 174,992 bytes static RAM. 4 MB/2 MB PSRAM No OTA: 1,464,647 bytes program, 175,076 bytes static RAM.
