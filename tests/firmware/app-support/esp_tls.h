@@ -1,0 +1,39 @@
+#pragma once
+// Scripted byte transport. Uses the production RelayTransport and both HTTP
+// clients without opening sockets. Split headers, bodies and writes across ticks.
+#include <algorithm>
+#include <cassert>
+#include <cstring>
+#include <string>
+#include <vector>
+#include <sys/types.h>
+
+constexpr int ESP_TLS_ERR_SSL_WANT_READ=-0x6900, ESP_TLS_ERR_SSL_WANT_WRITE=-0x6880;
+struct esp_tls_cfg_t { bool non_block=false; int timeout_ms=0; int (*crt_bundle_attach)(void*)=nullptr; };
+struct esp_tls_t { std::string request,host; size_t read=0; };
+namespace scripted {
+inline int open=0;
+inline std::vector<std::string> requests,hosts;
+inline std::string response;
+inline bool stall=false;
+}
+inline esp_tls_t* esp_tls_init() {
+  assert(++scripted::open==1);
+  return new esp_tls_t;
+}
+inline int esp_tls_conn_new_async(const char* host,int,int port,const esp_tls_cfg_t* cfg,esp_tls_t* t) {
+  assert(port==443 && cfg->non_block && cfg->crt_bundle_attach);
+  t->host=host; return 1;
+}
+inline ssize_t esp_tls_conn_write(esp_tls_t* t,const void* data,size_t size) {
+  size=std::min(size,size_t(71)); t->request.append(static_cast<const char*>(data),size); return size;
+}
+inline ssize_t esp_tls_conn_read(esp_tls_t* t,void* data,size_t size) {
+  if (scripted::stall) return ESP_TLS_ERR_SSL_WANT_READ;
+  size=std::min({size,scripted::response.size()-t->read,size_t(89)});
+  memcpy(data,scripted::response.data()+t->read,size); t->read+=size; return size;
+}
+inline int esp_tls_conn_destroy(esp_tls_t* t) {
+  scripted::requests.push_back(t->request); scripted::hosts.push_back(t->host);
+  --scripted::open; delete t; return 0;
+}

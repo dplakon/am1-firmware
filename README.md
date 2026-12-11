@@ -181,6 +181,10 @@ Date labels show local relay-acceptance time for sent messages and local receipt
 | --- | --- |
 | `am1-firmware.ino` | Hardware startup, input routing, audio/network scheduling, USB mode and screen snapshots |
 | `BoardConfig.h`, `RelayEndpoint.h` | Hardware constants and the shared relay hostname |
+| `AppEndpoint.h`, `AppHTTP.h` | App hostname and bounded incremental HTTPS exchanges over the shared TLS slot |
+| `AppProtocol.h`, `AppJson.h` | Device request bodies, response validation, storage bands and bounded JSON reader |
+| `AppCredentials.h`, `AppSnapshotStore.h` | Hardware-bound app credentials in NVS and verified config snapshots on SD |
+| `AppLink.h` | Enrollment, check-in scheduling and the read-only UI frame |
 | `FirstRun.h`, `FirstRunUI.h`, `DeviceIdentity.h` | First-run name entry, registration and hardware-bound persistent credentials |
 | `Experience.h` | UX state, draft/history navigation and playback sequencing |
 | `ContactsUI.h`, `WiFiUI.h`, `ScreenStyle.h` | Screens, typography, controls and short status headers |
@@ -244,6 +248,8 @@ Change `--libraries` to your Arduino sketchbook’s `libraries` directory. It de
 
 The native suites cover UX/playback, display-band parity, persistent state/identity, deletion/recovery, dates, USB block boundaries, USB lifecycle/read-only behavior, SD-backed history, and one-minute streaming WAV limits. Storage coverage includes 2,026 messages, migration retry, browsing both ways, restart, free-space rejection, partial writes, heard-save failures, duplicate delivery, interrupted clear, frozen frames and corrupt-index rejection.
 
+`tests/firmware/app-link-test.cpp` drives the app client through a scripted ESP-TLS adapter and the in-memory NVS and SD mocks. It covers the UI frame, credential rotation and read-back, torn/corrupt snapshots, ACK replay after reboot, health fields, storage bands, request pacing and credential isolation. It opens no sockets.
+
 The display suite also checks the empty sleep animation at several poses, its 12-second loop, band clipping, and absence on awake/unread screens. [Animated preview](docs/idle-shapes-preview.gif) comes from the actual C++ renderer at the existing 150 ms display cadence. Animation uses the frozen frame timestamp and the existing eight-row buffer; each band calculates only its visible shaded pixels. It does not access SD, allocate memory or change audio/network scheduling. Physical frame timing still needs checking on a box.
 
 ### Smooth typography
@@ -267,6 +273,14 @@ The generator fits all printable glyphs, including descenders and punctuation, i
 The sibling relay project’s `npm test` also runs `tests/firmware/relay-client.cpp` over local HTTPS against the real relay handler and a temporary database, including a full one-minute message and failed-transfer recovery. It requires Node 22 and OpenSSL development headers; it never contacts production.
 
 For UI edits, keep important text readable at 320×240, status phrases at **20 characters or fewer**, and rendering independent of filesystem access during USB export. For storage or transport edits, preserve the rule that incoming messages are acknowledged only after a verified durable commit.
+
+### AM-1 app link and check-in
+
+After first-run setup, the app client uses the Box’s existing UUID. A Box without a bootstrap credential stays in `needs_enrollment`. USB enrollment is a separate firmware step. With a credential, the Box requests a ten-minute code, exposes it through `AppLink::frame()` and polls for Owner linking every five seconds. The frame can show `requesting_code`, `showing_code`, `linked`, `connected` or `attention`. The dial renderer can consume this frame in a later change.
+
+After pickup, the Box verifies its operational credential in NVS, fetches config immediately and polls again every 30 seconds. Before acknowledging a version, it verifies the complete snapshot in two checksummed files under `/am1-net/`. An 8 KiB limit bounds the response buffer. On reboot the Box verifies the saved snapshot and re-ACKs it. A linked Box sends health every ten seconds while idle, online and synchronized to UTC. Health includes the last acknowledged version and a storage band of `ok`, `low`, `full`, `missing` or `error`. Recording, playback, setup, USB export and relay transfers can delay check-in.
+
+At 115200 baud, each app exchange prints an `[AM1APP]` line with its route, status, request IDs, attempt and retry delay. A separate USB bench line prints the issued link code and Box number. App and relay secrets never appear in Serial or on SD. A redirect or login page produces `app_unreachable_protected`. An empty 404 produces `app_routes_disabled`. Both pause app requests for five minutes.
 
 ### Serial controls and diagnostics
 
