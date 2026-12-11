@@ -72,3 +72,6 @@ AM-1 app link and check-in (2026-12-10): bootstrap link codes and credential pic
 15 of 18 native suites passed using clang++ C++17 and UndefinedBehaviorSanitizer. The runner using ~/Documents/Arduino/libraries passed its first 14 suites including the new scripted app exchanges, then stopped at control-sound-test (driver/i2s_std.h missing). mic-filter-test also passed standalone. This clone lacks the sibling v2-i2s-support and s3-audio-support mocks for control-sound-test, mic-recorder-test and playback-filter-test.
 ESP32 core 3.3.12, Arduino CLI 1.6.0. 8 MB/no PSRAM: 1,492,149 bytes program (71%), 187,984 static RAM (57%), 139,696 remaining. 4 MB/2 MB PSRAM, TinyUF2 No OTA: 1,495,155 bytes program (51%), 188,068 static RAM (57%), 139,612 remaining.
 Both ELF contact-stack checks passed: startup 1,744 bytes, sync 1,792, save 224. App TLS contention, heartbeat timing, SD power loss and device-route responses still need physical bench validation. No board flashed.
+
+Native audio test helpers (2026-12-10): all 17 native suites passed in the checkout and in a copy with no sibling tests directory. Control cues, WAV playback and microphone capture use in-repository I2S and FreeRTOS mocks.
+8 MB/no PSRAM: 1,461,669 bytes program, 174,992 bytes static RAM. 4 MB/2 MB PSRAM No OTA: 1,464,647 bytes program, 175,076 bytes static RAM.

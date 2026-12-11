@@ -18,9 +18,9 @@ with tempfile.TemporaryDirectory() as tmp:
   cmd=['clang++','-std=c++17','-fsanitize=undefined','-DARDUINO=10819']
   if name=='app-link-test':cmd+=['-I',str(tests/'app-support')]
   if name in ('control-sound-test','playback-filter-test'):
-   cmd+=['-DARDUINO_ADAFRUIT_FEATHER_ESP32S3_NOPSRAM','-I',str(root.parent/'tests/firmware/v2-i2s-support')]
+   cmd+=['-DARDUINO_ADAFRUIT_FEATHER_ESP32S3_NOPSRAM','-I',str(tests/'v2-i2s-support')]
   if name=='mic-recorder-test':
-   cmd+=['-DARDUINO_ADAFRUIT_FEATHER_ESP32S3_NOPSRAM','-pthread','-I',str(root.parent/'tests/firmware/s3-audio-support')]
+   cmd+=['-DARDUINO_ADAFRUIT_FEATHER_ESP32S3_NOPSRAM','-pthread','-I',str(tests/'s3-audio-support'),'-I',str(tests/'v2-i2s-support')]
   if name in ('contact-display-test','first-run-display-test'):
    ssl=Path(os.environ.get('OPENSSL_PREFIX','/opt/homebrew/opt/openssl'));cmd+=['-I',str(ssl/'include'),'-L',str(ssl/'lib'),'-lssl','-lcrypto']
   if name=='usb-drive-test':cmd+=['-I',str(tests/'usb-support')]
