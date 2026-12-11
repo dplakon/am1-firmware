@@ -23,6 +23,7 @@
 #include "USBDrive.h"
 #include "ContactSettingsUI.h"
 #include "RelayEndpoint.h"
+#include "AppLink.h"
 #include "FirstRunUI.h"
 
 // ILI9341's SPIClass overload takes DC, CS; ST7789 took CS, DC.
@@ -46,6 +47,7 @@ MessageReceiver inbox;
 ContactManager contacts;ContactSettingsUI contactUI(canvas);
 am1contacts::Model screenContacts;ContactBook screenBook;
 DeviceIdentity identity;
+am1app::AppLink appLink;
 FirstRun firstRun(identity,contacts.setupTransport(),contacts.model.keyboard);
 FirstRunUI firstRunUI(canvas);FirstRun::Frame screenSetup;bool screenFirstRun=false;
 bool identityAttached=false;
@@ -157,7 +159,7 @@ void recordPressAction(uint32_t now){
   player.stop();device.stop();
   if(!player.cardOK || !storage.ready){device.notify("SD unavailable",now);return;}
   if(!contacts.book.ready){device.notify("Contacts unavailable",now);return;}
-  if(!storage.canFit(uint64_t(MicRecorder::maxFrames)*2+44+8192)){device.notify("SD full; free space",now);return;}
+  if(!storage.canFit(Storage::recordingAdmissionBytes)){device.notify("SD full; free space",now);return;}
   int id=storage.unusedId(device.nextId);
   if(id<0){device.notify("Audio IDs exhausted",now);return;}
   previousDraft=*device.draft();
@@ -241,6 +243,7 @@ void finishControl(uint32_t now){
   if(input=='c' && released && device.recording())device.finishRequested=true;
 }
 void control(char input,int delta,uint32_t now){
+  appLink.suspend(now); // Release TLS before any explicit contact/send/audio/USB action.
   if(firstRun.active()){
     device.wake(now);
     if(device.view==am1::WiFiSettings){routeWiFi(input,delta,now);if(device.view!=am1::WiFiSettings)device.view=am1::Contacts;}
@@ -422,6 +425,7 @@ void setup(){
   bootStage(BootIdentity);
   char hardwareID[13];snprintf(hardwareID,sizeof(hardwareID),"%012llx",(unsigned long long)ESP.getEfuseMac());
   if(!identity.begin(hardwareID)){Serial.println(identity.error);device.notify(identity.error,millis());}
+  appLink.begin(hardwareID,identity.uuid);
   firstRun.begin();
   bootStage(BootClock);
   configTzTime("CST6CDT,M3.2.0,M11.1.0","time.cloudflare.com","pool.ntp.org"); // Required for certificate validity checks.
@@ -470,8 +474,12 @@ void loop(){
   if(setupActive){device.wake(millis());if(!firstRun.active()){contacts.forceSync();device.selectFirst();device.notify("Setup complete",millis());}}
   bool audioBusy=device.recording() || device.playback==am1::Playing || alertSound.active() || pendingControl.input;
   bool backgroundQuiet=millis()-device.lastInteraction>=2000;
-  if(!firstRun.active())contacts.service(millis(),device,WiFi.status()==WL_CONNECTED,!uploader.busy() && !inbox.busy() && !audioBusy && device.view!=am1::WiFiSettings && !device.confirmingDeletion() && identity.ready,backgroundQuiet);
-  inbox.service(millis(),device,storage,backgroundQuiet && !firstRun.active() && !contacts.busy() && contacts.book.ready && !uploader.busy() && !audioBusy && device.view!=am1::WiFiSettings && !device.confirmingDeletion() && identity.ready && WiFi.status()==WL_CONNECTED);
+  if(!firstRun.active() && !appLink.busy())contacts.service(millis(),device,WiFi.status()==WL_CONNECTED,!uploader.busy() && !inbox.busy() && !audioBusy && device.view!=am1::WiFiSettings && !device.confirmingDeletion() && identity.ready,backgroundQuiet);
+  inbox.service(millis(),device,storage,backgroundQuiet && !appLink.busy() && !firstRun.active() && !contacts.busy() && contacts.book.ready && !uploader.busy() && !audioBusy && device.view!=am1::WiFiSettings && !device.confirmingDeletion() && identity.ready && WiFi.status()==WL_CONNECTED);
+  bool appAllowed=backgroundQuiet && !firstRun.active() && identity.ready && WiFi.status()==WL_CONNECTED
+      && !audioBusy && !recorder.active() && !uploader.busy() && !contacts.busy() && !inbox.busy()
+      && device.view!=am1::WiFiSettings && !device.confirmingDeletion();
+  appLink.service(millis(),time(nullptr),appAllowed,player.cardOK,storage.ready);
   static const char* lastReceiveError="";
   if(strcmp(lastReceiveError,inbox.error())){
     lastReceiveError=inbox.error();if(lastReceiveError[0])Serial.printf("Incoming: %s\n",lastReceiveError);
@@ -479,11 +487,12 @@ void loop(){
   alerts.observe(device,millis());
   if(alerts.due(device,millis(),firstRun.active() || !storage.ready || !player.cardOK || device.confirmingDeletion() || device.view==am1::ContactSettings || contacts.busy() || recorder.active() || uploader.busy() || inbox.busy() || alertSound.active())){
     player.stop();wifi.prepareAudio(millis());inbox.suspend(millis());
+    appLink.suspend(millis());
     alerts.attempted(millis());alertSound.begin(device.volumePercent,millis());
   }
   alertSound.service(millis());
   audioBusy=device.recording() || device.playback==am1::Playing || alertSound.active() || pendingControl.input;
-  wifi.service(millis(),contacts.busy() || uploader.busy() || inbox.busy() || audioBusy,device.view==am1::WiFiSettings);
+  wifi.service(millis(),appLink.busy() || contacts.busy() || uploader.busy() || inbox.busy() || audioBusy,device.view==am1::WiFiSettings);
   static uint32_t lastPersist=0;
   if(!contacts.busy() && !uploader.busy() && !inbox.busy() && !audioBusy && storage.ready && millis()-lastPersist>=3000){
     lastPersist=millis();if(!storage.save(device))device.notify(storage.error,millis());

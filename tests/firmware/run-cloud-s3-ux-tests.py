@@ -11,11 +11,12 @@ gfx=args.libraries/'Adafruit_GFX_Library'
 if not (gfx/'Adafruit_GFX.cpp').exists():gfx=gfx/'src'
 if not (gfx/'Adafruit_GFX.cpp').exists():parser.error('Adafruit GFX source not found; pass --libraries pointing to your Arduino libraries directory')
 with tempfile.TemporaryDirectory() as tmp:
- for name in ['cloud-s3-ux-test','cloud-s3-ux-display-test','cloud-state-test','cloud-delete-test','cloud-s3-dates-test','usb-blocks-test','usb-drive-test','card-storage-test','history-performance-test','long-audio-test','contact-storage-test','contact-display-test','first-run-display-test','control-sound-test','mic-filter-test','mic-recorder-test','playback-filter-test']:
+ for name in ['app-link-test','cloud-s3-ux-test','cloud-s3-ux-display-test','cloud-state-test','cloud-delete-test','cloud-s3-dates-test','usb-blocks-test','usb-drive-test','card-storage-test','history-performance-test','long-audio-test','contact-storage-test','contact-display-test','first-run-display-test','control-sound-test','mic-filter-test','mic-recorder-test','playback-filter-test']:
   source=Path(tmp)/(name+'.cpp')
   source.write_text((tests/(name+'.cpp')).read_text().replace('#include "../../', '#include "'+str(fw)+'/'))
   binary=Path(tmp)/name
   cmd=['clang++','-std=c++17','-fsanitize=undefined','-DARDUINO=10819']
+  if name=='app-link-test':cmd+=['-I',str(tests/'app-support')]
   if name in ('control-sound-test','playback-filter-test'):
    cmd+=['-DARDUINO_ADAFRUIT_FEATHER_ESP32S3_NOPSRAM','-I',str(root.parent/'tests/firmware/v2-i2s-support')]
   if name=='mic-recorder-test':

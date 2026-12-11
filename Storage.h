@@ -83,6 +83,7 @@ class Storage : public LegacyStorage, public am1::HistoryStore {
 public:
  bool ready=false;const char* error="";
  static constexpr uint64_t reserveBytes=65536;
+ static constexpr uint64_t recordingAdmissionBytes=am1audio::maxWavBytes+8192;
  bool canFit(uint64_t payload){uint64_t capacity=SD.totalBytes(),used=SD.usedBytes();return capacity>used && payload<=capacity-used && capacity-used-payload>=reserveBytes;}
  void space(am1::Experience& d){d.diskTotal=SD.totalBytes();uint64_t used=SD.usedBytes();d.diskFree=d.diskTotal>used?d.diskTotal-used:0;}
  bool begin(am1::Experience& d){

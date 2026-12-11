@@ -1,0 +1,171 @@
+#pragma once
+#include "AppEndpoint.h"
+#include "AppJson.h"
+#include "DeviceIdentity.h"
+#include "Storage.h"
+#include <ctime>
+#include <cinttypes>
+
+namespace am1app {
+constexpr size_t kSnapshotBytes = 8192;
+constexpr uint64_t kMaxVersion = 9007199254740991ULL;
+constexpr uint32_t kPickupMs=5000, kHealthMs=10000, kSnapshotMs=30000;
+constexpr uint32_t kDisabledMs=300000, kEnrollmentMs=600000;
+constexpr unsigned kLowStorageRecordingsThreshold=10;
+constexpr time_t kValidClock=1735689600;
+
+enum class Route { Code, Pickup, Snapshot, Ack, Health };
+inline const char* path(Route route) {
+  constexpr const char* paths[]={"/api/device/box/link-code","/api/device/box/link-credential",
+    "/api/device/box/config-snapshot","/api/device/box/ack","/api/device/box/health"};
+  return paths[unsigned(route)];
+}
+inline bool enrollment(Route r) { return r==Route::Code || r==Route::Pickup; }
+inline bool keyed(Route r) { return r==Route::Ack || r==Route::Health; }
+// As in WiFiModel::wipe, volatile stores also clear short-lived stack copies
+// when an optimizing build knows the buffer will never be read again.
+template<size_t N> inline void clearSensitiveBuffer(char (&bytes)[N]) {
+  volatile char* p=bytes;
+  for (size_t i=0;i<N;i++) p[i]=0;
+}
+inline bool validSecret(const char* s) { return strlen(s)==64 && strspn(s,"0123456789abcdef")==64; }
+inline bool validRequestId(const char* s) {
+  size_t n=strlen(s);
+  return n && n<=64 && strspn(s,"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-")==n;
+}
+inline void freshUuid(char (&out)[37]) {
+  uint8_t bytes[16];
+  esp_fill_random(bytes,sizeof(bytes));
+  bytes[6]=(bytes[6]&15)|64;
+  bytes[8]=(bytes[8]&63)|128;
+  const char* digits="0123456789abcdef";
+  char* p=out;
+  for (unsigned i=0;i<16;i++) {
+    if (i==4 || i==6 || i==8 || i==10) *p++='-';
+    *p++=digits[bytes[i]>>4]; *p++=digits[bytes[i]&15];
+  }
+  *p=0;
+}
+
+inline bool validCode(const char* s) {
+  if (strlen(s)!=11 || s[0]!='B' || s[1]!='-' || s[6]!='-') return false;
+  for (int i=2;i<11;i++) if (i!=6 && !strchr("23456789ABCDEFGH",s[i])) return false;
+  return true;
+}
+
+inline bool formatUtc(time_t now,char (&date)[21]) {
+  struct tm utc{};
+  return now>=kValidClock && gmtime_r(&now,&utc) && strftime(date,sizeof(date),"%Y-%m-%dT%H:%M:%SZ",&utc)==20;
+}
+// Server timestamps use UTC with optional fractional seconds. Avoid local TZ.
+inline bool parseUtc(const char* s,int64_t& seconds) {
+  size_t n=strlen(s);
+  if (n<20 || s[4]!='-' || s[7]!='-' || s[10]!='T' || s[13]!=':' || s[16]!=':') return false;
+  if (s[n-1]=='Z') --n;
+  else if (n>=25 && !strcmp(s+n-6,"+00:00")) n-=6;
+  else return false;
+  if (n>19 && (n<21 || s[19]!='.')) return false;
+  for (size_t i=0;i<n;i++)
+    if (i!=4 && i!=7 && i!=10 && i!=13 && i!=16 && i!=19 && !digit(s[i])) return false;
+  auto pair=[s](int i){return (s[i]-'0')*10 + s[i+1]-'0';};
+  int y=100*pair(0)+pair(2), m=pair(5), d=pair(8), h=pair(11), min=pair(14), sec=pair(17);
+  if (y<1970 || m<1 || m>12 || h>23 || min>59 || sec>59) return false;
+  auto leaps=[](int year){return year/4-year/100+year/400;};
+  int months[]={31,28+leaps(y)-leaps(y-1),31,30,31,30,31,31,30,31,30,31};
+  if (d<1 || d>months[m-1]) return false;
+  int days=365*(y-1970)+leaps(y-1)-leaps(1969)+d-1;
+  for (int i=0;i<m-1;i++) days+=months[i];
+  seconds=int64_t(days)*86400+h*3600+min*60+sec;
+  return true;
+}
+
+enum class Band { Ok, Low, Full, Missing, Error };
+inline Band storageBand(bool mounted,bool ready,uint64_t free) {
+  if (!mounted) return Band::Missing;
+  if (!ready) return Band::Error;
+  if (free < Storage::recordingAdmissionBytes + Storage::reserveBytes) return Band::Full;
+  if (free < uint64_t(kLowStorageRecordingsThreshold)*am1audio::maxWavBytes) return Band::Low;
+  return Band::Ok;
+}
+inline const char* bandName(Band band) {
+  constexpr const char* names[]={"ok","low","full","missing","error"};
+  return names[unsigned(band)];
+}
+inline bool degraded(Band band,bool snapshotFailed) {
+  return snapshotFailed || band==Band::Missing || band==Band::Error || band==Band::Full;
+}
+
+struct Write {
+  char key[37]{}, id[37]{}, body[300]{};
+  void clear() { *this={}; }
+};
+// All interpolated strings have a restricted alphabet (UUIDs, UTC or enums).
+inline bool buildWrite(Write& write,Route route,const char* uuid,uint64_t version,
+                       time_t now,Band band,bool snapshotFailed) {
+  if (!validUUID(uuid) || !validUUID(write.id) || !validUUID(write.key) || version>kMaxVersion) return false;
+  int n;
+  if (route==Route::Ack) {
+    n=snprintf(write.body,sizeof(write.body),"{\"device_id\":\"%s\",\"snapshot_version\":%" PRIu64 ",\"request_id\":\"%s\"}",uuid,version,write.id);
+  } else {
+    char date[21];
+    if (route!=Route::Health || !formatUtc(now,date)) return false;
+    n=snprintf(write.body,sizeof(write.body),"{\"device_id\":\"%s\",\"reported_at\":\"%s\",\"request_id\":\"%s\",\"status\":\"%s\",\"applied_snapshot_version\":%" PRIu64 ",\"storage_band\":\"%s\"}",
+      uuid,date,write.id,degraded(band,snapshotFailed)?"degraded":"ok",version,bandName(band));
+  }
+  return n>0 && size_t(n)<sizeof(write.body);
+}
+
+struct Code { char code[12]{}, box[49]{}, expires[40]{}; int64_t until=0; };
+inline bool readCode(Slice json,Code& out) {
+  Field f[]={{"code"},{"box_number"},{"expires_at"}};
+  return JsonReader(json).fields(f) && JsonReader::ascii(f[0].value,out.code,sizeof(out.code)) && validCode(out.code)
+      && JsonReader::ascii(f[1].value,out.box,sizeof(out.box)) && out.box[0]
+      && JsonReader::ascii(f[2].value,out.expires,sizeof(out.expires)) && parseUtc(out.expires,out.until);
+}
+inline bool waitingForOwner(Slice json) {
+  Field f[]={{"state"}};
+  return JsonReader(json).fields(f) && f[0].value.equals("\"waiting\"");
+}
+inline bool readPickup(Slice json,char (&secret)[65],char (&box)[49]) {
+  Field f[]={{"state"},{"device_secret"},{"box_number"}};
+  return JsonReader(json).fields(f) && f[0].value.equals("\"linked\"")
+      && JsonReader::ascii(f[1].value,secret,sizeof(secret)) && validSecret(secret)
+      && JsonReader::ascii(f[2].value,box,sizeof(box)) && box[0];
+}
+inline bool nullSnapshot(Slice s) {
+  while (s.first<s.end && jsonSpace(*s.first)) ++s.first;
+  while (s.first<s.end && jsonSpace(s.end[-1])) --s.end;
+  return s.equals("null");
+}
+inline bool readSnapshotVersion(Slice json,uint64_t& version) {
+  if (!json.first || size_t(json.end-json.first)>kSnapshotBytes) return false;
+  Field f[]={{"snapshot_version"},{"payload"},{"issued_at"},{"request_id"}};
+  char date[40]; int64_t seconds;
+  return JsonReader(json).fields(f) && unsignedInteger(f[0].value,kMaxVersion,version)
+      && f[1].value.first && *f[1].value.first=='{' && JsonReader::ascii(f[2].value,date,sizeof(date))
+      && parseUtc(date,seconds) && f[3].value.first && *f[3].value.first=='"' && f[3].value.end-f[3].value.first>2;
+}
+
+struct ServerError { const char* code=""; char id[65]{}; bool complete=false; };
+inline ServerError readServerError(Slice json) {
+  ServerError error;
+  Field root[]={{"error"}}, fields[]={{"code"},{"requestId"},{"message"},{"retryable"}};
+  if (!JsonReader(json).fields(root) || !JsonReader(root[0].value).fields(fields)) return error;
+  char code[32];
+  if (!JsonReader::ascii(fields[0].value,code,sizeof(code))) return error;
+  // Never log arbitrary server text or a response body (pickup carries a secret).
+  for (auto known:{"unauthenticated","validation_failed","idempotency_key_reused","not_found",
+      "version_conflict","box_not_linked","retry_later","rate_limited","dependency_unavailable","internal"})
+    if (!strcmp(code,known)) error.code=known;
+  bool validId=JsonReader::ascii(fields[1].value,error.id,sizeof(error.id)) && validRequestId(error.id);
+  error.complete=validId && fields[2].value.first && *fields[2].value.first=='"'
+      && (fields[3].value.equals("true") || fields[3].value.equals("false"));
+  if (!validId || validSecret(error.id)) error.id[0]=0;
+  return error;
+}
+inline uint32_t retryDelay(unsigned attempt,uint32_t jitter) {
+  unsigned shift=std::min(attempt ? attempt-1 : 0u,8u);
+  return std::min<uint32_t>(300000u,(1000u<<shift) + jitter%(1u+(500u<<shift)));
+}
+inline bool due(uint32_t now,uint32_t deadline) { return int32_t(now-deadline)>=0; }
+}
