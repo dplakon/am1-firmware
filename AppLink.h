@@ -4,6 +4,10 @@
 #include "AppSnapshotStore.h"
 
 namespace am1app {
+inline void logDiscardedRelayAudio(const char* senderUuid) {
+  Serial.printf("[AM1APP] {\"event\":\"relay_audio_discarded\",\"sender_uuid\":\"%s\"}\n",senderUuid);
+}
+
 enum class LinkState { requesting_code, showing_code, waiting_for_app, already_linked, retired, linked, connected, attention };
 struct Frame { LinkState state; Code challenge; const char* notice; unsigned minutesLeft; };
 enum class Outcome { Issued, Waiting, PickedUp, AlreadyLinked, DeadToken, Retired, Revoked,
@@ -58,6 +62,8 @@ class AppLink {
   Schedule enrollmentWork, snapshotWork, ackWork, healthWork;
   AppCredentials credentials;
   AppSnapshotStore store;
+  // Main-task storage. A partial parse or SD write can only touch candidate.
+  Allowlist appliedAllowlist, candidate;
   AppHTTP http;
   Route active=Route::Code;
   const char* uuid=nullptr; // DeviceIdentity's stable UUID buffer, never its relay token.
@@ -72,6 +78,7 @@ class AppLink {
   Write ack, heartbeat;
   uint64_t applied=0, pendingVersion=0;
   char exchangeId[37]{};
+  char snapshotRequestId[65]{};
   const char* notice="";
   bool snapshotFailed=false, hasAck=false, currentKnown=false, healthy=false, sampledHealthy=false;
   bool restorePending=true, firstFetch=true, healthSeen=false;
@@ -81,8 +88,16 @@ class AppLink {
     if (route==Route::Snapshot) return snapshotWork;
     return route==Route::Ack ? ackWork : healthWork;
   }
+  bool allowlistApplied=false, allowlistChanged=false;
+  void publishAllowlist() {
+    appliedAllowlist=candidate;
+    allowlistApplied=allowlistChanged=true;
+  }
   void resetCheckIn() {
+    allowlistChanged|=allowlistApplied;
+    allowlistApplied=false;
     store={}; ack.clear(); heartbeat.clear(); snapshotWork={}; ackWork={}; healthWork={};
+    appliedAllowlist.entryCount=appliedAllowlist.boxCount=0;
     nextHeartbeat={}; restorePending=firstFetch=true; rejectedAck=false;
     applied=0; snapshotFailed=hasAck=currentKnown=healthy=healthSeen=false;
   }
@@ -108,8 +123,14 @@ class AppLink {
   }
   void recoverBeforeFetch(bool storageReady) {
     if (!storageReady) { snapshotFailed=true; return; }
-    if (!store.ready && !store.recover(uuid,http.idleScratch())) { snapshotFailed=true; return; }
-    if (restorePending && store.contains(credentials.binding())) prepareAck(store.version());
+    if (!store.ready && !store.recover(uuid,http.idleScratch(),candidate)) { snapshotFailed=true; return; }
+    if (restorePending && store.contains(credentials.binding())) {
+      if (store.needsAllowlistRefresh(credentials.binding())) snapshotFailed=true;
+      else {
+        publishAllowlist();
+        prepareAck(store.version());
+      }
+    }
     restorePending=false;
   }
   bool chooseWork(uint32_t now,bool storageReady,Route& route) {
@@ -135,6 +156,7 @@ class AppLink {
   }
   void start(Route route,uint32_t now,time_t clock,bool mounted,bool ready) {
     if (route==Route::Snapshot) {
+      snapshotRequestId[0]=0;
       recoverBeforeFetch(mounted && ready);
       if (ack.key[0]) return; // Re-ACK the recovered copy using its own key.
       firstFetch=false;
@@ -174,8 +196,8 @@ class AppLink {
   }
   void log(const char* event,const ServerError& error,unsigned attempt,uint64_t delay) const {
     Serial.printf("[AM1APP] {\"event\":\"%s\",\"route\":\"%s\",\"status\":%d,\"request_id\":\"%s\","
-        "\"response_request_id\":\"%s\",\"error_code\":\"%s\",\"error_request_id\":\"%s\",\"attempt\":%u,\"retry_in_ms\":%" PRIu64 "}\n",
-        event,path(active),http.reply.status,exchangeId,http.reply.echoedId,error.code,error.id,attempt,delay);
+        "\"response_request_id\":\"%s\",\"snapshot_request_id\":\"%s\",\"error_code\":\"%s\",\"error_request_id\":\"%s\",\"attempt\":%u,\"retry_in_ms\":%" PRIu64 "}\n",
+        event,path(active),http.reply.status,exchangeId,http.reply.echoedId,active==Route::Snapshot ? snapshotRequestId : "",error.code,error.id,attempt,delay);
   }
   struct Result {
     const char* event;
@@ -211,12 +233,16 @@ class AppLink {
   Result acceptSnapshot(Slice json,bool storageReady) {
     currentKnown=false;
     if (nullSnapshot(json)) {
-      snapshotFailed=!storageReady || !store.ready;
+      snapshotFailed=!storageReady || !store.ready || store.needsAllowlistRefresh(credentials.binding());
       return {"snapshot_empty",kSnapshotMs};
     }
-    uint64_t version;
-    if (!readSnapshotVersion(json,version)) return retry("invalid_snapshot");
+    SnapshotEnvelope envelope;
+    auto error=parseSnapshotAllowlist(json,envelope,candidate);
+    strcpy(snapshotRequestId,envelope.requestId);
+    if (error!=AllowlistError::None) return retry(allowlistErrorName(error));
+    uint64_t version=envelope.version;
     if (!storageReady || !store.persist(uuid,credentials.binding(),json,version)) return retry("snapshot_save_failed");
+    publishAllowlist();
     snapshotFailed=false;
     if (!(rejectedAck && rejectedVersion==version)) {
       currentKnown=true;
@@ -292,7 +318,8 @@ class AppLink {
     http.clear();
   }
 public:
-  void begin(const char* hardware,const char* identity) {
+  void begin(const char* hardware,const char* identity,bool storageReady) {
+    resetCheckIn();
     uuid=identity;
     auto state=credentials.begin(hardware,pending,erasePickupPending);
     if (state==Credential::Damaged) {
@@ -302,9 +329,20 @@ public:
     else {
       mode=state==Credential::Ready ? Mode::Operational : pending.token[0] ? Mode::Pickup : Mode::Code;
       if (erasePickupPending) eraseSpentPickup(millis());
+      if (operational() && storageReady && validUUID(uuid)) recoverBeforeFetch(true);
     }
   }
   bool operational() const { return mode==Mode::Operational; }
+  bool hasAppliedAllowlist() const { return allowlistApplied; }
+  const Allowlist* relayAllowlist() const {
+    return operational() && hasAppliedAllowlist() ? &appliedAllowlist : nullptr;
+  }
+  bool takeAllowlistChange() {
+    bool changed=allowlistChanged;
+    allowlistChanged=false;
+    return changed;
+  }
+  const AllowlistEntry* findAllowlistedBox(const char* boxUuid) const { return appliedAllowlist.findBox(boxUuid); }
   bool busy() const { return http.busy() || http.finished(); }
   void suspend(uint32_t now) {
     if (!busy()) return;

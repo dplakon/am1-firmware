@@ -1,24 +1,43 @@
 #pragma once
 #include "ContactProtocol.h"
+#include "AppAllowlistEnforcement.h"
 #include "ContactHTTP.h"
 #include "WiFiModel.h"
 #include <esp_system.h>
 namespace am1contacts {
+constexpr const char* managedPairingNotice="Managed in AM-1 app";
 enum Page {Home,Add,ShowCode,EnterCode,ConfirmTarget,Requests,RequestDetail,Manage,Detail,RemoveConfirm,MyBox,Rename};
 struct Model {
  Page page=Home;int row=0,slot=0,digit=0;char code[7]="000000",target[37]={},targetName[25]={},text[25]={};
- uint32_t expires=0,noticeUntil=0;const char* notice="";bool busy=false,exit=false,editSelf=false;
+ uint32_t expires=0,noticeUntil=0;const char* notice="";bool busy=false,exit=false,editSelf=false,pairingReadOnly=false;
  am1wifi::Model keyboard;Request selected;Request requests[8];int pending=0;
+ int firstHomeRow()const{return pairingReadOnly?2:0;}
+ int detailBackRow()const{return pairingReadOnly?2:3;}
  void tell(const char* value,uint32_t now){notice=value;noticeUntil=now+2500;}
  void open(){page=Home;row=0;exit=false;notice="";}
 };
 }
 class ContactManager {
  ContactHTTP http;const char* host="",*token="",*identity="";uint32_t lastPoll=0;bool polled=false;
- char command[160]={};enum Work{Sync,Invite,Lookup,Request,Decision,Remove,Name};Work work=Sync;
+ char command[160]={};enum Work{Sync,Invite,Lookup,Request,Decision,AutoAccept,Remove,Name};Work work=Sync;
+ const am1app::Allowlist* policy=nullptr;
  int removing=-1;char nonce[33]={};am1contacts::Snapshot snapshot;
  void newNonce(){uint8_t bytes[16];esp_fill_random(bytes,sizeof(bytes));const char* hex="0123456789abcdef";for(int i=0;i<16;i++){nonce[i*2]=hex[bytes[i]>>4];nonce[i*2+1]=hex[bytes[i]&15];}nonce[32]=0;}
  void queue(Work next,const char* text){http.cancel();work=next;snprintf(command,sizeof(command),"%s",text);model.busy=true;}
+ void queuePairingDecision(const char* verb,const char* requestId,Work decision){
+  char text[64];snprintf(text,sizeof(text),"%s %s",verb,requestId);queue(decision,text);
+ }
+ void acceptFirstApprovedRequest(uint32_t now){
+  for(int i=0;i<snapshot.pending;++i){
+   const auto& request=snapshot.requests[i];
+   if(request.incoming && am1app::decideIncomingPairingRequest(policy,request.uuid)==am1app::PairingDecision::Accept){
+    queuePairingDecision("ACCEPT",request.id,AutoAccept);
+    model.busy=false; // Background acceptance never takes over the dial UI.
+    http.begin(host,token,identity,command,now);
+    return;
+   }
+  }
+ }
  void showCode(){model.expires=0;newNonce();char b[80];snprintf(b,sizeof(b),"INVITE %s",nonce);queue(Invite,b);}
  void changePage(am1contacts::Page page){model.page=page;model.row=0;}
  const char* error(const char* reply){
@@ -35,13 +54,51 @@ public:
  void configure(const char* h,const char* auth,const char* id){host=h;token=auth;identity=id;configured=true;}
  void suspend(){http.cancel();model.busy=false;command[0]=0;polled=false;}
  void forceSync(){polled=false;}
+ // Called on the main task after each publication (including offline recovery)
+ // and when the operational assignment is cleared. Return the skipped count.
+ int setAppAllowlist(const am1app::Allowlist* applied,am1::Experience& d){
+  policy=applied;
+  bool readOnly=am1app::dialPairingActionsAreReadOnly(policy);
+  if(readOnly!=model.pairingReadOnly){
+   suspend();model.pairingReadOnly=readOnly;
+   model.open();model.pending=0;d.contactRequests=0;
+   if(!strcmp(d.notice,"Contact request"))d.notice="";
+  }
+  if(!policy || !book.ready)return 0;
+  auto plan=am1app::reconcileContactsWithAppAllowlist(book,*policy);
+  bool changed=false;
+  for(int i=0;i<plan.count;++i){
+   const auto& slot=plan.slots[i];
+   auto& contact=book.items[i];
+   bool approved=slot.uuid!=nullptr;
+   if(contact.active!=approved){contact.active=approved;changed=true;}
+   if(!approved)continue;
+   if(i>=book.count){strcpy(contact.uuid,slot.uuid);changed=true;}
+   if(contact.removePending){contact.removePending=false;changed=true;}
+   if(!contact.alias[0]){
+    char name[sizeof(contact.name)]{};
+    // F1 names are length-delimited UTF-8. Keep a NUL inside a name from
+    // hiding the rest of it on the dial, which uses NUL-terminated labels.
+    for(unsigned j=0;j<slot.owner->displayNameBytes;++j){
+     char c=slot.owner->displayName[j];name[j]=c?c:'?';
+    }
+    if(strcmp(contact.name,name)){strcpy(contact.name,name);changed=true;}
+   }
+  }
+  book.count=plan.count;
+  if(changed){
+   if(book.save())book.attach(d);
+   else d.notify(book.error,millis());
+  }
+  return plan.skipped;
+ }
  void input(char input,int delta,uint32_t now,am1::Experience& d){
   using namespace am1contacts;
   if(model.busy){if(input=='c'){suspend();model.exit=true;model.tell("Canceled",now);}return;}
   if(input=='b'){
    if(model.page==EnterCode){model.code[model.digit]=char('0'+((model.code[model.digit]-'0'+delta)%10+10)%10);return;}
    if(model.page==Rename){model.keyboard.browse(delta);return;}
-   int maximum=model.page==Home?4:model.page==Add?2:model.page==ConfirmTarget || model.page==RemoveConfirm?1:model.page==Requests?model.pending:model.page==RequestDetail?(model.selected.incoming?2:1):model.page==Manage?book.count:model.page==Detail?3:0;
+   int maximum=model.page==Home?4-model.firstHomeRow():model.page==Add?2:model.page==ConfirmTarget || model.page==RemoveConfirm?1:model.page==Requests?model.pending:model.page==RequestDetail?(model.selected.incoming?2:1):model.page==Manage?book.count:model.page==Detail?model.detailBackRow():0;
    model.row=std::max(0,std::min(maximum,model.row+delta));return;
   }
   if(input=='c'){
@@ -63,7 +120,7 @@ public:
    }return;
   }
   if(input!='k')return;
-  if(model.page==Home){if(model.row==4){model.exit=true;return;}Page pages[]={Add,Requests,Manage,MyBox};changePage(pages[model.row]);}
+  if(model.page==Home){int row=model.row+model.firstHomeRow();if(row==4){model.exit=true;return;}Page pages[]={Add,Requests,Manage,MyBox};changePage(pages[row]);}
   else if(model.page==Add){if(model.row==0){changePage(ShowCode);showCode();}else if(model.row==1){changePage(EnterCode);strcpy(model.code,"000000");model.digit=0;}else changePage(Home);}
   else if(model.page==ShowCode)showCode();
   else if(model.page==EnterCode){if(model.digit<5)++model.digit;else{char b[32];snprintf(b,sizeof(b),"LOOKUP %s",model.code);queue(Lookup,b);}}
@@ -71,11 +128,11 @@ public:
   else if(model.page==Requests){if(model.row==model.pending){changePage(Home);return;}model.selected=model.requests[model.row];changePage(RequestDetail);}
   else if(model.page==RequestDetail){
    int back=model.selected.incoming?2:1;if(model.row==back){changePage(Requests);return;}
-   char b[64];snprintf(b,sizeof(b),"%s %s",model.selected.incoming?(model.row==0?"ACCEPT":"DECLINE"):"CANCEL",model.selected.id);queue(Decision,b);
+   queuePairingDecision(model.selected.incoming?(model.row==0?"ACCEPT":"DECLINE"):"CANCEL",model.selected.id,Decision);
   }else if(model.page==Manage){if(model.row==book.count){changePage(Home);return;}model.slot=model.row;changePage(Detail);}
   else if(model.page==Detail){
    if(model.row==0){d.stop();d.selectedContact=model.slot;d.historyRow=0;d.view=am1::History;return;}
-   if(model.row==3){changePage(Manage);return;}
+   if(model.row==model.detailBackRow()){changePage(Manage);return;}
    if(model.row==2){if(!book.items[model.slot].active){model.tell("Already removed",now);return;}changePage(RemoveConfirm);return;}
    model.editSelf=false;changePage(Rename);model.keyboard.page=am1wifi::Password;model.keyboard.bank=model.keyboard.key=0;am1wifi::copy(model.keyboard.candidate.password,book.label(model.slot));
   }else if(model.page==RemoveConfirm){
@@ -97,7 +154,17 @@ public:
    bool ok=http.ok();char* reply=http.response();model.busy=false;lastPoll=now;polled=true;
    if(!ok){model.tell(error(reply),now);http.cancel();command[0]=0;return;}
    if(work==Sync){
-    if(!parse(reply,snapshot) || !apply(snapshot,book)){model.tell(book.ready?"Invalid contact data":book.error,now);}
+    bool valid=parse(reply,snapshot) && !strcmp(snapshot.self,book.selfUUID);
+    if(valid && policy){
+     // The relay still owns this Box's own name and the pending request IDs.
+     // Only the app snapshot can change contact slots in managed mode.
+     if(strcmp(book.selfName,snapshot.name)){
+      strcpy(book.selfName,snapshot.name);
+      if(!book.save()){model.tell(book.error,now);http.cancel();return;}
+     }
+     http.cancel();acceptFirstApprovedRequest(now);return;
+    }
+    if(!valid || !apply(snapshot,book)){model.tell(book.ready?"Invalid contact data":book.error,now);}
     else{
      bool newRequest=false;for(int i=0;i<snapshot.pending;i++)if(snapshot.requests[i].incoming){bool seen=false;for(int j=0;j<model.pending;j++)seen|=!strcmp(snapshot.requests[i].id,model.requests[j].id);newRequest|=!seen;}
      d.contactRequests=0;for(int i=0;i<snapshot.pending;i++)d.contactRequests+=snapshot.requests[i].incoming;

@@ -43,7 +43,7 @@ ContactsUI ui(canvas);
 WiFiSettings wifi;
 WiFiUI wifiUI(canvas);
 MessageUploader uploader;
-MessageReceiver inbox;
+MessageReceiver inbox(am1app::logDiscardedRelayAudio);
 ContactManager contacts;ContactSettingsUI contactUI(canvas);
 am1contacts::Model screenContacts;ContactBook screenBook;
 DeviceIdentity identity;
@@ -382,6 +382,11 @@ void bootStage(uint32_t stage){
     unsigned(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL)),
     unsigned(uxTaskGetStackHighWaterMark(nullptr)));
 }
+void updateAppContacts(){
+  if(!appLink.takeAllowlistChange())return;
+  int skipped=contacts.setAppAllowlist(appLink.relayAllowlist(),device);
+  if(skipped)Serial.printf("[AM1APP] {\"event\":\"contact_book_full\",\"skipped\":%d}\n",skipped);
+}
 void attachIndependentIdentity(){
   if(identityAttached || !identity.ready)return;
   snprintf(deviceIdentity,sizeof(deviceIdentity),"%s",identity.uuid);
@@ -430,12 +435,13 @@ void setup(){
   bootStage(BootIdentity);
   char hardwareID[13];snprintf(hardwareID,sizeof(hardwareID),"%012llx",(unsigned long long)ESP.getEfuseMac());
   if(!identity.begin(hardwareID)){Serial.println(identity.error);device.notify(identity.error,millis());}
-  appLink.begin(hardwareID,identity.uuid);
+  appLink.begin(hardwareID,identity.uuid,player.cardOK && storage.ready);
   firstRun.begin();
   bootStage(BootClock);
   configTzTime("CST6CDT,M3.2.0,M11.1.0","time.cloudflare.com","pool.ntp.org"); // Required for certificate validity checks.
   bootStage(BootContacts);
   attachIndependentIdentity();
+  updateAppContacts();
   bootStage(BootReady);
   Serial.printf("Wi-Fi ready; free internal RAM: %u\n",unsigned(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)));
   help();
@@ -480,11 +486,12 @@ void loop(){
   bool audioBusy=device.recording() || device.playback==am1::Playing || alertSound.active() || pendingControl.input;
   bool backgroundQuiet=millis()-device.lastInteraction>=2000;
   if(!firstRun.active() && !appLink.busy())contacts.service(millis(),device,WiFi.status()==WL_CONNECTED,!uploader.busy() && !inbox.busy() && !audioBusy && device.view!=am1::WiFiSettings && !device.confirmingDeletion() && identity.ready,backgroundQuiet);
-  inbox.service(millis(),device,storage,backgroundQuiet && !appLink.busy() && !firstRun.active() && !contacts.busy() && contacts.book.ready && !uploader.busy() && !audioBusy && device.view!=am1::WiFiSettings && !device.confirmingDeletion() && identity.ready && WiFi.status()==WL_CONNECTED);
+  inbox.service(millis(),device,storage,backgroundQuiet && !appLink.busy() && !firstRun.active() && !contacts.busy() && contacts.book.ready && !uploader.busy() && !audioBusy && device.view!=am1::WiFiSettings && !device.confirmingDeletion() && identity.ready && WiFi.status()==WL_CONNECTED,appLink.relayAllowlist());
   bool appAllowed=backgroundQuiet && !firstRun.active() && identity.ready && WiFi.status()==WL_CONNECTED
       && !audioBusy && !recorder.active() && !uploader.busy() && !contacts.busy() && !inbox.busy()
       && device.view!=am1::WiFiSettings && !device.confirmingDeletion();
   appLink.service(millis(),time(nullptr),appAllowed,player.cardOK,storage.ready);
+  updateAppContacts();
   static const char* lastReceiveError="";
   if(strcmp(lastReceiveError,inbox.error())){
     lastReceiveError=inbox.error();if(lastReceiveError[0])Serial.printf("Incoming: %s\n",lastReceiveError);
