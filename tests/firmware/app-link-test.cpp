@@ -1,21 +1,10 @@
 #include <cassert>
-#include <cstdarg>
 #include <cstdio>
 #include <fstream>
 #include <set>
 #include <string>
 
-struct CapturedSerial {
-  std::string lines;
-  void printf(const char* format,...) {
-    char buffer[1024]; va_list args;
-    va_start(args,format);
-    int n=vsnprintf(buffer,sizeof(buffer),format,args);
-    va_end(args);
-    assert(n>=0 && size_t(n)<sizeof(buffer));
-    lines+=buffer;
-  }
-} Serial;
+#include <CapturedSerial.h>
 
 #include "../../AppLinkUI.h"
 #include "../../DisplayCanvas.h"
@@ -111,7 +100,7 @@ struct Box {
   void link() {
     exchange(Route::Code,response(200,code));
     exchange(Route::Pickup,response(200,pickup));
-    assert(frame().state==LinkState::linked);
+    assert(frame().state==LinkState::linked && !client.hasAppliedAllowlist() && !client.relayAllowlist());
   }
 };
 
@@ -306,7 +295,7 @@ void migrateLegacySnapshotOnBoot() {
     old.exchange(Route::Ack,response(204));
     replaceWithLegacySnapshot(legacy);
     Box upgraded(false);
-    assert(!upgraded.client.findAllowlistedBox(bensBox));
+    assert(!upgraded.client.hasAppliedAllowlist() && !upgraded.client.findAllowlistedBox(bensBox));
     upgraded.exchange(Route::Snapshot,response(200,legacy));
     assertHealth(upgraded.exchange(Route::Health,response(204)),0,"ok","degraded");
     for (auto path:snapshotFiles) assert(!memcmp(SD.files.at(path)->bytes.data(),"AM1CFG01",8));
@@ -383,7 +372,9 @@ void withholdAckAndKeepPreviousAllowlist() {
   b.now+=kSnapshotMs;
   b.exchange(Route::Health,response(204));
   b.exchange(Route::Snapshot,response(200,empty));
-  assert(!b.client.findAllowlistedBox(bensBox));
+  assert(b.client.hasAppliedAllowlist() && !b.client.findAllowlistedBox(bensBox));
+  Box recoveredEmpty(false);
+  assert(recoveredEmpty.client.relayAllowlist() && !recoveredEmpty.client.findAllowlistedBox(bensBox));
   assertHealth(b.exchange(Route::Health,response(204)),13,"ok","ok");
 }
 
@@ -416,7 +407,7 @@ void durableConfigAndCheckIn() {
   reboot.exchange(Route::Snapshot,response(200,snapshot));
   reboot.exchange(Route::Ack,response(204));
   reboot.exchange(Route::Health,response(401,errorBody("unauthenticated")));
-  assert(!appNvs.count("operational") && !reboot.client.findAllowlistedBox(bensBox));
+  assert(!appNvs.count("operational") && !reboot.client.hasAppliedAllowlist() && !reboot.client.relayAllowlist());
   reboot.link();
   reboot.exchange(Route::Snapshot,response(200,"null")); // prior assignment's version cannot be re-ACKed
   assert(!reboot.client.findAllowlistedBox(bensBox));

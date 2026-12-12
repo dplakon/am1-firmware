@@ -4,6 +4,10 @@
 #include "AppSnapshotStore.h"
 
 namespace am1app {
+inline void logDiscardedRelayAudio(const char* senderUuid) {
+  Serial.printf("[AM1APP] {\"event\":\"relay_audio_discarded\",\"sender_uuid\":\"%s\"}\n",senderUuid);
+}
+
 enum class LinkState { requesting_code, showing_code, waiting_for_app, already_linked, retired, linked, connected, attention };
 struct Frame { LinkState state; Code challenge; const char* notice; unsigned minutesLeft; };
 enum class Outcome { Issued, Waiting, PickedUp, AlreadyLinked, DeadToken, Retired, Revoked,
@@ -84,7 +88,14 @@ class AppLink {
     if (route==Route::Snapshot) return snapshotWork;
     return route==Route::Ack ? ackWork : healthWork;
   }
+  bool allowlistApplied=false, allowlistChanged=false;
+  void publishAllowlist() {
+    appliedAllowlist=candidate;
+    allowlistApplied=allowlistChanged=true;
+  }
   void resetCheckIn() {
+    allowlistChanged|=allowlistApplied;
+    allowlistApplied=false;
     store={}; ack.clear(); heartbeat.clear(); snapshotWork={}; ackWork={}; healthWork={};
     appliedAllowlist.entryCount=appliedAllowlist.boxCount=0;
     nextHeartbeat={}; restorePending=firstFetch=true; rejectedAck=false;
@@ -116,7 +127,7 @@ class AppLink {
     if (restorePending && store.contains(credentials.binding())) {
       if (store.needsAllowlistRefresh(credentials.binding())) snapshotFailed=true;
       else {
-        appliedAllowlist=candidate;
+        publishAllowlist();
         prepareAck(store.version());
       }
     }
@@ -231,7 +242,7 @@ class AppLink {
     if (error!=AllowlistError::None) return retry(allowlistErrorName(error));
     uint64_t version=envelope.version;
     if (!storageReady || !store.persist(uuid,credentials.binding(),json,version)) return retry("snapshot_save_failed");
-    appliedAllowlist=candidate;
+    publishAllowlist();
     snapshotFailed=false;
     if (!(rejectedAck && rejectedVersion==version)) {
       currentKnown=true;
@@ -308,6 +319,7 @@ class AppLink {
   }
 public:
   void begin(const char* hardware,const char* identity,bool storageReady) {
+    resetCheckIn();
     uuid=identity;
     auto state=credentials.begin(hardware,pending,erasePickupPending);
     if (state==Credential::Damaged) {
@@ -321,6 +333,15 @@ public:
     }
   }
   bool operational() const { return mode==Mode::Operational; }
+  bool hasAppliedAllowlist() const { return allowlistApplied; }
+  const Allowlist* relayAllowlist() const {
+    return operational() && hasAppliedAllowlist() ? &appliedAllowlist : nullptr;
+  }
+  bool takeAllowlistChange() {
+    bool changed=allowlistChanged;
+    allowlistChanged=false;
+    return changed;
+  }
   const AllowlistEntry* findAllowlistedBox(const char* boxUuid) const { return appliedAllowlist.findBox(boxUuid); }
   bool busy() const { return http.busy() || http.finished(); }
   void suspend(uint32_t now) {
