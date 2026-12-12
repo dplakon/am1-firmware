@@ -23,7 +23,7 @@
 #include "USBDrive.h"
 #include "ContactSettingsUI.h"
 #include "RelayEndpoint.h"
-#include "AppLink.h"
+#include "AppLinkUI.h"
 #include "FirstRunUI.h"
 
 // ILI9341's SPIClass overload takes DC, CS; ST7789 took CS, DC.
@@ -48,6 +48,8 @@ ContactManager contacts;ContactSettingsUI contactUI(canvas);
 am1contacts::Model screenContacts;ContactBook screenBook;
 DeviceIdentity identity;
 am1app::AppLink appLink;
+am1app::AppLinkUI appLinkUI(canvas);
+am1app::Frame screenLink; bool showLink=false;
 FirstRun firstRun(identity,contacts.setupTransport(),contacts.model.keyboard);
 FirstRunUI firstRunUI(canvas);FirstRun::Frame screenSetup;bool screenFirstRun=false;
 bool identityAttached=false;
@@ -112,6 +114,8 @@ void drawScreen(uint32_t now){
   if(wifi.model.notice[0] && now-wifiNoticeSince>=2200){wifi.model.notice="";wifiNotice="";}
   screenFirstRun=firstRun.active();if(screenFirstRun)screenSetup=firstRun.frame(wifi.model.connected);
   screenDevice=device;screenDevice.freeze();screenContacts=contacts.model;screenBook=contacts.book;screenWiFi=wifi.model;screenTime=now;
+  showLink=!screenFirstRun && am1app::showAppLinkFrame(screenDevice,appLink.operational(),now);
+  if(showLink)screenLink=appLink.frame(now,time(nullptr));
   snprintf(screenNetwork,sizeof(screenNetwork),"%s",wifi.label());
   screenEncoder=encoderOK;screenCard=player.cardOK && storage.ready;displayRow=0;
   screenSDStatus=player.cardOK?"SD state error":"SD mount failed";
@@ -121,6 +125,7 @@ void drawBand(){
   canvas.beginBand(displayRow);
   if(screenDevice.view==am1::WiFiSettings && screenDevice.awake)wifiUI.draw(screenWiFi,screenTime,displayRow,displayRow+DisplayCanvas::bandRows);
   else if(screenFirstRun)firstRunUI.draw(screenSetup,displayRow,displayRow+DisplayCanvas::bandRows);
+  else if(showLink)appLinkUI.draw(screenLink,screenWiFi.connected,screenDevice.view==am1::AppLinkSettings,displayRow,displayRow+DisplayCanvas::bandRows);
   else if(screenDevice.view==am1::ContactSettings && screenDevice.awake)contactUI.draw(screenContacts,screenBook,screenTime,displayRow,displayRow+DisplayCanvas::bandRows,strstr(screenNetwork,"connected") && !strstr(screenNetwork,"disconnected"));
   else ui.draw(screenDevice,screenTime,screenEncoder,screenCard,screenNetwork,screenSDStatus,screenSDDetail,displayRow,displayRow+DisplayCanvas::bandRows);
   tft.drawRGBBitmap(0,displayRow,canvas.getBuffer(),320,DisplayCanvas::bandRows);
@@ -153,7 +158,7 @@ void recordPressAction(uint32_t now){
   if(routeContacts('c',0,now) || routeWiFi('c',0,now))return;
   contacts.suspend();
   inbox.suspend(now);
-  if(device.view==am1::History || device.view==am1::DiskMenu || device.view==am1::SettingsMenu || device.view==am1::VolumeEdit || device.confirmingDeletion()){device.record(now);player.stop();return;}
+  if(device.view==am1::History || device.view==am1::DiskMenu || device.view==am1::SettingsMenu || device.view==am1::VolumeEdit || device.view==am1::AppLinkSettings || device.confirmingDeletion()){device.record(now);player.stop();return;}
   if(device.view!=am1::Contacts || !device.isContact() || !device.contactActive[device.selectedContact])return;
   if(device.recording()){device.record(now);return;}
   player.stop();device.stop();

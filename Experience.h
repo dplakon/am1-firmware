@@ -7,7 +7,7 @@
 namespace am1 {
 enum Health { Ready, Offline, Full, Missing, Suspended };
 enum Playback { Idle, Playing, Paused };
-enum View { Contacts, History, SettingsMenu, VolumeEdit, WiFiSettings, DeleteConfirm, ClearConfirm, DiskMenu, USBExport, ContactSettings };
+enum View { Contacts, History, SettingsMenu, VolumeEdit, WiFiSettings, DeleteConfirm, ClearConfirm, DiskMenu, USBExport, ContactSettings, AppLinkSettings };
 enum DraftState { None, Recording, DraftReady };
 inline int volumeGainMillionths(int percent) {
   int p=std::max(0,std::min(100,percent));return p*p*p;
@@ -113,8 +113,8 @@ struct Experience {
     if(view==DiskMenu){diskItem=std::max(0,std::min(2,diskItem+delta));return;}
     if(view==USBExport)return;
     if(view==VolumeEdit) {volumePercent=std::max(0,std::min(100,volumePercent+delta*5));return;}
-    if(view==SettingsMenu) {settingsItem=std::max(0,std::min(4,settingsItem+delta));return;}
-    if(view==WiFiSettings || view==ContactSettings)return; // Wi-Fi controller owns these inputs.
+    if(view==SettingsMenu) {settingsItem=std::max(0,std::min(5,settingsItem+delta));return;}
+    if(view==WiFiSettings || view==ContactSettings || view==AppLinkSettings)return;
     stop();
     if(view==History)historyRow=std::max(0,std::min(std::max(0,historyCount(selectedContact)-1),historyRow+delta));
     else{int step=delta<0?-1:1;for(int move=0;move<std::abs(delta);++move){int next=selectedContact+step;while(next>=0 && next<contactCount && !contactActive[next])next+=step;if(next<0 || next>contactCount)break;selectedContact=next;}}
@@ -140,10 +140,10 @@ struct Experience {
       if(diskItem==2){view=SettingsMenu;return;}
       if(!count){notify("History is empty",now);return;}stop();confirmChoice=0;view=ClearConfirm;return;
     }
-    if(view==VolumeEdit){view=SettingsMenu;return;}
+    if(view==VolumeEdit || view==AppLinkSettings){view=SettingsMenu;return;}
     if(view==SettingsMenu){
       if(settingsItem==2){stop();diskItem=0;view=DiskMenu;return;}
-      view=settingsItem==0?VolumeEdit:settingsItem==1?WiFiSettings:settingsItem==3?ContactSettings:Contacts;return;
+      view=settingsItem==0?VolumeEdit:settingsItem==1?WiFiSettings:settingsItem==3?ContactSettings:settingsItem==4?AppLinkSettings:Contacts;return;
     }
     if(view==WiFiSettings || view==ContactSettings)return;
     if(view==History){auto item=historyAt(selectedContact,historyRow);if(!item){view=Contacts;if(!contactActive[selectedContact])selectFirst();return;}deleteId=item->id;stop();confirmChoice=0;view=DeleteConfirm;return;}
@@ -171,7 +171,7 @@ struct Experience {
     if(view==USBExport)return;
     if(view==DiskMenu){view=SettingsMenu;return;}
     if(view==History){stop();view=Contacts;if(!contactActive[selectedContact])selectFirst();return;} // Back only; never starts recording here.
-    if(view==VolumeEdit){view=SettingsMenu;return;}
+    if(view==VolumeEdit || view==AppLinkSettings){view=SettingsMenu;return;}
     if(view==SettingsMenu){view=Contacts;return;}
     if(view!=Contacts || !isContact() || !contactActive[selectedContact])return;
     auto d=draft();
@@ -187,7 +187,8 @@ struct Experience {
     finishRequested=false;saving=false;lastInteraction=now;notify("Recording saved",now);return true;
   }
   void play(uint32_t now) {
-    wake(now);if(recording()){notify("Release to finish",now);return;}
+    wake(now);if(view==AppLinkSettings)return;
+    if(recording()){notify("Release to finish",now);return;}
     if(health==Missing){notify("Insert SD card",now);return;}
     if(confirmingDeletion())return;
     auto m=current();if(!m){notify("No messages yet",now);return;}

@@ -75,3 +75,12 @@ Both ELF contact-stack checks passed: startup 1,744 bytes, sync 1,792, save 224.
 
 Native audio test helpers (2026-12-10): all 17 native suites passed in the checkout and in a copy with no sibling tests directory. Control cues, WAV playback and microphone capture use in-repository I2S and FreeRTOS mocks.
 8 MB/no PSRAM: 1,461,669 bytes program, 174,992 bytes static RAM. 4 MB/2 MB PSRAM No OTA: 1,464,647 bytes program, 175,076 bytes static RAM.
+
+2026-12-11 — Over-the-air AM-1 Box enrollment, base 316e1a9
+18/18 native firmware suites passed with clang++ C++17 and UndefinedBehaviorSanitizer. The app suite checked 158 scripted requests, including public enrollment, reboot recovery, late pickup, failed NVS writes/read-back, token/secret retention on transport and SSO failures, request budgets, and operational Bearer check-ins. Captured Serial contained zero occurrences of the fixture pickup tokens and device secrets.
+The renderer matched the full RGB565 frame across all 30 eight-row bands for each of 8 states in 2 views (480 band comparisons). docs/app-link-preview.png is the actual 320x240 code screen.
+Arduino CLI 1.6.0, ESP32 core 3.3.12, Adafruit GFX 2.0.0, ILI9341 1.7.1, seesaw 1.7.10 and BusIO 1.17.4. Both sketch builds passed with the installed libraries.
+8 MB/no PSRAM: 1,495,609 bytes program (71%), 188,080 bytes static RAM (57%), 139,600 bytes remaining.
+4 MB/2 MB PSRAM, TinyUF2 No OTA: 1,498,563 bytes program (51%), 188,164 bytes static RAM (57%), 139,516 bytes remaining.
+2/2 contact-stack ELF checks passed. Each measured 1,744 bytes for boot, 1,792 for sync and 224 for save. git diff --check passed.
+Verification was local. Physical display, Wi-Fi, live app claim and real power-loss recovery await Lara’s bench test.

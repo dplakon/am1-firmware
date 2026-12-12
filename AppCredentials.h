@@ -3,9 +3,38 @@
 
 namespace am1app {
 enum class Credential { Missing, Ready, Damaged };
+// NVS strings include a final NUL on read. Space separates bounded ASCII fields.
+using PickupStorage = char[8+12+1+64+1+11+1+10+1+39+1];
+inline bool encodePickupRecord(PickupStorage& out,const char* hardware,const PickupRecord& record) {
+  const Code& c=record.challenge;
+  int64_t expiry;
+  if (!validSecret(record.token) || !validCode(c.code) || !validBoxNumber(c.box) || !parseUtc(c.expires,expiry)) return false;
+  int n=snprintf(out,sizeof(out),"AM1PK01 %s %s %s %s %s",hardware,record.token,c.code,c.box,c.expires);
+  return n>0 && size_t(n)<sizeof(out);
+}
+template<size_t N> inline bool takePickupField(const char*& input,char (&field)[N]) {
+  const char* space=strchr(input,' ');
+  if (!space || space==input || size_t(space-input)>=N) return false;
+  memcpy(field,input,space-input); field[space-input]=0; input=space+1;
+  return true;
+}
+inline bool decodePickupRecord(const char* input,const char* hardware,PickupRecord& record) {
+  char storedHardware[13]{};
+  if (strncmp(input,"AM1PK01 ",8)) return false;
+  input+=8;
+  Code& c=record.challenge;
+  if (!takePickupField(input,storedHardware) || strcmp(hardware,storedHardware)
+      || !takePickupField(input,record.token) || !validSecret(record.token)
+      || !takePickupField(input,c.code) || !validCode(c.code)
+      || !takePickupField(input,c.box) || !validBoxNumber(c.box)
+      || strlen(input)>=sizeof(c.expires) || !parseUtc(input,c.until)) return false;
+  strcpy(c.expires,input);
+  return true;
+}
+
 class AppCredentials {
   char hardware[13]{};
-  char bootstrap[65]{}, operational[65]{}, epoch[37]{};
+  char operational[65]{}, epoch[37]{};
   static constexpr const char* space="am1-app";
   // One atomic record. The random public epoch scopes SD snapshots to this
   // pickup, even if the same physical Box is later assigned to another Line.
@@ -24,31 +53,45 @@ class AppCredentials {
     clearSensitiveBuffer(record);
     return ok ? Credential::Ready : Credential::Damaged;
   }
-  Credential loadBootstrapCredential(Preferences& prefs) {
-    // TODO(firmware PR "USB enrollment of the AM-1 bootstrap credential"): provision this NVS value over USB.
-    if (!prefs.isKey("bootstrap")) return Credential::Missing;
-    size_t n=prefs.getString("bootstrap",bootstrap,sizeof(bootstrap));
-    return n==sizeof(bootstrap) && validSecret(bootstrap) ? Credential::Ready : Credential::Damaged;
-  }
 public:
-  Credential begin(const char* chip) {
-    clearSensitiveBuffer(bootstrap);
-    clearSensitiveBuffer(operational);
-    memset(epoch,0,sizeof(epoch));
+  Credential begin(const char* chip,PickupRecord& pending,bool& erasePickup) {
+    pending.clear(); erasePickup=false;
+    clearSensitiveBuffer(operational); memset(epoch,0,sizeof(epoch));
     if (strlen(chip)!=12 || strspn(chip,"0123456789abcdef")!=12) return Credential::Damaged;
     strcpy(hardware,chip);
     Preferences prefs;
     if (!prefs.begin(space,false)) return Credential::Damaged;
-    auto result=loadBootstrapCredential(prefs);
     auto op=readOperational(prefs,operational,epoch);
-    prefs.end();
-    if (op==Credential::Damaged) result=op;
-    if (result!=Credential::Ready) {
-      clearSensitiveBuffer(bootstrap); clearSensitiveBuffer(operational); memset(epoch,0,sizeof(epoch));
+    if (op!=Credential::Damaged && prefs.isKey("pickup")) {
+      erasePickup=true;
+      if (op==Credential::Missing) {
+        PickupStorage record{};
+        size_t n=prefs.getString("pickup",record,sizeof(record));
+        if (n && n==strlen(record)+1 && decodePickupRecord(record,hardware,pending)) erasePickup=false;
+        else pending.clear();
+        clearSensitiveBuffer(record);
+      }
     }
-    return result;
+    prefs.end(); return op;
   }
-  const char* bearer(Route route) const { return enrollment(route) ? bootstrap : operational; }
+  bool savePickupRecord(const PickupRecord& pending) const {
+    Preferences prefs;
+    if (!prefs.begin(space,false)) return false;
+    PickupStorage record{},verified{};
+    bool ok=encodePickupRecord(record,hardware,pending)
+        && prefs.putString("pickup",record)==strlen(record)
+        && prefs.getString("pickup",verified,sizeof(verified))==strlen(record)+1
+        && !strcmp(record,verified);
+    clearSensitiveBuffer(record); clearSensitiveBuffer(verified);
+    prefs.end(); return ok;
+  }
+  bool erasePickupRecord() const {
+    Preferences prefs;
+    if (!prefs.begin(space,false)) return false;
+    bool ok=!prefs.isKey("pickup") || (prefs.remove("pickup") && !prefs.isKey("pickup"));
+    prefs.end(); return ok;
+  }
+  const char* deviceSecret() const { return operational; }
   const char* binding() const { return epoch; }
   bool savePickup(const char* candidate) {
     if (!validSecret(candidate)) return false;

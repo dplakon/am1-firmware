@@ -10,10 +10,10 @@ public:
   inline static std::map<std::string,Records> namespaces;
   // Existing identity tests seed the relay namespace directly.
   inline static Records& values=namespaces["am1-relay"];
-  inline static bool beginOK=true,writeOK=true,readBackOK=true;
+  inline static bool beginOK=true,writeOK=true,readBackOK=true,removeOK=true;
   bool begin(const char* space,bool) { current=beginOK ? &namespaces[space] : nullptr; return beginOK; }
   bool isKey(const char* key) { return current && current->count(key); }
-  bool remove(const char* key) { return current && writeOK && current->erase(key); }
+  bool remove(const char* key) { return current && writeOK && removeOK && current->erase(key); }
   String getString(const char* key,const char* fallback) { return isKey(key) ? current->at(key) : fallback; }
   size_t getString(const char* key,char* dest,size_t cap) {
     if (!readBackOK || !isKey(key)) return 0;

@@ -6,12 +6,15 @@
 namespace am1app {
 inline size_t buildRequest(char* out,size_t capacity,Route route,const char* uuid,const char* secret,
                            const char* requestId,const char* body,const char* key) {
-  if (!validUUID(uuid) || !validSecret(secret) || !validUUID(requestId) || (keyed(route) && !validUUID(key))) return 0;
+  bool sendBearer=!enrollment(route);
+  if (!validUUID(uuid) || (sendBearer && !validSecret(secret)) || !validUUID(requestId) || (keyed(route) && !validUUID(key))) return 0;
   bool post=route!=Route::Snapshot;
   int n=snprintf(out,capacity,
-    "%s %s HTTP/1.1\r\nHost: %s\r\nX-AM1-Device: %s\r\nAuthorization: Bearer %s\r\n"
+    "%s %s HTTP/1.1\r\nHost: %s\r\nX-AM1-Device: %s\r\n%s%s%s"
     "X-Request-Id: %s\r\n%s%s%s%sAccept-Encoding: identity\r\nConnection: close\r\nContent-Length: %u\r\n\r\n%s",
-    post?"POST":"GET",path(route),host,uuid,secret,requestId,post?"Content-Type: application/json\r\n":"",
+    post?"POST":"GET",path(route),host,uuid,
+    sendBearer?"Authorization: Bearer ":"",sendBearer?secret:"",sendBearer?"\r\n":"",
+    requestId,post?"Content-Type: application/json\r\n":"",
     keyed(route)?"Idempotency-Key: ":"",keyed(route)?key:"",keyed(route)?"\r\n":"",unsigned(strlen(body)),body);
   return n>0 && size_t(n)<capacity ? size_t(n) : 0;
 }
@@ -72,7 +75,7 @@ class AppHTTP {
       }
       line=end+2;
     }
-    if ((status>=300 && status<400) || (reply.html && status!=404)) finish("app_unreachable_protected");
+    if ((status>=300 && status<400) || reply.html) finish("app_unreachable_protected");
     else if (unsupported) finish("unsupported_transfer_encoding");
     else if (encoded) finish("unsupported_content_encoding");
     else if (length>kSnapshotBytes) finish(oversize());

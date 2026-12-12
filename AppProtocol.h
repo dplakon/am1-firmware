@@ -115,12 +115,34 @@ inline bool buildWrite(Write& write,Route route,const char* uuid,uint64_t versio
   return n>0 && size_t(n)<sizeof(write.body);
 }
 
-struct Code { char code[12]{}, box[49]{}, expires[40]{}; int64_t until=0; };
-inline bool readCode(Slice json,Code& out) {
-  Field f[]={{"code"},{"box_number"},{"expires_at"}};
+struct Code { char code[12]{}, box[11]{}, expires[40]{}; int64_t until=0; };
+inline uint32_t remainingCodeMs(const Code& code,time_t clock) {
+  if (!code.code[0] || clock<kValidClock || clock>=code.until) return 0;
+  return 1000*std::min<int64_t>(kEnrollmentMs/1000,code.until-clock);
+}
+struct PickupRecord {
+  Code challenge;
+  char token[65]{};
+  void clear() { clearSensitiveBuffer(token); challenge={}; }
+};
+inline bool validBoxNumber(const char* box) {
+  if (strlen(box)!=10 || strncmp(box,"AM1-",4)) return false;
+  for (const char* p=box+4;*p;++p) if (*p<=' ' || *p>'~') return false;
+  return true;
+}
+inline bool readCode(Slice json,PickupRecord& record) {
+  Code& out=record.challenge;
+  Field f[]={{"code"},{"box_number"},{"expires_at"},{"pickup_token"}};
   return JsonReader(json).fields(f) && JsonReader::ascii(f[0].value,out.code,sizeof(out.code)) && validCode(out.code)
-      && JsonReader::ascii(f[1].value,out.box,sizeof(out.box)) && out.box[0]
-      && JsonReader::ascii(f[2].value,out.expires,sizeof(out.expires)) && parseUtc(out.expires,out.until);
+      && JsonReader::ascii(f[1].value,out.box,sizeof(out.box)) && validBoxNumber(out.box)
+      && JsonReader::ascii(f[2].value,out.expires,sizeof(out.expires)) && parseUtc(out.expires,out.until)
+      && JsonReader::ascii(f[3].value,record.token,sizeof(record.token)) && validSecret(record.token);
+}
+using PickupBody = char[sizeof("{\"pickup_token\":\"\"}")+64];
+inline bool buildPickupBody(const char* token,PickupBody& body) {
+  if (!validSecret(token)) return false;
+  int n=snprintf(body,sizeof(body),"{\"pickup_token\":\"%s\"}",token);
+  return n>0 && size_t(n)<sizeof(body);
 }
 inline bool waitingForOwner(Slice json) {
   Field f[]={{"state"}};
