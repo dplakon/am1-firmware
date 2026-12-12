@@ -26,6 +26,6 @@ with tempfile.TemporaryDirectory() as tmp:
   if name=='usb-drive-test':cmd+=['-I',str(tests/'usb-support')]
   for inc in [tests/'cloud-support',tests/'v2-support',tests/'v2-gfx-support',gfx]:cmd+=['-I',str(inc)]
   cmd += [str(source)]
-  if 'display' in name:cmd += [str(gfx/'Adafruit_GFX.cpp')]
+  if 'display' in name or name=='app-link-test':cmd += [str(gfx/'Adafruit_GFX.cpp')]
   subprocess.run(cmd+['-o',str(binary)],check=True)
   subprocess.run([str(binary)],check=True)

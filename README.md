@@ -120,7 +120,7 @@ The firmware does not automatically format a card, import orphan WAV files, or r
 | Draft | Navigate when idle | Send | Hold to replace draft | Preview / pause |
 | Sending | Locked | Locked | Cancel send, keep draft | Locked |
 | History | Choose message | Open delete confirmation | Back to contacts | Play / pause selected message |
-| Settings | Choose Volume, Wi-Fi, Disk or Back | Open selection | Back | — |
+| Settings | Choose Volume, Wi-Fi, Disk, Contacts, AM-1 app or Back | Open selection | Back | — |
 | Volume | Adjust in 5% steps | Done | Back | — |
 | Confirmation | Choose item using the caret | Confirm selection | Cancel | — |
 | USB drive | — | Done after ejecting on computer | — | — |
@@ -184,7 +184,7 @@ Date labels show local relay-acceptance time for sent messages and local receipt
 | `AppEndpoint.h`, `AppHTTP.h` | App hostname and bounded incremental HTTPS exchanges over the shared TLS slot |
 | `AppProtocol.h`, `AppJson.h` | Device request bodies, response validation, storage bands and bounded JSON reader |
 | `AppCredentials.h`, `AppSnapshotStore.h` | Hardware-bound app credentials in NVS and verified config snapshots on SD |
-| `AppLink.h` | Enrollment, check-in scheduling and the read-only UI frame |
+| `AppLink.h`, `AppLinkUI.h` | Enrollment, check-in scheduling and the band-rendered AM-1 app screen |
 | `FirstRun.h`, `FirstRunUI.h`, `DeviceIdentity.h` | First-run name entry, registration and hardware-bound persistent credentials |
 | `Experience.h` | UX state, draft/history navigation and playback sequencing |
 | `ContactsUI.h`, `WiFiUI.h`, `ScreenStyle.h` | Screens, typography, controls and short status headers |
@@ -276,7 +276,9 @@ For UI edits, keep important text readable at 320×240, status phrases at **20 c
 
 ### AM-1 app link and check-in
 
-After first-run setup, the app client uses the Box’s existing UUID. A Box without a bootstrap credential stays in `needs_enrollment`. USB enrollment is a separate firmware step. With a credential, the Box requests a ten-minute code, exposes it through `AppLink::frame()` and polls for Owner linking every five seconds. The frame can show `requesting_code`, `showing_code`, `linked`, `connected` or `attention`. The dial renderer can consume this frame in a later change.
+Before bench testing, set the public device API hostname in `AppEndpoint.h`. After first-run relay setup, an unlinked Box with Wi-Fi and network time requests a ten-minute link code using its existing UUID. It saves and verifies the pickup token, code, Box number and expiry together in NVS before showing the code. Enter the code in the AM-1 app. The Box polls for the Owner’s claim every five seconds. Restarting resumes pickup with the saved token. When the code expires, the screen changes to **Waiting for app** while the Box checks for a claim made just before expiry.
+
+The link screen appears on the idle home screen after eight seconds without input. Turn the dial to resume browsing, or open **Settings → AM-1 app** to see link and check-in status at any time. [Link screen preview](docs/app-link-preview.png).
 
 After pickup, the Box verifies its operational credential in NVS, fetches config immediately and polls again every 30 seconds. Before acknowledging a version, it verifies the complete snapshot in two checksummed files under `/am1-net/`. An 8 KiB limit bounds the response buffer. On reboot the Box verifies the saved snapshot and re-ACKs it. A linked Box sends health every ten seconds while idle, online and synchronized to UTC. Health includes the last acknowledged version and a storage band of `ok`, `low`, `full`, `missing` or `error`. Recording, playback, setup, USB export and relay transfers can delay check-in.
 

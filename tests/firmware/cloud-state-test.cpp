@@ -15,7 +15,7 @@ int main(){
  auto old=std::make_shared<FakeFileData>();old->bytes={1,2,3};SD.files["/am1-v2/state0.bin"]=old;SD.files["/grandma.wav"]=old;
  am1::Experience d;Storage store;assert(store.begin(d));assert(d.count==0 && d.contactCount==1);
  d.browse(1,10);assert(d.selectedContact==1 && !d.isContact());d.click(11);assert(d.view==am1::SettingsMenu);
- d.settingsItem=0;d.click(12);d.browse(1,13);assert(d.volumePercent==55);d.click(14);d.settingsItem=4;d.click(15);d.browse(-1,16);
+ d.settingsItem=0;d.click(12);d.browse(1,13);assert(d.volumePercent==55);d.click(14);d.settingsItem=5;d.click(15);d.browse(-1,16);
  d.record(20);assert(d.recording());int16_t pcm[16000]={};char file[64];assert(store.writeRecording(100,pcm,16000,32000,file,sizeof(file)));
  assert(d.finishRecording(500,file,21) && store.save(d));
  am1::Experience restored;Storage boot;assert(boot.begin(restored));assert(restored.drafts[0].state==am1::DraftReady && restored.volumePercent==55 && restored.count==0);

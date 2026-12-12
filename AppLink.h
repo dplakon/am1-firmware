@@ -4,31 +4,32 @@
 #include "AppSnapshotStore.h"
 
 namespace am1app {
-enum class LinkState { needs_enrollment, requesting_code, showing_code, linked, connected, attention };
-struct Frame { LinkState state; Code challenge; const char* notice; };
-enum class Outcome { Issued, Waiting, PickedUp, FetchCredential, NeedCode, NeedEnrollment, Revoked,
+enum class LinkState { requesting_code, showing_code, waiting_for_app, already_linked, retired, linked, connected, attention };
+struct Frame { LinkState state; Code challenge; const char* notice; unsigned minutesLeft; };
+enum class Outcome { Issued, Waiting, PickedUp, AlreadyLinked, DeadToken, Retired, Revoked,
   Snapshot, Acked, Heartbeat, Refetch, Retry, RateLimited, Disabled, Protected, Terminal };
 
-// Transport errors never revoke credentials. Only the app's authenticated JSON
-// error contract distinguishes a revoked bearer from an SSO login response.
+// Transport errors never revoke credentials. Only a complete app JSON error
+// identifies a dead token, a retired Box or a revoked operational secret.
 inline Outcome decideResponse(Route route,const Reply& reply,const ServerError& error,Slice json) {
   auto is=[&](const char* code){return error.complete && !strcmp(code,error.code);};
   if (!strcmp(reply.failure,"app_unreachable_protected")) return Outcome::Protected;
   if (*reply.failure) return Outcome::Retry;
-  if (reply.status==404 && json.first==json.end) return Outcome::Disabled;
   if (reply.html) return Outcome::Protected;
+  if (reply.status==404 && json.first==json.end) return Outcome::Disabled;
   if (reply.status==401) {
     if (!is("unauthenticated")) return Outcome::Protected;
-    return enrollment(route) ? Outcome::NeedEnrollment : Outcome::Revoked;
+    if (route==Route::Code) return Outcome::Retired;
+    return route==Route::Pickup ? Outcome::DeadToken : Outcome::Revoked;
   }
   const char* first=json.first;
   while (first<json.end && jsonSpace(*first)) ++first;
   if (first<json.end && *first=='<') return Outcome::Protected;
   if (reply.status==429) return Outcome::RateLimited;
   if (reply.status>=500 || (reply.status==409 && is("retry_later"))) return Outcome::Retry;
-  if (reply.status==409 && is("box_not_linked") && route!=Route::Code)
-    return route==Route::Pickup ? Outcome::NeedCode : Outcome::Revoked;
-  if (route==Route::Code && reply.status==409 && is("version_conflict")) return Outcome::FetchCredential;
+  if (route==Route::Code && reply.status==400 && is("validation_failed")) return Outcome::Retry;
+  if (!enrollment(route) && reply.status==409 && is("box_not_linked")) return Outcome::Revoked;
+  if (route==Route::Code && reply.status==409 && is("version_conflict")) return Outcome::AlreadyLinked;
   if (route==Route::Ack && reply.status==422 && is("validation_failed")) return Outcome::Refetch;
   switch (route) {
     case Route::Code: if (reply.status==200) return Outcome::Issued; break;
@@ -52,7 +53,7 @@ struct Timer {
 };
 
 class AppLink {
-  enum class Mode { Unenrolled, Halted, Code, Pickup, Operational } mode=Mode::Unenrolled;
+  enum class Mode { Halted, Code, Pickup, Operational } mode=Mode::Code;
   struct Schedule { Timer wait; unsigned attempt=0; bool stopped=false; };
   Schedule enrollmentWork, snapshotWork, ackWork, healthWork;
   AppCredentials credentials;
@@ -60,12 +61,13 @@ class AppLink {
   AppHTTP http;
   Route active=Route::Code;
   const char* uuid=nullptr; // DeviceIdentity's stable UUID buffer, never its relay token.
-  Code challenge;
+  PickupRecord pending;
   Timer codeLifetime, globalWait, nextHeartbeat;
   time_t rateLimitUntil=0;
   Timer writeBudget, requestBudget, codeBudget[5];
   unsigned codeSlot=0;
-  bool expiredChallenge=false, rejectedAck=false;
+  bool erasePickupPending=false, rejectedAck=false;
+  Timer eraseWait;
   uint64_t rejectedVersion=0;
   Write ack, heartbeat;
   uint64_t applied=0, pendingVersion=0;
@@ -84,7 +86,21 @@ class AppLink {
     nextHeartbeat={}; restorePending=firstFetch=true; rejectedAck=false;
     applied=0; snapshotFailed=hasAck=currentKnown=healthy=healthSeen=false;
   }
-  void discardChallenge() { challenge={}; codeLifetime={}; expiredChallenge=false; }
+  void eraseSpentPickup(uint32_t now) {
+    pending.clear(); codeLifetime={};
+    erasePickupPending=!credentials.erasePickupRecord();
+    if (erasePickupPending) {
+      eraseWait.after(now,kPickupMs);
+      Serial.printf("[AM1APP] {\"event\":\"pickup_erase_failed\",\"request_id\":\"%s\",\"retry_in_ms\":%u}\n",exchangeId,unsigned(kPickupMs));
+    }
+  }
+  void updateCodeLifetime(uint32_t now,time_t clock) {
+    Code& c=pending.challenge;
+    if (!c.code[0] || clock<kValidClock) return;
+    uint32_t remaining=remainingCodeMs(c,clock);
+    if (!remaining || (codeLifetime.interval && codeLifetime.elapsed(now))) c.code[0]=0;
+    else if (!codeLifetime.interval) codeLifetime.after(now,remaining);
+  }
   void prepareAck(uint64_t version) {
     pendingVersion=version; ackWork={}; rejectedAck=false;
     freshUuid(ack.key); freshUuid(ack.id);
@@ -146,10 +162,15 @@ class AppLink {
     requestBudget.after(now,650); // Below 100 requests/minute even on conflicting responses.
     if (keyed(route)) writeBudget.after(now,2050); // At most 30 ACKs + health writes/minute.
     if (route==Route::Code) {
-      codeBudget[codeSlot].after(now,600000); codeSlot=(codeSlot+1)%5;
+      codeBudget[codeSlot].after(now,kEnrollmentMs); codeSlot=(codeSlot+1)%5;
     }
     if (work.attempt<10000) ++work.attempt;
-    http.begin(route,uuid,credentials.bearer(route),exchangeId,body,key,now);
+    if (route==Route::Pickup) {
+      PickupBody pickupBody{};
+      if (buildPickupBody(pending.token,pickupBody))
+        http.begin(route,uuid,"",exchangeId,pickupBody,"",now);
+      clearSensitiveBuffer(pickupBody);
+    } else http.begin(route,uuid,credentials.deviceSecret(),exchangeId,body,key,now);
   }
   void log(const char* event,const ServerError& error,unsigned attempt,uint64_t delay) const {
     Serial.printf("[AM1APP] {\"event\":\"%s\",\"route\":\"%s\",\"status\":%d,\"request_id\":\"%s\","
@@ -165,24 +186,25 @@ class AppLink {
     return {event,retryDelay(schedule(active).attempt,esp_random()),true};
   }
   Result acceptLinkCode(Slice json,uint32_t now,time_t clock) {
-    Code code;
-    mode=Mode::Pickup; // A malformed success can still have opened a challenge.
-    if (!readCode(json,code)) return retry("invalid_link_code");
-    discardChallenge();
-    if (code.until>clock) {
-      challenge=code;
-      codeLifetime.after(now,uint32_t(std::min<int64_t>(600,code.until-clock))*1000);
-      Serial.printf("[AM1APP bench] Link code %s  Box %s\n",code.code,code.box);
-    } else expiredChallenge=true;
+    PickupRecord candidate;
+    bool valid=readCode(json,candidate);
+    bool saved=valid && credentials.savePickupRecord(candidate);
+    if (saved) pending=candidate;
+    candidate.clear();
+    if (!saved) return retry(valid ? "pickup_record_save_failed" : "invalid_link_code");
+    mode=Mode::Pickup;
+    codeLifetime={}; updateCodeLifetime(now,clock);
+    if (pending.challenge.code[0])
+      Serial.printf("[AM1APP bench] Link code %s  Box %s\n",pending.challenge.code,pending.challenge.box);
     return {"link_code_issued",kPickupMs};
   }
-  Result acceptCredential(Slice json) {
+  Result acceptCredential(Slice json,uint32_t now) {
     char secret[65]{},box[49]{};
     bool valid=readPickup(json,secret,box);
     bool saved=valid && credentials.savePickup(secret);
     clearSensitiveBuffer(secret);
     if (!saved) return retry(valid ? "credential_save_failed" : "invalid_pickup");
-    discardChallenge(); strcpy(challenge.box,box);
+    eraseSpentPickup(now);
     mode=Mode::Operational; resetCheckIn();
     return {"credential_saved"};
   }
@@ -203,7 +225,7 @@ class AppLink {
     return {"snapshot_persisted",kSnapshotMs};
   }
   Result revokeCredential() {
-    resetCheckIn(); discardChallenge(); enrollmentWork={};
+    resetCheckIn(); enrollmentWork={};
     if (!credentials.forgetRevoked()) { mode=Mode::Halted; return {"credential_erase_failed",0,true}; }
     mode=Mode::Code;
     return {"credential_revoked"};
@@ -212,18 +234,15 @@ class AppLink {
     Slice json=http.json();
     switch (outcome) {
       case Outcome::Issued: return acceptLinkCode(json,now,clock);
-      case Outcome::PickedUp: return acceptCredential(json);
+      case Outcome::PickedUp: return acceptCredential(json,now);
       case Outcome::Waiting:
         if (!waitingForOwner(json)) return retry("invalid_pickup");
-        if (!expiredChallenge) return {"waiting_for_owner",kPickupMs};
-        // The owner may have claimed just before expiry. Check pickup first.
-        [[fallthrough]];
-      case Outcome::NeedCode:
-        discardChallenge(); mode=Mode::Code; return {"challenge_gone"};
-      case Outcome::FetchCredential:
-        discardChallenge(); mode=Mode::Pickup; return {"already_linked"};
-      case Outcome::NeedEnrollment:
-        discardChallenge(); mode=Mode::Code; return {"needs_enrollment",kEnrollmentMs};
+        return {"waiting_for_owner",kPickupMs};
+      case Outcome::DeadToken:
+        eraseSpentPickup(now); mode=Mode::Code;
+        return {"pickup_token_expired",retryDelay(enrollmentWork.attempt,esp_random())};
+      case Outcome::AlreadyLinked: return {"already_linked",kEnrollmentMs,true};
+      case Outcome::Retired: return {"box_retired",kEnrollmentMs,true};
       case Outcome::Revoked: return revokeCredential();
       case Outcome::Snapshot: return acceptSnapshot(json,storageReady);
       case Outcome::Acked:
@@ -235,7 +254,6 @@ class AppLink {
         ack.clear(); currentKnown=false; snapshotWork={};
         snapshotWork.wait.after(now,kPickupMs); return {"refetch_snapshot"};
       case Outcome::Retry:
-        if (active==Route::Code && *http.reply.failure) mode=Mode::Pickup;
         return retry(*http.reply.failure ? http.reply.failure : "app_retry");
       case Outcome::RateLimited:
         rateLimitUntil=clock+http.reply.retryAfterSeconds;
@@ -267,7 +285,7 @@ class AppLink {
       // A protected endpoint or failed fetch supplies no new config to persist.
       if (http.reply.status==200 && outcome!=Outcome::Protected) snapshotFailed=true;
     }
-    notice=result.failed || outcome==Outcome::NeedEnrollment ? result.event : "";
+    notice=result.failed ? result.event : "";
     if (!result.failed) work.attempt=0;
     work.wait.after(now,result.delay);
     log(result.event,error,attempt,delay);
@@ -276,61 +294,69 @@ class AppLink {
 public:
   void begin(const char* hardware,const char* identity) {
     uuid=identity;
-    auto state=credentials.begin(hardware);
+    auto state=credentials.begin(hardware,pending,erasePickupPending);
     if (state==Credential::Damaged) {
       mode=Mode::Halted; notice="credential_damaged";
       Serial.printf("[AM1APP] {\"event\":\"credential_unavailable\"}\n");
     }
-    else if (state==Credential::Ready) mode=*credentials.binding() ? Mode::Operational : Mode::Code;
+    else {
+      mode=state==Credential::Ready ? Mode::Operational : pending.token[0] ? Mode::Pickup : Mode::Code;
+      if (erasePickupPending) eraseSpentPickup(millis());
+    }
   }
+  bool operational() const { return mode==Mode::Operational; }
   bool busy() const { return http.busy() || http.finished(); }
   void suspend(uint32_t now) {
     if (!busy()) return;
     auto& work=schedule(active);
     uint32_t delay=retryDelay(work.attempt,esp_random());
-    if (active==Route::Code) mode=Mode::Pickup;
     if (active==Route::Health) { heartbeat.clear(); nextHeartbeat={}; }
     work.wait.after(now,delay);
     log("app_suspended",{},work.attempt,delay);
     http.clear();
   }
   void service(uint32_t now,time_t clock,bool allowed,bool mounted,bool ready) {
-    if (mode==Mode::Halted || mode==Mode::Unenrolled) return;
-    if (challenge.code[0] && (codeLifetime.ready(now) || clock>=challenge.until)) {
-      discardChallenge(); expiredChallenge=true;
-    }
+    if (mode==Mode::Halted) return;
+    updateCodeLifetime(now,clock);
     if (!allowed || !uuid || !validUUID(uuid) || clock<kValidClock) {
       suspend(now);
       if (heartbeat.key[0]) { heartbeat.clear(); nextHeartbeat={}; }
       return;
     }
+    if (erasePickupPending && eraseWait.ready(now)) eraseSpentPickup(now);
+    if (erasePickupPending && !operational()) return;
     if (http.busy()) http.service(now);
     if (http.finished()) { finish(now,clock,mounted && ready); return; }
     if (http.busy() || !globalWait.ready(now) || clock<rateLimitUntil) return;
     Route next;
     if (chooseWork(now,mounted && ready,next)) start(next,now,clock,mounted,ready);
   }
-  // TODO(firmware PR "Show the AM-1 link code on the dial"): draw this read-only frame.
   Frame frame(uint32_t now=millis(),time_t clock=time(nullptr)) const {
-    Code shown=challenge;
-    if (shown.code[0] && (codeLifetime.elapsed(now) || clock>=shown.until)) shown={};
-    LinkState state=LinkState::attention;
-    if (mode==Mode::Unenrolled || !strcmp(notice,"needs_enrollment")) state=LinkState::needs_enrollment;
+    Code shown=pending.challenge;
+    uint32_t remaining=remainingCodeMs(shown,clock);
+    if (codeLifetime.interval) {
+      uint32_t elapsed=now-codeLifetime.start;
+      remaining=elapsed>=codeLifetime.interval ? 0 : std::min(remaining,codeLifetime.interval-elapsed);
+    }
+    if (!remaining) shown.code[0]=0;
+    LinkState state;
+    if (!strcmp(notice,"already_linked")) state=LinkState::already_linked;
+    else if (!strcmp(notice,"box_retired")) state=LinkState::retired;
     else if (*notice || snapshotFailed || rejectedAck || (healthSeen && !healthy) || healthWork.stopped || mode==Mode::Halted) state=LinkState::attention;
     else if (shown.code[0]) state=LinkState::showing_code;
-    else if (mode!=Mode::Operational) state=LinkState::requesting_code;
+    else if (mode==Mode::Pickup) state=LinkState::waiting_for_app;
+    else if (mode==Mode::Code) state=LinkState::requesting_code;
     else state=currentKnown && hasAck && !ack.key[0] && healthy && now-lastHealthy<30000
         ? LinkState::connected : LinkState::linked;
     const char* message="";
-    if (state==LinkState::needs_enrollment) message="Enroll this Box";
-    else if (state==LinkState::attention) {
+    if (state==LinkState::attention) {
       if (!strcmp(notice,"app_unreachable_protected")) message="App access protected";
       else if (!strcmp(notice,"app_routes_disabled")) message="App routes disabled";
       else if (mode==Mode::Halted) message="Check saved identity";
       else if (snapshotFailed || (healthSeen && !healthy)) message="Check config or SD";
       else message="Check app connection";
     }
-    return {state,shown,message};
+    return {state,shown,message,unsigned((remaining+59999)/60000)};
   }
 };
 }
