@@ -183,6 +183,7 @@ Date labels show local relay-acceptance time for sent messages and local receipt
 | `BoardConfig.h`, `RelayEndpoint.h` | Hardware constants and the shared relay hostname |
 | `AppEndpoint.h`, `AppHTTP.h` | App hostname and bounded incremental HTTPS exchanges over the shared TLS slot |
 | `AppProtocol.h`, `AppJson.h` | Device request bodies, response validation, storage bands and bounded JSON reader |
+| `AppAllowlist.h` | Bounded snapshot allowlist parser and Box UUID lookup |
 | `AppCredentials.h`, `AppSnapshotStore.h` | Hardware-bound app credentials in NVS and verified config snapshots on SD |
 | `AppLink.h`, `AppLinkUI.h` | Enrollment, check-in scheduling and the band-rendered AM-1 app screen |
 | `FirstRun.h`, `FirstRunUI.h`, `DeviceIdentity.h` | First-run name entry, registration and hardware-bound persistent credentials |
@@ -280,7 +281,9 @@ Before bench testing, set the public device API hostname in `AppEndpoint.h`. Aft
 
 The link screen appears on the idle home screen after eight seconds without input. Turn the dial to resume browsing, or open **Settings → AM-1 app** to see link and check-in status at any time. [Link screen preview](docs/app-link-preview.png).
 
-After pickup, the Box verifies its operational credential in NVS, fetches config immediately and polls again every 30 seconds. Before acknowledging a version, it verifies the complete snapshot in two checksummed files under `/am1-net/`. An 8 KiB limit bounds the response buffer. On reboot the Box verifies the saved snapshot and re-ACKs it. A linked Box sends health every ten seconds while idle, online and synchronized to UTC. Health includes the last acknowledged version and a storage band of `ok`, `low`, `full`, `missing` or `error`. Recording, playback, setup, USB export and relay transfers can delay check-in.
+After pickup, the Box verifies its operational credential in NVS, fetches config immediately and polls again every 30 seconds. Before acknowledging a version, it parses the allowlist and verifies the complete snapshot in two checksummed files under `/am1-net/`. The response limit is 8 KiB. An allowlist fits up to 16 people and 16 Box UUIDs total. Display names fit 24 UTF-8 bytes, matching the contact name buffer, and user IDs fit 64 bytes. If parsing fails, the Box keeps its last good allowlist, reports degraded health and retries the fetch.
+
+On boot the Box rebuilds the lookup from the verified snapshot for its current assignment and re-ACKs the saved version. An older snapshot triggers a fresh fetch before the Box can ACK, even when the config version stays the same. The lookup is available for subsequent relay integration. A linked Box sends health every ten seconds while idle, online and synchronized to UTC. Health includes the last acknowledged version and a storage band of `ok`, `low`, `full`, `missing` or `error`. Recording, playback, setup, USB export and relay transfers can delay check-in.
 
 At 115200 baud, each app exchange prints an `[AM1APP]` line with its route, status, request IDs, attempt and retry delay. A separate USB bench line prints the issued link code and Box number. App and relay secrets never appear in Serial or on SD. A redirect or login page produces `app_unreachable_protected`. An empty 404 produces `app_routes_disabled`. Both pause app requests for five minutes.
 
