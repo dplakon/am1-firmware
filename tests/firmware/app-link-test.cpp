@@ -1,21 +1,10 @@
 #include <cassert>
-#include <cstdarg>
 #include <cstdio>
 #include <fstream>
 #include <set>
 #include <string>
 
-struct CapturedSerial {
-  std::string lines;
-  void printf(const char* format,...) {
-    char buffer[1024]; va_list args;
-    va_start(args,format);
-    int n=vsnprintf(buffer,sizeof(buffer),format,args);
-    va_end(args);
-    assert(n>=0 && size_t(n)<sizeof(buffer));
-    lines+=buffer;
-  }
-} Serial;
+#include <CapturedSerial.h>
 
 #include "../../AppLinkUI.h"
 #include "../../DisplayCanvas.h"
@@ -29,7 +18,8 @@ const char* chip="000000000001";
 const string pickupToken(64,'a'), operational(64,'b'), relayFixture(64,'c'), discarded(64,'d');
 const string code=R"({"code":"B-7H3A-92GF","box_number":"AM1-123456","expires_at":"2026-12-10T00:10:00.000Z","pickup_token":")"+pickupToken+R"("})";
 const string pickup=R"({"state":"linked","box_number":"AM1-123456","device_secret":")"+operational+"\"}";
-const string snapshot=R"({"issued_at":"2026-12-10T00:00:00Z","snapshot_version":12,"request_id":"test-id","payload":{"allowlist":[{"displayName":"quote \" and ☃"}],"greeting":null}})";
+const char* bensBox="2318caa1-d22f-4c37-ad7f-5d12e5dc5d20";
+const string snapshot=R"({"issued_at":"2026-12-10T00:00:00Z","snapshot_version":12,"request_id":"test-id","payload":{"allowlist":[{"userId":"5602d6d1-5aa7-4870-8305-a68cb61b0e7c","displayName":"Ben","phoneNumbers":["+13125550106"],"boxDeviceIds":["2318caa1-d22f-4c37-ad7f-5d12e5dc5d20"]}],"greeting":null}})";
 const string waiting=R"({"state":"waiting"})";
 Slice slice(const string& s) { return {s.data(),s.data()+s.size()}; }
 string errorBody(const char* code) {
@@ -62,7 +52,7 @@ struct Box {
       appNvs.clear(); Preferences::readBackOK=Preferences::beginOK=Preferences::writeOK=true;
       Preferences::removeOK=true;
     }
-    client.begin(chip,device);
+    client.begin(chip,device,mounted && storageReady);
   }
   time_t clock() const { return epoch+now/1000; }
   Frame frame() const { return client.frame(now,clock()); }
@@ -110,7 +100,7 @@ struct Box {
   void link() {
     exchange(Route::Code,response(200,code));
     exchange(Route::Pickup,response(200,pickup));
-    assert(frame().state==LinkState::linked);
+    assert(frame().state==LinkState::linked && !client.hasAppliedAllowlist() && !client.relayAllowlist());
   }
 };
 
@@ -252,7 +242,7 @@ void credentialPersistence() {
   Box damaged(false); assert(damaged.frame().state==LinkState::attention); damaged.quiet(40000);
   assert(appNvs.at("operational")=="damaged");
   appNvs["operational"]=saved;
-  AppLink wrongChip; wrongChip.begin("000000000002",device);
+  AppLink wrongChip; wrongChip.begin("000000000002",device,true);
   assert(!wrongChip.operational() && appNvs.at("operational")==saved);
   {
     Box b; appNvs["bootstrap"]="untouched legacy value";
@@ -280,6 +270,112 @@ void assertHealth(const string& wire,uint64_t version,const char* band,const cha
   string exact=string("{\"device_id\":\"")+device+"\",\"reported_at\":\""+stamp+"\",\"request_id\":\""+id+"\",\"status\":\""+status+
       "\",\"applied_snapshot_version\":"+std::to_string(version)+",\"storage_band\":\""+band+"\"}";
   assert(data==exact);
+}
+
+const char* snapshotFiles[]={"/am1-net/app-snapshot0.bin","/am1-net/app-snapshot1.bin"};
+
+// Reproduce PR #3's exact format. Keep the real Box UUID, credential epoch
+// and generation that the running client saved before its simulated upgrade.
+void replaceWithLegacySnapshot(const string& json) {
+  for (auto path:snapshotFiles) {
+    auto& bytes=SD.files.at(path)->bytes;
+    bytes.resize(92+json.size());
+    memcpy(bytes.data(),"AM1CFG01",8);
+    memcpy(bytes.data()+92,json.data(),json.size());
+    am1wav::put32(bytes.data()+84,am1store::crc(bytes.data()+92,json.size()));
+    am1wav::put32(bytes.data()+88,am1store::crc(bytes.data(),88));
+  }
+}
+
+void migrateLegacySnapshotOnBoot() {
+  const string legacy=R"({"snapshot_version":12,"request_id":"old-id","issued_at":"2026-12-10T00:00:00Z","payload":{"allowlist":[{"userId":"old-user","displayName":"Ben","phoneNumbers":[]}]}})";
+  for (int written:{0,1,2}) {
+    Box old; old.link();
+    old.exchange(Route::Snapshot,response(200,snapshot));
+    old.exchange(Route::Ack,response(204));
+    replaceWithLegacySnapshot(legacy);
+    Box upgraded(false);
+    assert(!upgraded.client.hasAppliedAllowlist() && !upgraded.client.findAllowlistedBox(bensBox));
+    upgraded.exchange(Route::Snapshot,response(200,legacy));
+    assertHealth(upgraded.exchange(Route::Health,response(204)),0,"ok","degraded");
+    for (auto path:snapshotFiles) assert(!memcmp(SD.files.at(path)->bytes.data(),"AM1CFG01",8));
+
+    if (written<2) writeBudget=written*(92+snapshot.size())+3;
+    upgraded.exchange(Route::Snapshot,response(200,snapshot));
+    if (written<2) assert(!upgraded.client.findAllowlistedBox(bensBox));
+    else {
+      assert(upgraded.client.findAllowlistedBox(bensBox));
+      upgraded.exchange(Route::Ack,response(204));
+    }
+
+    writeBudget=-1;
+    Box reboot(false);
+    if (!written) {
+      assert(!reboot.client.findAllowlistedBox(bensBox));
+      reboot.exchange(Route::Snapshot,response(200,snapshot));
+    }
+    // With one complete F1 copy, boot repaired and parsed it before networking.
+    const auto* entry=reboot.client.findAllowlistedBox(bensBox);
+    assert(entry && string(entry->displayName)=="Ben");
+    const auto& bytes=SD.files.at(snapshotFiles[0])->bytes;
+    assert(!memcmp(bytes.data(),"AM1CFG02",8) && bytes==SD.files.at(snapshotFiles[1])->bytes);
+    reboot.exchange(Route::Ack,response(204));
+  }
+  // Even a legacy payload that happens to satisfy F1 must be refreshed.
+  Box b; b.link();
+  b.exchange(Route::Snapshot,response(200,snapshot));
+  replaceWithLegacySnapshot(snapshot);
+  Box reboot(false);
+  reboot.exchange(Route::Snapshot,response(200,"null"));
+  assertHealth(reboot.exchange(Route::Health,response(204)),0,"ok","degraded");
+  assert(!reboot.client.findAllowlistedBox(bensBox));
+}
+
+void withholdAckAndKeepPreviousAllowlist() {
+  Box b; b.link();
+  b.exchange(Route::Snapshot,response(200,snapshot));
+  b.exchange(Route::Ack,response(204));
+  b.exchange(Route::Health,response(204));
+  auto before=SD.files.at(snapshotFiles[0])->bytes;
+  string next=snapshot;
+  next.replace(next.find(":12"),3,":13");
+  next.replace(next.find("test-id"),7,"snapshot-13");
+  next.replace(next.find("Ben"),3,"Benjamin");
+  string bad=next;
+  bad.replace(bad.find("boxDeviceIds"),12,"oldField");
+  b.now+=kSnapshotMs;
+  b.exchange(Route::Health,response(204));
+  size_t logStart=Serial.lines.size();
+  b.exchange(Route::Snapshot,response(200,bad));
+  assert(b.frame().state==LinkState::attention);
+  auto line=Serial.lines.substr(logStart);
+  assert(line.find("missing_box_device_ids")!=string::npos && line.find("\"snapshot_request_id\":\"snapshot-13\"")!=string::npos);
+  assert(string(b.client.findAllowlistedBox(bensBox)->displayName)=="Ben");
+  for (auto path:snapshotFiles) assert(before==SD.files.at(path)->bytes);
+  Box offlineReboot(false);
+  const auto* restored=offlineReboot.client.findAllowlistedBox(bensBox);
+  assert(restored && string(restored->displayName)=="Ben");
+  b.now+=kHealthMs;
+  assertHealth(b.exchange(Route::Health,response(204)),12,"ok","degraded");
+  // A later clean parse followed by a torn write still cannot replace Ben.
+  writeBudget=3;
+  b.exchange(Route::Snapshot,response(200,next));
+  assert(b.frame().state==LinkState::attention && string(b.client.findAllowlistedBox(bensBox)->displayName)=="Ben");
+  writeBudget=-1;
+  b.exchange(Route::Snapshot,response(200,next));
+  assert(string(b.client.findAllowlistedBox(bensBox)->displayName)=="Benjamin");
+  assert(body(b.exchange(Route::Ack,response(204))).find("\"snapshot_version\":13")!=string::npos);
+
+  // A refreshed list at the already confirmed version is published, even
+  // when it removes the last Box. There is no second ACK in this session.
+  string empty=next.substr(0,next.find("[{"))+"[]}}";
+  b.now+=kSnapshotMs;
+  b.exchange(Route::Health,response(204));
+  b.exchange(Route::Snapshot,response(200,empty));
+  assert(b.client.hasAppliedAllowlist() && !b.client.findAllowlistedBox(bensBox));
+  Box recoveredEmpty(false);
+  assert(recoveredEmpty.client.relayAllowlist() && !recoveredEmpty.client.findAllowlistedBox(bensBox));
+  assertHealth(b.exchange(Route::Health,response(204)),13,"ok","ok");
 }
 
 void durableConfigAndCheckIn() {
@@ -311,9 +407,10 @@ void durableConfigAndCheckIn() {
   reboot.exchange(Route::Snapshot,response(200,snapshot));
   reboot.exchange(Route::Ack,response(204));
   reboot.exchange(Route::Health,response(401,errorBody("unauthenticated")));
-  assert(!appNvs.count("operational"));
+  assert(!appNvs.count("operational") && !reboot.client.hasAppliedAllowlist() && !reboot.client.relayAllowlist());
   reboot.link();
   reboot.exchange(Route::Snapshot,response(200,"null")); // prior assignment's version cannot be re-ACKed
+  assert(!reboot.client.findAllowlistedBox(bensBox));
   assertHealth(reboot.exchange(Route::Health,response(204)),0,"ok","ok");
 }
 
@@ -432,11 +529,13 @@ void timeoutAndRateBudgets() {
 }
 
 void protocolBoundaries() {
-  uint64_t value;
-  assert(readSnapshotVersion(slice(snapshot),value) && value==12);
+  SnapshotEnvelope envelope;
+  assert(readSnapshotEnvelope(slice(snapshot),envelope)==AllowlistError::None && envelope.version==12);
   for (string bad:{snapshot.substr(0,snapshot.size()-1),snapshot+"x",
                    string(R"({"snapshot_version":1,"snapshot_version":2,"payload":{}})"),
-                   string(R"({"snapshot_version":-1,"payload":{}})")}) assert(!readSnapshotVersion(slice(bad),value));
+                   string(R"({"snapshot_version":-1,"payload":{}})"),
+                   string(snapshot).replace(snapshot.find(":12"),3,":0")})
+    assert(readSnapshotEnvelope(slice(bad),envelope)!=AllowlistError::None);
   for (string bad:{R"({"a":1,"\u0061":2})",R"({"a":{"x":0,"x":1}})",R"({"a":"\uD800"})",R"({"a":1e})",
                    R"({"a":[,]})",R"({"a":01})",R"({"a":true,})"}) {
     Field f[]={{"a"}}; assert(!JsonReader(slice(bad)).fields(f));
@@ -547,6 +646,8 @@ int main(int argc,char** argv) {
   pickupFailuresAndReplacement();
   credentialPersistence();
   durableConfigAndCheckIn();
+  migrateLegacySnapshotOnBoot();
+  withholdAckAndKeepPreviousAllowlist();
   unhealthyCheckIn();
   recoveryAndTerminalResponses();
   timeoutAndRateBudgets();

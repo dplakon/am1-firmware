@@ -2,8 +2,7 @@
 #include <cstdint>
 #include <cstring>
 
-// A borrowed slice of a validated JSON document. Only protocol fields are
-// materialized. In particular, reading a snapshot never builds an allowlist.
+// A borrowed slice. Readers validate JSON before exposing protocol fields.
 namespace am1app {
 struct Slice {
   const char* first = nullptr;
@@ -167,6 +166,50 @@ class JsonReader {
   }
 public:
   explicit JsonReader(Slice s): p(s.first),end(s.end),base(s.first) {}
+  template<class Visit> bool forEachArrayElement(Visit visit) {
+    if (!p || size_t(end-p)>UINT16_MAX) return false;
+    whitespace();
+    if (!take('[')) return false;
+    whitespace();
+    if (!take(']')) {
+      do {
+        whitespace();
+        const char* first=p;
+        if (!value(1) || !visit(Slice{first,p})) return false;
+        whitespace();
+      } while (take(','));
+      if (!take(']')) return false;
+    }
+    whitespace();
+    return p==end;
+  }
+  // Decode a validated string into bounded UTF-8. Keep the byte length so
+  // JSON escapes (including U+0000) need no C-string assumptions.
+  enum class TextResult { Ok, Invalid, TooLong };
+  static TextResult utf8(Slice s,char* dest,size_t capacity,uint8_t& length) {
+    JsonReader reader(s);
+    if (!s.first || !reader.take('"')) return TextResult::Invalid;
+    size_t n=0;
+    while (!reader.take('"')) {
+      unsigned scalar;
+      if (!reader.character(scalar)) return TextResult::Invalid;
+      unsigned bytes=scalar<0x80 ? 1 : scalar<0x800 ? 2 : scalar<0x10000 ? 3 : 4;
+      if (n+bytes>=capacity || n+bytes>UINT8_MAX) return TextResult::TooLong;
+      if (bytes==1) dest[n]=char(scalar);
+      else {
+        for (unsigned i=bytes-1;i>0;--i) {
+          dest[n+i]=char(0x80|(scalar&63));
+          scalar>>=6;
+        }
+        dest[n]=char((bytes==2 ? 0xc0 : bytes==3 ? 0xe0 : 0xf0)|scalar);
+      }
+      n+=bytes;
+    }
+    if (reader.p!=reader.end) return TextResult::Invalid;
+    dest[n]=0;
+    length=uint8_t(n);
+    return TextResult::Ok;
+  }
   template<size_t N> bool fields(Field (&wanted)[N]) {
     if (!p || size_t(end-p)>UINT16_MAX) return false;
     whitespace();

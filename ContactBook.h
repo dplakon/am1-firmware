@@ -3,7 +3,7 @@
 #include "Manifest.h"
 #include "DeviceIdentity.h"
 // Local slots are permanent conversation IDs, not positions in the visible list.
-// Removed entries stay archived and can be reactivated only by a relay approval.
+// Archived entries keep their slot when the same Box is approved again.
 class ContactBook {
  static constexpr int recordSize=88,headerSize=75,maxBytes=headerSize+16*recordSize+4;
  // Contact persistence runs synchronously on the Arduino task. Share one I/O
