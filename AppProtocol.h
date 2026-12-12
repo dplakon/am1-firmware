@@ -1,13 +1,12 @@
 #pragma once
 #include "AppEndpoint.h"
-#include "AppJson.h"
+#include "AppAllowlist.h"
 #include "DeviceIdentity.h"
 #include "Storage.h"
 #include <ctime>
 #include <cinttypes>
 
 namespace am1app {
-constexpr size_t kSnapshotBytes = 8192;
 constexpr uint64_t kMaxVersion = 9007199254740991ULL;
 constexpr uint32_t kPickupMs=5000, kHealthMs=10000, kSnapshotMs=30000;
 constexpr uint32_t kDisabledMs=300000, kEnrollmentMs=600000;
@@ -159,13 +158,31 @@ inline bool nullSnapshot(Slice s) {
   while (s.first<s.end && jsonSpace(s.end[-1])) --s.end;
   return s.equals("null");
 }
-inline bool readSnapshotVersion(Slice json,uint64_t& version) {
-  if (!json.first || size_t(json.end-json.first)>kSnapshotBytes) return false;
+struct SnapshotEnvelope {
+  uint64_t version=0;
+  Slice payload{};
+  char requestId[65]{}; // Only serial-safe correlation IDs are logged.
+};
+inline AllowlistError readSnapshotEnvelope(Slice json,SnapshotEnvelope& envelope) {
+  if (json.first && size_t(json.end-json.first)>kSnapshotBytes) return AllowlistError::SnapshotTooLarge;
   Field f[]={{"snapshot_version"},{"payload"},{"issued_at"},{"request_id"}};
+  bool complete=JsonReader(json).fields(f);
+  if (!JsonReader::ascii(f[3].value,envelope.requestId,sizeof(envelope.requestId))
+      || !validRequestId(envelope.requestId) || validSecret(envelope.requestId)) envelope.requestId[0]=0;
+  if (!complete) return AllowlistError::MalformedJson;
   char date[40]; int64_t seconds;
-  return JsonReader(json).fields(f) && unsignedInteger(f[0].value,kMaxVersion,version)
-      && f[1].value.first && *f[1].value.first=='{' && JsonReader::ascii(f[2].value,date,sizeof(date))
-      && parseUtc(date,seconds) && f[3].value.first && *f[3].value.first=='"' && f[3].value.end-f[3].value.first>2;
+  if (!unsignedInteger(f[0].value,kMaxVersion,envelope.version) || !envelope.version
+      || !f[1].value.first || *f[1].value.first!='{' || !JsonReader::ascii(f[2].value,date,sizeof(date))
+      || !parseUtc(date,seconds) || !f[3].value.first || *f[3].value.first!='"' || f[3].value.end-f[3].value.first<=2)
+    return AllowlistError::InvalidEnvelope;
+  envelope.payload=f[1].value;
+  return AllowlistError::None;
+}
+
+inline AllowlistError parseSnapshotAllowlist(Slice json,SnapshotEnvelope& envelope,Allowlist& candidate) {
+  auto error=readSnapshotEnvelope(json,envelope);
+  if (error!=AllowlistError::None) return error;
+  return parseAllowlistPayload(envelope.payload,candidate);
 }
 
 struct ServerError { const char* code=""; char id[65]{}; bool complete=false; };

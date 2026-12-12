@@ -430,7 +430,7 @@ void setup(){
   bootStage(BootIdentity);
   char hardwareID[13];snprintf(hardwareID,sizeof(hardwareID),"%012llx",(unsigned long long)ESP.getEfuseMac());
   if(!identity.begin(hardwareID)){Serial.println(identity.error);device.notify(identity.error,millis());}
-  appLink.begin(hardwareID,identity.uuid);
+  appLink.begin(hardwareID,identity.uuid,player.cardOK && storage.ready);
   firstRun.begin();
   bootStage(BootClock);
   configTzTime("CST6CDT,M3.2.0,M11.1.0","time.cloudflare.com","pool.ntp.org"); // Required for certificate validity checks.
