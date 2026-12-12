@@ -1,7 +1,7 @@
 #pragma once
 
 namespace am1app {
-// Before the bench test, replace with Lara's real public device project hostname (no scheme or path).
-constexpr const char* host = "am1-device-api.vercel.app";
+// Lara's public AM-1 device project hostname (no scheme or path).
+constexpr const char* host = "am1-device-box-connect.vercel.app";
 constexpr unsigned short port = 443;
 }
