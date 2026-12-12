@@ -1,6 +1,7 @@
 #include <cassert>
 #include <cstdarg>
 #include <cstdio>
+#include <fstream>
 #include <set>
 #include <string>
 
@@ -16,7 +17,8 @@ struct CapturedSerial {
   }
 } Serial;
 
-#include "../../AppLink.h"
+#include "../../AppLinkUI.h"
+#include "../../DisplayCanvas.h"
 #include "../../ContactHTTP.h"
 #include "../../RelayEndpoint.h"
 
@@ -24,9 +26,9 @@ using namespace am1app;
 using std::string;
 const char* device="11111111-1111-4111-8111-111111111111";
 const char* chip="000000000001";
-const string bootstrap(64,'a'), operational(64,'b'), relayFixture(64,'c'), discarded(64,'d');
-const string code=R"({"code":"B-2222-3333","box_number":"TEST-BOX","expires_at":"2026-12-10T00:10:00.000Z"})";
-const string pickup=R"({"state":"linked","box_number":"TEST-BOX","device_secret":")"+operational+"\"}";
+const string pickupToken(64,'a'), operational(64,'b'), relayFixture(64,'c'), discarded(64,'d');
+const string code=R"({"code":"B-7H3A-92GF","box_number":"AM1-123456","expires_at":"2026-12-10T00:10:00.000Z","pickup_token":")"+pickupToken+R"("})";
+const string pickup=R"({"state":"linked","box_number":"AM1-123456","device_secret":")"+operational+"\"}";
 const string snapshot=R"({"issued_at":"2026-12-10T00:00:00Z","snapshot_version":12,"request_id":"test-id","payload":{"allowlist":[{"displayName":"quote \" and ☃"}],"greeting":null}})";
 const string waiting=R"({"state":"waiting"})";
 Slice slice(const string& s) { return {s.data(),s.data()+s.size()}; }
@@ -52,12 +54,13 @@ struct Box {
   uint32_t now=0;
   time_t epoch=0;
   bool mounted=true,storageReady=true,allowed=true;
+  string expectedToken=pickupToken;
   Box(bool seed=true) {
     int64_t start; assert(parseUtc("2026-12-10T00:00:00Z",start)); epoch=start;
     if (seed) {
       SD.files.clear(); SD.capacity=64*1024*1024; writeBudget=-1;
       appNvs.clear(); Preferences::readBackOK=Preferences::beginOK=Preferences::writeOK=true;
-      appNvs["bootstrap"]=bootstrap;
+      Preferences::removeOK=true;
     }
     client.begin(chip,device);
   }
@@ -94,13 +97,18 @@ struct Box {
     string id=header(wire,"X-Request-Id"); assert(validUUID(id.c_str()) && wireIds.insert(id).second);
     string key=header(wire,"Idempotency-Key"); assert(keyed(route) ? validUUID(key.c_str()) : key.empty());
     assert(header(wire,"Content-Type")==(route==Route::Snapshot ? "" : "application/json"));
-    assert(header(wire,"Authorization")=="Bearer "+(enrollment(route) ? bootstrap : operational));
-    assert(wire.find(relayFixture)==string::npos && wire.find(enrollment(route)?operational:bootstrap)==string::npos);
-    if (enrollment(route)) assert(body(wire)=="{}");
+    if (enrollment(route)) {
+      assert(wire.find("\r\nAuthorization:")==string::npos && wire.find(operational)==string::npos);
+      const string expectedBody=route==Route::Code ? "{}" : "{\"pickup_token\":\""+expectedToken+"\"}";
+      assert(body(wire)==expectedBody);
+    } else {
+      assert(header(wire,"Authorization")=="Bearer "+operational && wire.find(expectedToken)==string::npos);
+    }
+    assert(wire.find(relayFixture)==string::npos);
     return wire;
   }
   void link() {
-    exchange(Route::Code,response(409,errorBody("version_conflict")));
+    exchange(Route::Code,response(200,code));
     exchange(Route::Pickup,response(200,pickup));
     assert(frame().state==LinkState::linked);
   }
@@ -109,25 +117,24 @@ struct Box {
 void enrollmentAndProtection() {
   {
     Box b;
+    assert(appNvs.empty() && b.frame().state==LinkState::requesting_code);
+    b.allowed=false; b.quiet(2000); b.allowed=true;
+    b.epoch-=kValidClock; b.quiet(2000); b.epoch+=kValidClock;
     b.exchange(Route::Code,response(200,code));
-    Frame f=b.frame(); assert(f.state==LinkState::showing_code);
-    assert(string(f.challenge.code)=="B-2222-3333" && string(f.challenge.box)=="TEST-BOX" && f.challenge.until==b.epoch+600);
+    Frame f=b.frame(); assert(f.state==LinkState::showing_code && f.minutesLeft==10);
+    assert(string(f.challenge.code)=="B-7H3A-92GF" && string(f.challenge.box)=="AM1-123456" && f.challenge.until==b.epoch+600);
+    assert(appNvs.at("pickup")=="AM1PK01 "+string(chip)+" "+pickupToken+" B-7H3A-92GF AM1-123456 2026-12-10T00:10:00.000Z");
     b.quiet(4980);
     b.exchange(Route::Pickup,response(202,waiting));
     b.quiet(4980);
-    b.exchange(Route::Pickup,response(503,errorBody("dependency_unavailable")));
-    b.exchange(Route::Pickup,response(202,waiting));
-    assert(b.frame().state==LinkState::showing_code);
-    b.now=600000;
-    assert(!b.frame().challenge.code[0]);
-    b.exchange(Route::Pickup,response(409,errorBody("box_not_linked")));
-    b.exchange(Route::Code,response(200,code));
+    b.exchange(Route::Pickup,response(200,pickup));
+    assert(b.frame().state==LinkState::linked && !appNvs.count("pickup") && appNvs.count("operational"));
+    b.exchange(Route::Snapshot,response(200,snapshot),1000);
   }
-  {
-    Box b; b.exchange(Route::Code,response(401,errorBody("unauthenticated")));
-    assert(b.frame().state==LinkState::needs_enrollment); b.quiet(kEnrollmentMs-50);
-    b.exchange(Route::Code,response(503,errorBody("dependency_unavailable")));
-    b.quiet(950); b.exchange(Route::Code,response(200,code));
+  for (int status:{409,401}) {
+    Box b; b.exchange(Route::Code,response(status,errorBody(status==409 ? "version_conflict" : "unauthenticated")));
+    assert(b.frame().state==(status==409 ? LinkState::already_linked : LinkState::retired));
+    b.quiet(kEnrollmentMs-50); b.exchange(Route::Code,response(200,code));
   }
   for (auto r:{string("HTTP/1.1 404 Disabled\r\n\r\n"),response(302),
                response(401,"<html>login</html>"),response(200,"login","Content-Type: text/html\r\n")}) {
@@ -141,44 +148,126 @@ void enrollmentAndProtection() {
     b.quiet(121900); b.exchange(Route::Code,response(200,code));
   }
   {
-    Box b; b.exchange(Route::Code,response(422,errorBody("validation_failed"))); b.quiet(700000);
+    Box b; b.exchange(Route::Code,response(400,errorBody("validation_failed")));
+    b.quiet(950); b.exchange(Route::Code,response(200,code));
   }
   {
-    Box b; b.exchange(Route::Code,response(200,code));
-    b.exchange(Route::Pickup,response(409,errorBody("box_not_linked")));
-    b.exchange(Route::Code,response(200,code));
-    b.now+=kPickupMs; scripted::stall=true;
-    for (int i=0;i<100;i++) { b.tick(); b.now+=5; assert(scripted::open==1); }
-    b.now+=15000; b.tick(); assert(!b.client.busy()); scripted::stall=false;
-    b.exchange(Route::Pickup,response(200,pickup));
+    Box b; string missingToken=code.substr(0,code.find(",\"pickup_token\""))+"}";
+    b.exchange(Route::Code,response(200,missingToken));
+    assert(!appNvs.count("pickup") && !b.frame().challenge.code[0]);
+    b.quiet(950); b.exchange(Route::Code,response(200,code));
+  }
+  {
+    Box b; b.exchange(Route::Code,response(422,errorBody("validation_failed"))); b.quiet(700000);
   }
 }
 
+void resumePendingPickup() {
+  Box first; first.exchange(Route::Code,response(200,code));
+  const string saved=appNvs.at("pickup");
+  Box reboot(false); reboot.epoch+=480;
+  assert(reboot.frame().state==LinkState::showing_code && reboot.frame().minutesLeft==2);
+  assert(string(reboot.frame().challenge.code)=="B-7H3A-92GF");
+  assert(!reboot.client.frame(0,0).challenge.code[0]);
+  reboot.exchange(Route::Pickup,response(202,waiting));
+  reboot.now+=120000;
+  for (int i=0;i<2;++i) {
+    reboot.exchange(Route::Pickup,response(202,waiting));
+    assert(reboot.frame().state==LinkState::waiting_for_app && !reboot.frame().challenge.code[0]);
+    assert(appNvs.at("pickup")==saved);
+    reboot.quiet(kPickupMs-50);
+  }
+  // Claim just before expiry. The server can still release the secret afterwards.
+  Box expired(false); expired.epoch+=700;
+  assert(expired.frame().state==LinkState::waiting_for_app);
+  expired.exchange(Route::Pickup,response(200,pickup));
+  assert(expired.frame().state==LinkState::linked && !appNvs.count("pickup"));
+}
+
+void pickupFailuresAndReplacement() {
+  Box b;
+  scripted::stall=true;
+  b.exchange(Route::Code,""); // Deadline after sending a code request.
+  scripted::stall=false;
+  b.quiet(950);
+  b.exchange(Route::Code,response(200,code));
+  const string saved=appNvs.at("pickup");
+  scripted::stall=true;
+  b.exchange(Route::Pickup,"");
+  scripted::stall=false;
+  assert(appNvs.at("pickup")==saved);
+  b.exchange(Route::Pickup,response(503,errorBody("dependency_unavailable")));
+  assert(appNvs.at("pickup")==saved);
+  b.exchange(Route::Pickup,response(401,"<html>login</html>","Content-Type: text/html\r\n"));
+  assert(string(b.frame().notice)=="App access protected" && appNvs.at("pickup")==saved);
+  b.quiet(kDisabledMs-50);
+  b.exchange(Route::Pickup,response(429,errorBody("rate_limited"),"Retry-After: 60\r\n"));
+  b.quiet(59900); b.exchange(Route::Pickup,response(202,waiting));
+  b.exchange(Route::Pickup,response(401,errorBody("unauthenticated")));
+  assert(!appNvs.count("pickup") && b.frame().state==LinkState::requesting_code);
+  b.quiet(950);
+  string replacement=code;
+  replacement.replace(replacement.find(pickupToken),64,discarded);
+  b.exchange(Route::Code,response(200,replacement));
+  b.expectedToken=discarded;
+  b.exchange(Route::Pickup,response(200,pickup));
+}
+
 void credentialPersistence() {
+  for (bool failRead:{false,true}) {
+    Box b;
+    if (failRead) Preferences::readBackOK=false;
+    else Preferences::writeOK=false;
+    size_t logStart=Serial.lines.size();
+    b.exchange(Route::Code,response(200,code));
+    assert(b.frame().state==LinkState::attention && !b.frame().challenge.code[0]);
+    assert(Serial.lines.substr(logStart).find("[AM1APP bench]")==string::npos);
+    Preferences::readBackOK=Preferences::writeOK=true;
+    b.quiet(950); b.exchange(Route::Code,response(200,code));
+    assert(b.frame().state==LinkState::showing_code);
+  }
   {
-    Box b; b.exchange(Route::Code,response(409,errorBody("version_conflict")));
+    Box b; b.exchange(Route::Code,response(200,code));
+    const string saved=appNvs.at("pickup");
     Preferences::writeOK=false;
     b.exchange(Route::Pickup,response(200,pickup));
-    assert(!appNvs.count("operational") && b.frame().state==LinkState::attention);
+    assert(!appNvs.count("operational") && b.frame().state==LinkState::attention && appNvs.at("pickup")==saved);
     Preferences::writeOK=true; Preferences::readBackOK=false;
     string unverified=pickup;
     unverified.replace(unverified.find(operational),operational.size(),discarded);
     b.exchange(Route::Pickup,response(200,unverified)); // put succeeded, read-back failed
-    assert(b.frame().state==LinkState::attention);
+    assert(b.frame().state==LinkState::attention && appNvs.at("pickup")==saved);
     Preferences::readBackOK=true;
+    Preferences::removeOK=false; // Interrupt the last NVS action after operational read-back.
     b.exchange(Route::Pickup,response(200,pickup));
-    assert(b.frame().state==LinkState::linked);
-    b.exchange(Route::Snapshot,response(200,"null")); // The wire uses only the latest, verified rotation.
+    assert(b.client.operational() && appNvs.at("pickup")==saved);
+    Preferences::removeOK=true;
+    Box reboot(false);
+    assert(reboot.frame().state==LinkState::linked && !appNvs.count("pickup"));
+    reboot.exchange(Route::Snapshot,response(200,"null"));
     assert(scripted::requests.back().find(discarded)==string::npos);
   }
   string saved=appNvs.at("operational");
   appNvs["operational"]="damaged";
   Box damaged(false); assert(damaged.frame().state==LinkState::attention); damaged.quiet(40000);
-  assert(appNvs["operational"]=="damaged");
+  assert(appNvs.at("operational")=="damaged");
   appNvs["operational"]=saved;
-  AppCredentials creds; assert(creds.begin("000000000002")==Credential::Damaged && appNvs["operational"]==saved);
-  appNvs.erase("bootstrap");
-  Box missing(false); assert(missing.frame().state==LinkState::needs_enrollment); missing.quiet(40000);
+  AppLink wrongChip; wrongChip.begin("000000000002",device);
+  assert(!wrongChip.operational() && appNvs.at("operational")==saved);
+  {
+    Box b; appNvs["bootstrap"]="untouched legacy value";
+    b.exchange(Route::Code,response(200,code));
+    string valid=appNvs.at("pickup");
+    for (string broken:{string("bad"),valid.substr(0,50),valid+"x",valid+" "+discarded,
+                         string(valid).replace(valid.find(chip),12,"000000000002"),
+                         string(valid).replace(valid.find(pickupToken),1,"Z"),
+                         string(valid).replace(valid.find("B-7H3A"),1,"?")}) {
+      appNvs["pickup"]=broken;
+      Box reboot(false); assert(reboot.frame().state==LinkState::requesting_code && !appNvs.count("pickup"));
+      reboot.exchange(Route::Code,response(200,code));
+      assert(appNvs.at("pickup")==valid && appNvs.at("bootstrap")=="untouched legacy value");
+    }
+  }
 }
 
 void assertHealth(const string& wire,uint64_t version,const char* band,const char* status) {
@@ -278,7 +367,7 @@ void recoveryAndTerminalResponses() {
     Box b; b.link(); b.exchange(Route::Snapshot,response(200,snapshot));
     b.exchange(Route::Ack,response(204));
     auto& bytes=SD.files.at("/am1-net/app-snapshot0.bin")->bytes;
-    for (auto secret:{bootstrap,operational,relayFixture})
+    for (auto secret:{pickupToken,operational,relayFixture})
       assert(std::search(bytes.begin(),bytes.end(),secret.begin(),secret.end())==bytes.end());
     bytes.back()^=1; SD.files.at("/am1-net/app-snapshot1.bin")->bytes.back()^=1;
     auto damaged=bytes;
@@ -312,19 +401,30 @@ void recoveryAndTerminalResponses() {
 
 void timeoutAndRateBudgets() {
   Box b;
-  // Repeated gone/conflict responses still cannot issue six codes in ten minutes.
-  for (int i=0;i<5;i++) {
-    b.exchange(Route::Code,response(409,errorBody("version_conflict")));
-    b.exchange(Route::Pickup,response(409,errorBody("box_not_linked")));
-  }
+  // Lost responses still consume the five-code budget.
+  scripted::stall=true;
+  for (int i=0;i<5;i++) b.exchange(Route::Code,"");
+  scripted::stall=false;
   b.quiet(599990-b.now);
   b.exchange(Route::Code,response(200,code));
+
+  {
+    Box interrupted; interrupted.tick(); assert(interrupted.client.busy());
+    interrupted.allowed=false; interrupted.tick(); interrupted.allowed=true;
+    interrupted.quiet(990); interrupted.exchange(Route::Code,response(200,code));
+  }
+  {
+    Box linked; linked.link(); auto saved=appNvs.at("operational");
+    scripted::stall=true; linked.exchange(Route::Snapshot,""); scripted::stall=false;
+    assert(linked.client.operational() && appNvs.at("operational")==saved);
+    linked.exchange(Route::Health,response(204));
+  }
 
   AppHTTP http;
   char id[37]; freshUuid(id);
   scripted::response=response(200,code);
   uint32_t nearWrap=UINT32_MAX-500;
-  http.begin(Route::Code,device,bootstrap.c_str(),id,"{}","",nearWrap);
+  http.begin(Route::Code,device,"",id,"{}","",nearWrap);
   for (uint32_t elapsed=0;elapsed<=30000;elapsed+=10000) http.service(nearWrap+elapsed);
   assert(http.finished() && string(http.reply.failure)=="app_timeout");
   Timer timer; timer.after(nearWrap,1000);
@@ -345,8 +445,20 @@ void protocolBoundaries() {
                    R"({"state":"linked","device_secret":"bad","box_number":"T"})"}) {
     char secret[65]{},box[49]{}; assert(!readPickup(slice(bad),secret,box));
   }
-  Code out;
+  PickupRecord out;
   assert(!readCode(slice(R"({"code":"B-0000-0000","box_number":"T","expires_at":0})"),out));
+  for (string bad:{string(code).replace(code.find(pickupToken),64,"short"),
+                   string(code).replace(code.find(pickupToken),1,"A"),
+                   string(code).erase(code.find(",\"pickup_token\"")).append("}"),
+                   string(code).replace(code.find("B-7H3A"),6,"B-7H3K")}) {
+    assert(!readCode(slice(bad),out));
+  }
+  PickupBody pickupBody{};
+  assert(!buildPickupBody("invalid",pickupBody));
+  char request[400],id[37]; freshUuid(id);
+  assert(!buildRequest(request,sizeof(request),Route::Snapshot,device,"invalid",id,"",""));
+  assert(buildRequest(request,sizeof(request),Route::Code,device,operational.c_str(),id,"{}",""));
+  assert(!strstr(request,"Authorization") && !strstr(request,operational.c_str()));
   int64_t instant;
   assert(!parseUtc("2026-02-29T00:00:00Z",instant) && parseUtc("2028-02-29T00:00:00Z",instant));
   uint64_t minimum=Storage::recordingAdmissionBytes+Storage::reserveBytes;
@@ -378,21 +490,71 @@ void protocolBoundaries() {
   for (uint32_t now=0;relayHttp.busy();++now) relayHttp.service(now);
   auto& wire=scripted::requests.back();
   assert(scripted::hosts.back()==relay::host && header(wire,"Authorization")=="Bearer "+relayFixture);
-  assert(wire.find(bootstrap)==string::npos && wire.find(operational)==string::npos);
+  assert(wire.find(pickupToken)==string::npos && wire.find(operational)==string::npos);
 }
 
-int main() {
+void appLinkScreen(const char* preview) {
+  Box b;
+  b.exchange(Route::Code,response(200,code));
+  auto frame=b.frame();
+  GFXcanvas16 full(320,240);
+  DisplayCanvas band;
+  AppLinkUI fullUI(full),bandUI(band);
+  for (LinkState state:{LinkState::requesting_code,LinkState::showing_code,LinkState::waiting_for_app,
+                        LinkState::already_linked,LinkState::retired,LinkState::linked,LinkState::connected,LinkState::attention}) {
+    frame.state=state; frame.notice="App access protected";
+    for (bool settings:{false,true}) {
+      fullUI.draw(frame,true,settings);
+      for (int y=0;y<240;y+=DisplayCanvas::bandRows) {
+        band.beginBand(y); bandUI.draw(frame,true,settings,y,y+DisplayCanvas::bandRows);
+        assert(!memcmp(full.getBuffer()+320*y,band.getBuffer(),320*DisplayCanvas::bandRows*sizeof(uint16_t)));
+      }
+    }
+  }
+  // Check the public code glyphs and color on the same surface used for the preview.
+  frame=b.frame(); fullUI.draw(frame,true,false);
+  GFXcanvas16 expected(320,27);
+  SmoothFont::draw(expected,"B-7H3A-92GF",16,0,3,ScreenStyle::yellow,0);
+  assert(!memcmp(full.getBuffer()+320*48,expected.getBuffer(),320*27*sizeof(uint16_t)));
+  if (preview) {
+    std::ofstream ppm(preview,std::ios::binary);
+    ppm<<"P6\n320 240\n255\n";
+    for (int i=0;i<320*240;i++) {
+      uint16_t p=full.getBuffer()[i];
+      char rgb[]={char((p>>11)*255/31),char(((p>>5)&63)*255/63),char((p&31)*255/31)};
+      ppm.write(rgb,3);
+    }
+    assert(ppm.good());
+  }
+  am1::Experience home;
+  assert(showAppLinkFrame(home,false,8000) && !showAppLinkFrame(home,true,8000));
+  home.record(9000); assert(!showAppLinkFrame(home,false,18000));
+  assert(home.finishRecording(1000,"test.wav",19000) && !showAppLinkFrame(home,false,28000));
+  home.play(30000); assert(!showAppLinkFrame(home,false,40000));
+  home.browse(1,41000); assert(!showAppLinkFrame(home,false,41000)); // Settings tile is usable immediately.
+  home.click(41001); home.browse(4,41002); home.click(41003);
+  assert(home.view==am1::AppLinkSettings && showAppLinkFrame(home,true,41003));
+  home.click(41004); assert(home.view==am1::SettingsMenu);
+  home.click(41005); home.record(41006); assert(home.view==am1::SettingsMenu);
+  home.browse(-3,41007); home.click(41008);
+  assert(home.view==am1::WiFiSettings && !showAppLinkFrame(home,false,60000));
+}
+
+int main(int argc,char** argv) {
+  appLinkScreen(argc>1 ? argv[1] : nullptr);
   enrollmentAndProtection();
+  resumePendingPickup();
+  pickupFailuresAndReplacement();
   credentialPersistence();
   durableConfigAndCheckIn();
   unhealthyCheckIn();
   recoveryAndTerminalResponses();
   timeoutAndRateBudgets();
   protocolBoundaries();
-  for (auto& secret:{bootstrap,operational,relayFixture,discarded}) assert(Serial.lines.find(secret)==string::npos);
+  for (auto& secret:{pickupToken,operational,relayFixture,discarded}) assert(Serial.lines.find(secret)==string::npos);
   for (auto evidence:{"server-error-id","server-echo","credential_save_failed","app_routes_disabled","health_sent",
                       "snapshot_acked","dependency_unavailable","app_timeout","[AM1APP bench]"}) {
     assert(Serial.lines.find(evidence)!=string::npos);
   }
-  puts("AM-1 app link and check-in tests passed");
+  printf("AM-1 app link and check-in passed (%zu scripted requests checked, 8 frame states in 2 views)\n",wireIds.size());
 }

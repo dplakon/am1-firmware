@@ -32,7 +32,7 @@ public:
    s.text("Unsent drafts are kept",16,176,2,ScreenStyle::muted);
    s.footer("SEL","BACK","");
   }else if(d.view==SettingsMenu){
-   const char* names[]={"Volume","Wi-Fi","Disk","Contacts","Back"};s.title(names[d.settingsItem]);
+   const char* names[]={"Volume","Wi-Fi","Disk","Contacts","AM-1 app","Back"};s.title(names[d.settingsItem]);
    if(d.settingsItem==0){snprintf(b,sizeof(b),"%d%%",d.volumePercent);s.sub(b);}
    if(d.settingsItem==1)s.sub(network);
    if(d.settingsItem==3){if(d.contactRequests){snprintf(b,sizeof(b),"%d contact request%s",d.contactRequests,d.contactRequests==1?"":"s");s.sub(b,112,ScreenStyle::yellow);}else s.sub("Add and manage boxes");}
