@@ -191,6 +191,10 @@ public:
   if(!putReceipt(m->path,"heard","AM1-HEARD\n")){error="Heard save failed";return false;}
   m->listened=true;if(!m->outgoing){--newCount;--contactNew[m->contact];}return true;
  }
+ bool rememberDiscardedDelivery(const char* path){
+  if(SD.exists(path) && byPath(path))return true;
+  return ready && putReceipt(path,"deleted","AM1-DELETED\n");
+ }
  bool wasDeleted(const char* path){return receipt(path,"deleted","AM1-DELETED\n");}
  bool eraseHistory(am1::Experience& d,bool all,int id,uint32_t now){
   if(!ready || d.recording() || d.sending){error="Delete unavailable";return false;}

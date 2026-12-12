@@ -2,7 +2,7 @@
 #include "MessageUploader.h" // Platform socket includes and incremental CRC.
 #include "ReceiveProtocol.h"
 #include "Storage.h"
-#include "ContactBook.h"
+#include "AppAllowlistEnforcement.h"
 
 // Single-threaded pull receiver. At most one 2 KB SD/socket chunk per loop;
 // user audio input cancels the transfer and leaves the server queue intact.
@@ -15,6 +15,7 @@ class MessageReceiver {
   size_t requestSize=0,requestSent=0,headerSize=0,received=0,checked=0;
   uint32_t started=0,progress=0,lastPoll=0,crc=~uint32_t(0),verifyCRC=~uint32_t(0);
   bool ack=false,polled=false,ownsTemp=false;
+  void (*reportDiscard)(const char*);
   am1receive::Header metadata;
   const char* failure="";
   static bool waiting(){return errno==EAGAIN || errno==EWOULDBLOCK || errno==EINPROGRESS;}
@@ -32,13 +33,21 @@ class MessageReceiver {
     stage=Connect;return true;
   }
 
-  bool prepareBody(am1::Experience& d,Storage& storage,uint32_t now){
+  bool prepareBody(Storage& storage,uint32_t now,const am1app::Allowlist* policy){
     if(!am1receive::parse(header,metadata)){fail("Invalid relay reply",now);return false;}
     if(metadata.status==204 && !ack){failure="";close();return false;}
     if(metadata.status!=200 || (ack && metadata.key[0]) || (!ack && !metadata.key[0])){fail("Relay rejected fetch",now);return false;}
     if(!ack){
+      am1receive::pathFor(metadata.key,path,sizeof(path));
+      if(am1app::shouldDiscardIncomingRelayAudio(policy,metadata.sender)){
+        if(reportDiscard)reportDiscard(metadata.sender);
+        // A verified receipt lets the queue advance even if this ACK is lost.
+        // A redelivery of already committed audio must preserve its history.
+        if(!storage.rememberDiscardedDelivery(path)){fail("Discard save failed",now);return false;}
+        strcpy(ackKey,metadata.key);start(true,now);return false;
+      }
       if(contacts){int slot=contacts->find(metadata.sender);if(!contacts->ready || !validUUID(metadata.sender) || slot<0 || !contacts->items[slot].active){fail("Sync contacts first",now);return false;}metadata.contact=slot;}
-      am1receive::pathFor(metadata.key,path,sizeof(path));snprintf(temp,sizeof(temp),"%s.part",path);
+      snprintf(temp,sizeof(temp),"%s.part",path);
       bool known=SD.exists(path) && storage.byPath(path)!=nullptr;
       if(!storage.ready){fail(storage.error,now);return false;}
       if(!known && storage.wasDeleted(path)){
@@ -95,13 +104,14 @@ class MessageReceiver {
     strcpy(ackKey,metadata.key);start(true,now);
   }
 public:
+  explicit MessageReceiver(void (*onDiscard)(const char*)=nullptr):reportDiscard(onDiscard){}
   ~MessageReceiver(){close();}
   void contactBook(ContactBook& book){contacts=&book;}
   bool busy() const{return stage!=Idle;}
   const char* error() const{return failure;}
   void configure(const char* ip,uint16_t p,const char* auth,const char* device){host=ip;port=p;token=auth;identity=device;}
   void suspend(uint32_t now){close();lastPoll=now;polled=true;}
-  void service(uint32_t now,am1::Experience& d,Storage& storage,bool allowed){
+  void service(uint32_t now,am1::Experience& d,Storage& storage,bool allowed,const am1app::Allowlist* policy=nullptr){
     if(!allowed || !storage.ready){if(busy())suspend(now);return;}
     if(stage==Idle){if(!polled || now-lastPoll>=(failure[0]?30000u:15000u))start(ackKey[0],now);return;}
     if(now-started>am1audio::transferTimeoutMs || now-progress>20000){fail("Receive timed out",now);return;}
@@ -126,7 +136,7 @@ public:
         if(!chunk[pos]){fail("Invalid audio header",now);return;}
         header[headerSize++]=char(chunk[pos++]);header[headerSize]=0;
         if(headerSize>=4 && !memcmp(header+headerSize-4,"\r\n\r\n",4)){
-          if(!prepareBody(d,storage,now))return;
+          if(!prepareBody(storage,now,policy))return;
         }
       }
       if(stage==Body)body(chunk+pos,size_t(n)-pos,now);return;

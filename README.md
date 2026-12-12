@@ -20,7 +20,7 @@ This repository contains the **ESP32-S3 Feather + 2.4-inch TFT FeatherWing firmw
 - SD-capacity-based history with bounded RAM use; no fixed 24-message limit.
 - Read-only USB access to the SD card for copying recordings to a computer.
 - Sleep screen with an unread count, notification bleeps on arrival and periodic reminders while idle. Volume zero mutes notifications.
-- On-device contact invitations using six-digit codes, explicit acceptance, local nicknames, removal and archived conversations. Anyone using the box can manage contacts; no parent PIN.
+- On-device contact invitations using six-digit codes, explicit acceptance, local nicknames, removal and archived conversations. Once the Box applies its first AM-1 app allowlist, the app manages pairing and the dial keeps local nicknames and history.
 - Per-device UUID and relay credentials, certificate-verified HTTPS, durable receive acknowledgements and duplicate-delivery handling.
 
 A send confirmation means the relay has queued the message, not that the other box has received or heard it. Receiving normally polls every 15 seconds while idle, with a longer retry interval after errors. The relay’s separate queue and daily rate limits still apply.
@@ -98,7 +98,7 @@ The firmware contains no per-box UUID, name or access key. [`RelayEndpoint.h`](R
 1. On the welcome screen, turn the encoder to select a letter, click to add it, and use Record to switch character groups. Choose DELETE to correct a letter. Press Play to save your name (1–24 printable ASCII characters).
 2. Connect through Wi-Fi setup if needed. A previously saved Wi-Fi network is reused.
 3. The box creates a random UUID v4 and independent 256-bit access key, saves and verifies them in one NVS record, and registers with the relay over HTTPS. It retries interrupted registration using the same identity and key. Registration creates an unpaired box; it grants no permission to send to another box.
-4. In Settings > Contacts, show a six-digit code on one box, enter it on the other, and accept the request on the first box.
+4. For manual pairing, open Settings > Contacts, show a six-digit code on one box, enter it on the other, and accept the request on the first box. Once a linked Box applies its first allowlist, manage its approved Boxes in the AM-1 app.
 
 Names need not be unique. Names can later be changed under Settings > Contacts > My box. Normal restarts and firmware updates keep the identity; keep flash erase disabled. The saved identity is bound to the physical chip, and corrupt/foreign saved identity data fails closed instead of silently creating another account. Audio and contact slots stay on the SD card. No secret key is printed in Serial Monitor or stored on the SD card.
 
@@ -283,7 +283,7 @@ The link screen appears on the idle home screen after eight seconds without inpu
 
 After pickup, the Box verifies its operational credential in NVS, fetches config immediately and polls again every 30 seconds. Before acknowledging a version, it parses the allowlist and verifies the complete snapshot in two checksummed files under `/am1-net/`. The response limit is 8 KiB. An allowlist fits up to 16 people and 16 Box UUIDs total. Display names fit 24 UTF-8 bytes, matching the contact name buffer, and user IDs fit 64 bytes. If parsing fails, the Box keeps its last good allowlist, reports degraded health and retries the fetch.
 
-On boot the Box rebuilds the lookup from the verified snapshot for its current assignment and re-ACKs the saved version. An older snapshot triggers a fresh fetch before the Box can ACK, even when the config version stays the same. The lookup is available for subsequent relay integration. A linked Box sends health every ten seconds while idle, online and synchronized to UTC. Health includes the last acknowledged version and a storage band of `ok`, `low`, `full`, `missing` or `error`. Recording, playback, setup, USB export and relay transfers can delay check-in.
+On boot the Box rebuilds the lookup from the verified snapshot for its current assignment and re-ACKs the saved version. An older snapshot triggers a fresh fetch before the Box can ACK, even when the config version stays the same. The Box enforces that lookup on incoming relay audio and pairing as soon as it applies or recovers the snapshot. An applied empty list approves nobody. A linked Box sends health every ten seconds while idle, online and synchronized to UTC. Health includes the last acknowledged version and a storage band of `ok`, `low`, `full`, `missing` or `error`. Recording, playback, setup, USB export and relay transfers can delay check-in.
 
 At 115200 baud, each app exchange prints an `[AM1APP]` line with its route, status, request IDs, attempt and retry delay. A separate USB bench line prints the issued link code and Box number. App and relay secrets never appear in Serial or on SD. A redirect or login page produces `app_unreachable_protected`. An empty 404 produces `app_routes_disabled`. Both pause app requests for five minutes.
 
@@ -334,7 +334,9 @@ The relay update in `../relay/` was migrated and deployed to CodeMom on December
 
 Built on `codex/contact-management`. **The relay changes in `../relay/` were migrated and deployed on December 1, 2026 and are ready for this firmware.** Live contact and one-minute audio tests passed; physical box verification remains. The firmware needs the new contact endpoint and sender-UUID audio headers. Older firmware continues to work with its original partner after the relay upgrade, but cannot manage additional contacts.
 
-Open **Settings → Contacts**:
+A linked Box with an applied app allowlist shows **Managed in AM-1 app** under **Settings → Contacts**. It automatically accepts incoming relay pairing requests from approved Box UUIDs. Other requests stay off the dial. Audio from other senders is discarded before the Box opens a WAV or signals an arrival. A verified discard receipt lets the relay advance its queue. Removing a UUID archives its conversation, including saved audio and local nickname. Re-adding the same UUID restores its slot. A replacement Box gets its own slot if capacity permits.
+
+Unlinked Boxes and linked Boxes awaiting their first applied snapshot use the manual controls in **Settings → Contacts**.
 
 - **Add contact → Show my code:** displays a random six-digit code for ten minutes. Clicking New generates a fresh code.
 - **Add contact → Enter a code:** turn to set each digit, click Next, then Find after the sixth digit. Record goes back one digit. Confirm the displayed box name with Send request.
@@ -342,7 +344,7 @@ Open **Settings → Contacts**:
 - **Manage contacts:** open history, assign a local nickname, or remove a contact. Removed entries are marked `~` and remain accessible as archived history. Removal defaults to Cancel and requires confirmation.
 - **My box:** shows this box's UUID and name. Click Rename to change its name on the relay. In either name editor, turn/click to enter characters, Record changes character banks, Play saves, and the Back entry cancels. Names are limited to 24 printable characters.
 
-No parent PIN is required. Anyone with the controls can approve requests. New requests wake the screen with a notice and appear on the Settings tile and Contacts settings item. The main list shows active contacts followed by Settings. Each contact has its own draft, history, received/heard counts and playback sequence; unread notifications cover active contacts only.
+Manual pairing requires no parent PIN. Anyone with the controls can approve requests in this mode. New requests wake the screen with a notice and appear on the Settings tile and Contacts settings item. The main list shows active contacts followed by Settings. Each contact has its own draft, history, received/heard counts and playback sequence; unread notifications cover active contacts only.
 
 Removal immediately archives the contact locally and durably queues a relay disconnect, even offline. Once synchronized, the relay disconnects both boxes, cancels requests between them and drops their undelivered audio. Already downloaded recordings and unsent drafts stay on the card. A transfer already in progress may complete. Reconnecting requires a fresh invitation and approval; the same UUID regains its previous conversation and local nickname. Local nicknames do not rename the other person's box. If an old draft was already queued before disconnection and that queue entry was canceled, retrying it after reconnecting shows "Record again to send"; it cannot silently resurrect canceled delivery.
 
