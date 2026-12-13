@@ -11,7 +11,7 @@ gfx=args.libraries/'Adafruit_GFX_Library'
 if not (gfx/'Adafruit_GFX.cpp').exists():gfx=gfx/'src'
 if not (gfx/'Adafruit_GFX.cpp').exists():parser.error('Adafruit GFX source not found; pass --libraries pointing to your Arduino libraries directory')
 with tempfile.TemporaryDirectory() as tmp:
- for name in ['firmware-update-decision-test','firmware-release-test','app-allowlist-test','box-message-test','app-link-test','cloud-s3-ux-test','cloud-s3-ux-display-test','cloud-state-test','cloud-delete-test','cloud-s3-dates-test','usb-blocks-test','usb-drive-test','card-storage-test','history-performance-test','long-audio-test','contact-storage-test','contact-display-test','control-sound-test','mic-filter-test','mic-recorder-test','playback-filter-test']:
+ for name in ['firmware-manifest-test','firmware-signature-test','firmware-update-decision-test','firmware-release-test','app-allowlist-test','box-message-test','app-link-test','cloud-s3-ux-test','cloud-s3-ux-display-test','cloud-state-test','cloud-delete-test','cloud-s3-dates-test','usb-blocks-test','usb-drive-test','card-storage-test','history-performance-test','long-audio-test','contact-storage-test','contact-display-test','control-sound-test','mic-filter-test','mic-recorder-test','playback-filter-test']:
   source=Path(tmp)/(name+'.cpp')
   source.write_text((tests/(name+'.cpp')).read_text().replace('#include "../../', '#include "'+str(fw)+'/'))
   binary=Path(tmp)/name
@@ -26,5 +26,10 @@ with tempfile.TemporaryDirectory() as tmp:
   for inc in [tests/'cloud-support',tests/'v2-support',tests/'v2-gfx-support',gfx]:cmd+=['-I',str(inc)]
   cmd += [str(source)]
   if 'display' in name or name=='app-link-test':cmd += [str(gfx/'Adafruit_GFX.cpp')]
+  arguments = []
+  if name == 'firmware-signature-test':
+   openssl = Path('/opt/homebrew/opt/openssl@3')
+   cmd += ['-iquote', str(tests), '-I', str(openssl/'include'), '-L', str(openssl/'lib'), '-lcrypto']
+   arguments = [str(tests/'fixtures/TEST-ONLY-firmware-release')]
   subprocess.run(cmd+['-o',str(binary)],check=True)
-  subprocess.run([str(binary)],check=True)
+  subprocess.run([str(binary), *arguments],check=True)
