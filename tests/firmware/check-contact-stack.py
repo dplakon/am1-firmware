@@ -20,11 +20,10 @@ for match in re.finditer(r"^[0-9a-f]+ <([^\n]+)>:\n[^\n]*\bentry\s+a1,\s*(0x[0-9
 # Leave at least 6 KiB of the default 8 KiB stack for setup and library work.
 begin = next((n for name, n in frames.items() if name.startswith("ContactBook::begin(")), None)
 save = frames.get("ContactBook::save()")
-apply = next((n for name, n in frames.items() if name.startswith("am1contacts::apply(")), None)
+apply = next((n for name, n in frames.items() if name.startswith("ContactBook::apply(")), None)
 assert None not in (begin, save, apply), "Expected contact symbols missing; review the generated code"
-load = frames.get("ContactBook::loadLatest()", 0)
-independent = next((n for name, n in frames.items() if name.startswith("ContactBook::beginIndependent(")), 0)
-boot = independent + begin + max(load, save)
+read = next((n for name, n in frames.items() if name.startswith("ContactBook::read(")), 0)
+boot = begin + max(read, save)
 assert boot <= 2048, f"Contact boot stack regression: {boot} bytes"
 assert apply + save <= 2048, f"Contact sync stack regression: {apply} + {save} bytes"
 assert save <= 512, f"Contact persistence stack regression: {save} bytes"

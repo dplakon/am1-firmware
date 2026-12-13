@@ -1,5 +1,5 @@
 #pragma once
-// Scripted byte transport. Uses the production RelayTransport and both HTTP
+// Scripted byte transport. Uses the production DeviceTransport and both HTTP
 // clients without opening sockets. Split headers, bodies and writes across ticks.
 #include <algorithm>
 #include <cassert>
@@ -15,7 +15,7 @@ namespace scripted {
 inline int open=0;
 inline std::vector<std::string> requests,hosts;
 inline std::string response;
-inline bool stall=false;
+inline bool stall=false,earlyReply=false;
 }
 inline esp_tls_t* esp_tls_init() {
   assert(++scripted::open==1);
@@ -30,6 +30,13 @@ inline ssize_t esp_tls_conn_write(esp_tls_t* t,const void* data,size_t size) {
 }
 inline ssize_t esp_tls_conn_read(esp_tls_t* t,void* data,size_t size) {
   if (scripted::stall) return ESP_TLS_ERR_SSL_WANT_READ;
+  if (!scripted::earlyReply && t->request.find("POST /api/device/box/messages HTTP")==0) {
+    auto headerEnd=t->request.find("\r\n\r\n");
+    auto length=t->request.find("\r\nContent-Length: ");
+    if (headerEnd==std::string::npos || length==std::string::npos
+        || t->request.size()<headerEnd+4+std::stoul(t->request.substr(length+sizeof("\r\nContent-Length: ")-1)))
+      return ESP_TLS_ERR_SSL_WANT_READ;
+  }
   size=std::min({size,scripted::response.size()-t->read,size_t(89)});
   memcpy(data,scripted::response.data()+t->read,size); t->read+=size; return size;
 }

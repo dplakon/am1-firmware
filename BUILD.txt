@@ -37,7 +37,7 @@ Current native runner: 12 suites passed (including the concurrent control-sound 
 Relay coverage: 42 tests passed across the full regression run and final targeted reruns, including actual firmware TLS handshake/contact control, third-peer audio receipt, and Wi-Fi-drop/background-sync recovery.
 The relay migration, deployment and physical two-box exchange remain unperformed. Both firmware and parent relay worktrees use codex/contact-management. No credentials changed, deployment performed, or hardware flashed.
 
-Production relay deployment (2026-12-01): one-minute audio and contacts migrations applied; CodeMom production updated at https://am1-relay.vercel.app. Supersedes the earlier prepared-only deployment notes above.
+Production relay deployment (2026-12-01): one-minute audio and contacts migrations applied; CodeMom production updated. Supersedes the earlier prepared-only deployment notes above.
 Live legacy and contact smoke checks passed: full 60-second WAVs both directions, sender UUIDs, invitations/approval, multiple contacts, removal/reapproval, cancellation, rename and retry/ACK behavior. Temporary test devices removed. Parents and Cecilia remain enabled and paired with unchanged identities/credentials.
 No hardware flashed; physical contact UX, ESP32 Wi-Fi timing and two-box audio exchange remain to verify with the current firmware.
 
@@ -84,3 +84,9 @@ Arduino CLI 1.6.0, ESP32 core 3.3.12, Adafruit GFX 2.0.0, ILI9341 1.7.1, seesaw 
 4 MB/2 MB PSRAM, TinyUF2 No OTA: 1,498,563 bytes program (51%), 188,164 bytes static RAM (57%), 139,516 bytes remaining.
 2/2 contact-stack ELF checks passed. Each measured 1,744 bytes for boot, 1,792 for sync and 224 for save. git diff --check passed.
 Verification was local. Physical display, Wi-Fi, live app claim and real power-loss recovery await Lara’s bench test.
+
+R6 Box-to-Box messaging (2026-12-13): all 19 native suites passed under UBSan.
+ESP32 core 3.3.12 and the README library versions compiled both Feather targets.
+8 MB / no PSRAM: 1,471,313 bytes program, 177,704 bytes static RAM.
+4 MB / 2 MB PSRAM: 1,474,299 bytes program, 177,788 bytes static RAM.
+No-PSRAM ELF contact stack frames: boot 240, snapshot apply 304, save 176 bytes.

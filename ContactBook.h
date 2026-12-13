@@ -1,80 +1,126 @@
 #pragma once
 #include <SD.h>
+#include "AppAllowlist.h"
 #include "Manifest.h"
-#include "DeviceIdentity.h"
-// Local slots are permanent conversation IDs, not positions in the visible list.
-// Archived entries keep their slot when the same Box is approved again.
+
+// The card remembers which user owns each history/draft slot. Only the
+// currently applied snapshot activates slots, including after a restart.
 class ContactBook {
- static constexpr int recordSize=88,headerSize=75,maxBytes=headerSize+16*recordSize+4;
- // Contact persistence runs synchronously on the Arduino task. Share one I/O
- // workspace across books rather than nesting large arrays on its 8 KiB stack.
- // This is deliberately not a member: snapshots/candidate books are copied.
- static uint8_t* ioBuffer(){static uint8_t data[maxBytes];return data;}
- uint32_t generation=0;
- // Keep the candidate frame out of the later SD save call chain.
- __attribute__((noinline)) bool loadLatest(){
-  ContactBook candidate;bool found=false;
-  for(int slot=0;slot<2;slot++)if(read(slot,candidate) && (!found || am1store::newer(candidate.generation,generation))){*this=candidate;found=true;}
-  return found;
- }
- bool read(int slot,ContactBook& out){
-  char path[40];snprintf(path,sizeof(path),"/am1-net/contacts%d.bin",slot);File f=SD.open(path,FILE_READ);uint8_t* data=ioBuffer();size_t n=f?f.size():0;
-  bool ok=n>=headerSize+4 && n<=maxBytes && f.read(data,n)==n;f.close();
-  if(!ok || memcmp(data,"AM1CT001",8) || am1wav::u32(data+n-4)!=am1store::crc(data,n-4))return false;
-  out.generation=am1wav::u32(data+8);out.count=data[12];if(out.count>16 || n!=size_t(headerSize+out.count*recordSize+4))return false;
-  memcpy(out.selfUUID,data+13,37);memcpy(out.selfName,data+50,25);
-  if(!memchr(out.selfUUID,0,37) || !validUUID(out.selfUUID) || !memchr(out.selfName,0,25))return false;
-  for(int i=0;i<out.count;i++){
-   const uint8_t* p=data+headerSize+i*recordSize;auto& c=out.items[i];memcpy(c.uuid,p,37);memcpy(c.name,p+37,25);memcpy(c.alias,p+62,25);
-   if(!memchr(c.uuid,0,37) || !validUUID(c.uuid) || !memchr(c.name,0,25) || !memchr(c.alias,0,25) || p[87]>3)return false;
-   c.active=p[87]&1;c.removePending=p[87]&2;if(c.active && c.removePending)return false;
-   for(int j=0;j<i;j++)if(!strcmp(out.items[j].uuid,c.uuid))return false;
-  }return true;
- }
+  static constexpr int headerSize=49, recordSize=90;
+  static constexpr size_t maxBytes=headerSize+am1::Experience::contactCapacity*recordSize+4;
+  static uint8_t* buffer() { static uint8_t bytes[maxBytes]; return bytes; }
+  uint32_t generation=0;
+  static const char* path(int copy) {
+    return copy ? "/am1-box/users1.bin" : "/am1-box/users0.bin";
+  }
+  bool read(int copy,uint32_t& version) {
+    File file=SD.open(path(copy),FILE_READ);
+    size_t size=file ? file.size() : 0;
+    auto bytes=buffer();
+    if (size<headerSize+4 || size>maxBytes || file.read(bytes,size)!=size
+        || memcmp(bytes,"AM1USER1",8) || memcmp(bytes+12,self,36)
+        || size!=headerSize+size_t(bytes[48])*recordSize+4
+        || am1wav::u32(bytes+size-4)!=am1store::crc(bytes,size-4)) return false;
+    for (unsigned i=0;i<bytes[48];++i) {
+      auto record=bytes+headerSize+i*recordSize;
+      if (!record[0] || !memchr(record,0,65) || !memchr(record+65,0,25)) return false;
+    }
+    version=am1wav::u32(bytes+8);
+    return true;
+  }
+  bool save() {
+    auto bytes=buffer();
+    memcpy(bytes,"AM1USER1",8); am1wav::put32(bytes+8,++generation);
+    memcpy(bytes+12,self,36); bytes[48]=count;
+    auto cursor=bytes+headerSize;
+    for (int i=0;i<count;++i) {
+      memcpy(cursor,items[i].userId,65); memcpy(cursor+65,items[i].name,25); cursor+=recordSize;
+    }
+    am1wav::put32(cursor,am1store::crc(bytes,cursor-bytes));
+    size_t n=cursor-bytes+4;
+    for (int copy=0;copy<2;++copy) {
+      File file=SD.open(path(copy),FILE_WRITE);
+      bool ok=file && file.write(bytes,n)==n;
+      file.flush(); file.close();
+      file=SD.open(path(copy),FILE_READ);
+      if (!ok || !file || file.size()!=n) return false;
+      uint8_t check[64];
+      for (size_t pos=0;pos<n;) {
+        size_t chunk=std::min(sizeof(check),n-pos);
+        if (file.read(check,chunk)!=chunk || memcmp(check,bytes+pos,chunk)) return false;
+        pos+=chunk;
+      }
+    }
+    return true;
+  }
+  char self[37]{};
 public:
- struct Contact {char uuid[37]={},name[25]={},alias[25]={};bool active=false,removePending=false;};
- Contact items[16];int count=0;char selfUUID[37]={},selfName[25]="AM-1";bool ready=false;
- const char* error="";
- int find(const char* uuid)const{for(int i=0;i<count;i++)if(!strcmp(items[i].uuid,uuid))return i;return -1;}
- const char* label(int i)const{return i>=0 && i<count?(items[i].alias[0]?items[i].alias:items[i].name):"Contact";}
- bool save(){
-  uint8_t* data=ioBuffer();uint8_t check[64];memset(data,0,maxBytes);memcpy(data,"AM1CT001",8);am1wav::put32(data+8,generation+1);data[12]=count;memcpy(data+13,selfUUID,37);memcpy(data+50,selfName,25);
-  for(int i=0;i<count;i++){auto& c=items[i];auto p=data+headerSize+i*recordSize;memcpy(p,c.uuid,37);memcpy(p+37,c.name,25);memcpy(p+62,c.alias,25);p[87]=(c.active?1:0)|(c.removePending?2:0);}
-  size_t n=headerSize+count*recordSize+4;am1wav::put32(data+n-4,am1store::crc(data,n-4));
-  for(int slot=0;slot<2;slot++){
-   char path[40];snprintf(path,sizeof(path),"/am1-net/contacts%d.bin",slot);File f=SD.open(path,FILE_WRITE);bool ok=f && f.write(data,n)==n;f.flush();f.close();
-   f=SD.open(path,FILE_READ);ok=ok && f && f.size()==n;
-   for(size_t offset=0;ok && offset<n;){size_t chunk=std::min(sizeof(check),n-offset);ok=f.read(check,chunk)==chunk && !memcmp(data+offset,check,chunk);offset+=chunk;}f.close();
-   if(!ok){ready=false;error="Contacts save failed";return false;}
+  struct Contact { char userId[65]{},name[25]{}; bool active=false; };
+  Contact items[am1::Experience::contactCapacity];
+  int count=0;
+  bool ready=false;
+  bool begin(const char* uuid) {
+    if (!validUUID(uuid)) return false;
+    strcpy(self,uuid);
+    uint32_t a=0,b=0;
+    bool first=read(0,a),second=read(1,b);
+    if (!first && !second) return ready=!SD.exists(path(0)) && !SD.exists(path(1))
+        && !SD.exists("/am1-box/users.ready");
+    if (!read(second && (!first || am1store::newer(b,a)) ? 1 : 0,generation)) return false;
+    auto bytes=buffer();
+    count=bytes[48];
+    for (int i=0;i<count;++i) {
+      auto record=bytes+headerSize+i*recordSize;
+      memcpy(items[i].userId,record,65); memcpy(items[i].name,record+65,25);
+      items[i].active=false;
+    }
+    ready=(first && second && a==b) || save();
+    return ready;
   }
-  ++generation;ready=true;error="";return true;
- }
- bool begin(const char* own,const char* legacy,const char* name){
-  ready=false;if(!validUUID(own)){error="Device ID missing";return false;}
-  bool found=loadLatest();
-  if(found){if(strcmp(selfUUID,own)){error="Wrong box SD card";return false;}return save();}
-  if(SD.exists("/am1-net/contacts0.bin") || SD.exists("/am1-net/contacts1.bin") || SD.exists("/am1-net/contacts.ready")){error="Contacts damaged";return false;}
-  snprintf(selfUUID,sizeof(selfUUID),"%s",own);
-  if(validUUID(legacy) && strcmp(own,legacy)){count=1;snprintf(items[0].uuid,37,"%s",legacy);snprintf(items[0].name,25,"%s",name);items[0].active=true;}
-  if(!save())return false;File f=SD.open("/am1-net/contacts.ready",FILE_WRITE);uint8_t marker=1;bool ok=f && f.write(&marker,1)==1;f.flush();f.close();if(!ok){ready=false;error="Contacts save failed";}return ok;
- }
- bool beginIndependent(const char* own,const char* previous,const char* name){
-  bool found=loadLatest();
-  if(found && strcmp(selfUUID,own)){
-   if(!validUUID(previous) || strcmp(selfUUID,previous)){ready=false;error="Wrong box SD card";return false;}
-   // Explicit transition from the old baked-in identity. Keep conversation
-   // slots/audio, but never inherit its authority to send to approved peers.
-   snprintf(selfUUID,sizeof(selfUUID),"%s",own);snprintf(selfName,sizeof(selfName),"%s",name);
-   for(auto& c:items){c.active=false;c.removePending=false;}return save();
+  int find(const char* userId) const {
+    for (int i=0;i<count;++i) if (!strcmp(items[i].userId,userId)) return i;
+    return -1;
   }
-  if(!begin(own,"",""))return false;
-  if(!found){snprintf(selfName,sizeof(selfName),"%s",name);return save();}return true;
- }
- void attach(am1::Experience& d){
-  int previous=d.selectedContact;bool settingsFocused=previous==d.contactCount;d.contactCount=count;if(settingsFocused)d.selectedContact=count;for(int i=0;i<d.contactCapacity;i++){d.contactActive[i]=i<count && items[i].active;d.names[i]=i<count?label(i):"Contact";}
-  if(d.selectedContact>count || (d.view==am1::Contacts && d.selectedContact<count && !items[d.selectedContact].active))d.selectFirst();
-  if(previous!=d.selectedContact)d.stop();
- }
- bool remove(int slot){if(!ready || slot<0 || slot>=count)return false;items[slot].active=false;items[slot].removePending=true;return save();}
- int pendingRemoval()const{for(int i=0;i<count;i++)if(items[i].removePending)return i;return -1;}
+  void attach(am1::Experience& device) const {
+    int previous=device.selectedContact;
+    bool settings=previous==device.contactCount && device.contactCount>0;
+    device.contactCount=count;
+    for (int i=0;i<device.contactCapacity;++i) {
+      device.contactActive[i]=ready && i<count && items[i].active;
+      device.names[i]=i<count ? items[i].name : "Contact";
+    }
+    if (settings) device.selectedContact=count;
+    else if (!device.isContact() || (device.view==am1::Contacts && !device.contactActive[previous])) device.selectFirst();
+    if (device.selectedContact!=previous) device.stop();
+  }
+  int apply(const am1app::Allowlist* list,am1::Experience& device) {
+    for (auto& item:items) item.active=false;
+    bool changed=false;
+    int skipped=0;
+    for (int i=0;ready && list && i<list->entryCount;++i) {
+      const auto& entry=list->entries[i];
+      if (!am1app::validMessageUserId(entry.userId,entry.userIdBytes)) { ++skipped; continue; }
+      int slot=find(entry.userId);
+      if (slot<0) {
+        if (count==device.contactCapacity) { ++skipped; continue; }
+        slot=count++;
+        strcpy(items[slot].userId,entry.userId);
+        changed=true;
+      }
+      auto& item=items[slot];
+      item.active=true;
+      char name[25]{};
+      for (unsigned j=0;j<entry.displayNameBytes;++j) name[j]=entry.displayName[j] ? entry.displayName[j] : '?';
+      if (strcmp(item.name,name)) { strcpy(item.name,name); changed=true; }
+    }
+    if (changed) {
+      ready=save();
+      if (ready && !SD.exists("/am1-box/users.ready")) {
+        File marker=SD.open("/am1-box/users.ready",FILE_WRITE);
+        ready=bool(marker); marker.close();
+      }
+    }
+    attach(device);
+    return skipped;
+  }
 };

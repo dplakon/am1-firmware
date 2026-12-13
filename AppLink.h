@@ -4,10 +4,6 @@
 #include "AppSnapshotStore.h"
 
 namespace am1app {
-inline void logDiscardedRelayAudio(const char* senderUuid) {
-  Serial.printf("[AM1APP] {\"event\":\"relay_audio_discarded\",\"sender_uuid\":\"%s\"}\n",senderUuid);
-}
-
 enum class LinkState { requesting_code, showing_code, waiting_for_app, already_linked, retired, linked, connected, attention };
 struct Frame { LinkState state; Code challenge; const char* notice; unsigned minutesLeft; };
 enum class Outcome { Issued, Waiting, PickedUp, AlreadyLinked, DeadToken, Retired, Revoked,
@@ -66,7 +62,7 @@ class AppLink {
   Allowlist appliedAllowlist, candidate;
   AppHTTP http;
   Route active=Route::Code;
-  const char* uuid=nullptr; // DeviceIdentity's stable UUID buffer, never its relay token.
+  const char* uuid=nullptr;
   PickupRecord pending;
   Timer codeLifetime, globalWait, nextHeartbeat;
   time_t rateLimitUntil=0;
@@ -88,12 +84,14 @@ class AppLink {
     if (route==Route::Snapshot) return snapshotWork;
     return route==Route::Ack ? ackWork : healthWork;
   }
+  bool credentialCheckPending=false;
   bool allowlistApplied=false, allowlistChanged=false;
   void publishAllowlist() {
     appliedAllowlist=candidate;
     allowlistApplied=allowlistChanged=true;
   }
   void resetCheckIn() {
+    credentialCheckPending=false;
     allowlistChanged|=allowlistApplied;
     allowlistApplied=false;
     store={}; ack.clear(); heartbeat.clear(); snapshotWork={}; ackWork={}; healthWork={};
@@ -258,6 +256,7 @@ class AppLink {
   }
   Result handleResponse(Outcome outcome,uint32_t now,time_t clock,bool storageReady) {
     Slice json=http.json();
+    if (outcome==Outcome::Snapshot || outcome==Outcome::Heartbeat || outcome==Outcome::Acked) credentialCheckPending=false;
     switch (outcome) {
       case Outcome::Issued: return acceptLinkCode(json,now,clock);
       case Outcome::PickedUp: return acceptCredential(json,now);
@@ -333,8 +332,17 @@ public:
     }
   }
   bool operational() const { return mode==Mode::Operational; }
+  // The message endpoints return a plain-text 401. Let authenticated check-in
+  // distinguish a revoked credential from a deployment login page before erasing NVS.
+  void checkMessageCredential() {
+    credentialCheckPending=true;
+    snapshotWork={};
+  }
+  const char* messageCredential() const {
+    return operational() && !credentialCheckPending ? credentials.deviceSecret() : "";
+  }
   bool hasAppliedAllowlist() const { return allowlistApplied; }
-  const Allowlist* relayAllowlist() const {
+  const Allowlist* messageAllowlist() const {
     return operational() && hasAppliedAllowlist() ? &appliedAllowlist : nullptr;
   }
   bool takeAllowlistChange() {

@@ -7,7 +7,7 @@ class LegacyStorage {
   uint32_t generation=0,lastPayloadCRC=0;
   uint8_t bytes[am1store::bufferSize],verify[am1store::bufferSize];
   am1::Experience recovered;
-  const char* slots[2]={"/am1-net/state0.bin","/am1-net/state1.bin"};
+  const char* slots[2]={"/am1-box/state0.bin","/am1-box/state1.bin"};
   bool readSlot(int slot,uint32_t& gen){
     File f=SD.open(slots[slot],FILE_READ);if(!f)return false;
     size_t n=f.size();if(n>sizeof(bytes)){f.close();return false;}
@@ -37,7 +37,7 @@ public:
   }
   bool begin(am1::Experience& d){
     ready=false;
-    if(!SD.exists("/am1-net") && !SD.mkdir("/am1-net")){error="SD folder error";return false;}
+    if(!SD.exists("/am1-box") && !SD.mkdir("/am1-box")){error="SD folder error";return false;}
     uint32_t gens[2]={};bool valid[2]={};
     valid[0]=readSlot(0,gens[0]);valid[1]=readSlot(1,gens[1]);
     if(valid[0] || valid[1]){
@@ -65,7 +65,7 @@ public:
     if(!ok){error="State verify failed";return false;}
     active=target;++generation;lastPayloadCRC=fingerprint;error="";return true;
   }
-  // Small receipts outlive deleted incoming WAVs so a lost relay ACK cannot
+  // Small receipts outlive deleted incoming WAVs so a lost delivery ACK cannot
   // download the same deleted message again. Ignore intent markers while the
   // message is still in the durable index (e.g. a failed deletion commit).
   bool wasDeleted(const char* path){

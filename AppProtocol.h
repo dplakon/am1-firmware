@@ -32,20 +32,6 @@ inline bool validRequestId(const char* s) {
   size_t n=strlen(s);
   return n && n<=64 && strspn(s,"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-")==n;
 }
-inline void freshUuid(char (&out)[37]) {
-  uint8_t bytes[16];
-  esp_fill_random(bytes,sizeof(bytes));
-  bytes[6]=(bytes[6]&15)|64;
-  bytes[8]=(bytes[8]&63)|128;
-  const char* digits="0123456789abcdef";
-  char* p=out;
-  for (unsigned i=0;i<16;i++) {
-    if (i==4 || i==6 || i==8 || i==10) *p++='-';
-    *p++=digits[bytes[i]>>4]; *p++=digits[bytes[i]&15];
-  }
-  *p=0;
-}
-
 inline bool validCode(const char* s) {
   if (strlen(s)!=11 || s[0]!='B' || s[1]!='-' || s[6]!='-') return false;
   for (int i=2;i<11;i++) if (i!=6 && !strchr("23456789ABCDEFGH",s[i])) return false;

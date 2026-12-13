@@ -8,8 +8,6 @@ class Preferences {
   Records* current=nullptr;
 public:
   inline static std::map<std::string,Records> namespaces;
-  // Existing identity tests seed the relay namespace directly.
-  inline static Records& values=namespaces["am1-relay"];
   inline static bool beginOK=true,writeOK=true,readBackOK=true,removeOK=true;
   bool begin(const char* space,bool) { current=beginOK ? &namespaces[space] : nullptr; return beginOK; }
   bool isKey(const char* key) { return current && current->count(key); }

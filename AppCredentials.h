@@ -35,7 +35,7 @@ inline bool decodePickupRecord(const char* input,const char* hardware,PickupReco
 class AppCredentials {
   char hardware[13]{};
   char operational[65]{}, epoch[37]{};
-  static constexpr const char* space="am1-app";
+  static constexpr const char* space="am1-box";
   // One atomic record. The random public epoch scopes SD snapshots to this
   // pickup, even if the same physical Box is later assigned to another Line.
   Credential readOperational(Preferences& prefs,char (&secret)[65],char (&binding)[37]) const {

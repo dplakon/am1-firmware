@@ -10,7 +10,7 @@ inline uint32_t crc(const uint8_t* p,size_t n){
   uint32_t c=~uint32_t(0);while(n--){c^=*p++;for(int i=0;i<8;i++)c=(c>>1)^(0xedb88320u & (0u-(c&1)));}return ~c;
 }
 inline bool newer(uint32_t a,uint32_t b){return int32_t(a-b)>0;}
-inline void pathFor(int id,char* out,size_t n){snprintf(out,n,"/am1-net/rec-%08d.wav",id);}
+inline void pathFor(int id,char* out,size_t n){snprintf(out,n,"/am1-box/rec-%08d.wav",id);}
 inline bool validMessage(const am1::Message& m){
   if(m.id<0 || m.id>2000000000 || m.sample<0 || m.sample>=am1::Experience::contactCapacity || m.contact<0 || m.contact>=am1::Experience::contactCapacity ||
      !m.duration || m.duration>am1audio::maxDurationMs || !memchr(m.path,0,sizeof(m.path)))return false;

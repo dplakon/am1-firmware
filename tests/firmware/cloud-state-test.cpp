@@ -5,12 +5,13 @@
 int main(){
  const char* id="11111111-1111-4111-8111-111111111111";
  assert(validUUID(id) && !validUUID("001122334455") && !validUUID("11111111-1111-1111-8111-111111111111"));
- DeviceIdentity first;assert(first.begin("001122334455") && first.needsName && !first.ready);
- assert(first.create("Parents") && first.ready && !first.registered && validUUID(first.uuid));
- std::string generated=first.uuid,key=first.token;assert(first.confirm());
- DeviceIdentity reboot;assert(reboot.begin("001122334455") && reboot.registered && generated==reboot.uuid && key==reboot.token);
- DeviceIdentity wrong;assert(!wrong.begin("aabbccddeeff"));
- Preferences::values.clear();Preferences::writeOK=false;DeviceIdentity failed;assert(failed.begin("001122334455"));assert(!failed.create("Parents"));Preferences::writeOK=true;
+ Preferences::namespaces["am1-relay"]["identity2"]="retired relay record";
+ DeviceIdentity first;assert(first.begin("001122334455") && validUUID(first.uuid));
+ DeviceIdentity reboot;assert(reboot.begin("001122334455") && !strcmp(first.uuid,reboot.uuid));
+ DeviceIdentity wrong;assert(!wrong.begin("aabbccddeeff") && !*wrong.uuid);
+ Preferences::namespaces["am1-box"]["identity"]="damaged";assert(!wrong.begin("001122334455"));
+ Preferences::namespaces["am1-box"].clear();Preferences::writeOK=false;
+ assert(!wrong.begin("001122334455") && !*wrong.uuid);Preferences::writeOK=true;
  // Demo filesystem is kept intact and never imported into the new conversation.
  auto old=std::make_shared<FakeFileData>();old->bytes={1,2,3};SD.files["/am1-v2/state0.bin"]=old;SD.files["/grandma.wav"]=old;
  am1::Experience d;Storage store;assert(store.begin(d));assert(d.count==0 && d.contactCount==1);

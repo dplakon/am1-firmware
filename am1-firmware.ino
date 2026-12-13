@@ -22,9 +22,7 @@
 #include "NotificationSound.h"
 #include "USBDrive.h"
 #include "ContactSettingsUI.h"
-#include "RelayEndpoint.h"
 #include "AppLinkUI.h"
-#include "FirstRunUI.h"
 
 // ILI9341's SPIClass overload takes DC, CS; ST7789 took CS, DC.
 Adafruit_ILI9341 tft(&SPI,board::tftDC,board::tftCS,board::tftReset);
@@ -43,17 +41,14 @@ ContactsUI ui(canvas);
 WiFiSettings wifi;
 WiFiUI wifiUI(canvas);
 MessageUploader uploader;
-MessageReceiver inbox(am1app::logDiscardedRelayAudio);
-ContactManager contacts;ContactSettingsUI contactUI(canvas);
-am1contacts::Model screenContacts;ContactBook screenBook;
+MessageReceiver inbox;
+ContactBook contacts,screenBook;
+ContactSettingsUI contactUI(canvas);
+int contactRow=0,screenContactRow=0;
 DeviceIdentity identity;
 am1app::AppLink appLink;
 am1app::AppLinkUI appLinkUI(canvas);
 am1app::Frame screenLink; bool showLink=false;
-FirstRun firstRun(identity,contacts.setupTransport(),contacts.model.keyboard);
-FirstRunUI firstRunUI(canvas);FirstRun::Frame screenSetup;bool screenFirstRun=false;
-bool identityAttached=false;
-char deviceIdentity[37]={};
 am1::Draft previousDraft;
 int displayRow=240;
 am1::Experience screenDevice;
@@ -76,8 +71,12 @@ void hushAlert(uint32_t now){
 bool routeContacts(char input,int delta,uint32_t now){
   if(device.view!=am1::ContactSettings)return false;
   bool asleep=!device.awake;device.wake(now);if(asleep)return true;
-  contacts.input(input,delta,now,device);
-  if(contacts.model.exit){contacts.model.exit=false;device.view=am1::SettingsMenu;device.settingsItem=3;}
+  if(input=='b')contactRow=std::clamp(contactRow+delta,0,contacts.count);
+  if(input=='c' || (input=='k' && contactRow==contacts.count)){
+    device.view=am1::SettingsMenu;device.settingsItem=3;
+  }else if(input=='k'){
+    device.stop();device.selectedContact=contactRow;device.historyRow=0;device.view=am1::History;
+  }
   return true;
 }
 bool routeWiFi(char input,int delta,uint32_t now){
@@ -103,7 +102,6 @@ void playPressAction(uint32_t now){
   hushAlert(now);
   if(uploader.busy()){device.wake(now);return;}
   if(routeContacts('p',0,now) || routeWiFi('p',0,now))return;
-  contacts.suspend();
   inbox.suspend(now);
   if(device.current() && !device.recording())wifi.prepareAudio(now);
   device.play(now);
@@ -112,9 +110,8 @@ void drawScreen(uint32_t now){
   static const char* wifiNotice="";static uint32_t wifiNoticeSince=0;
   if(strcmp(wifiNotice,wifi.model.notice)){wifiNotice=wifi.model.notice;wifiNoticeSince=now;}
   if(wifi.model.notice[0] && now-wifiNoticeSince>=2200){wifi.model.notice="";wifiNotice="";}
-  screenFirstRun=firstRun.active();if(screenFirstRun)screenSetup=firstRun.frame(wifi.model.connected);
-  screenDevice=device;screenDevice.freeze();screenContacts=contacts.model;screenBook=contacts.book;screenWiFi=wifi.model;screenTime=now;
-  showLink=!screenFirstRun && am1app::showAppLinkFrame(screenDevice,appLink.operational(),now);
+  screenDevice=device;screenDevice.freeze();screenContactRow=contactRow;screenBook=contacts;screenWiFi=wifi.model;screenTime=now;
+  showLink=am1app::showAppLinkFrame(screenDevice,appLink.operational(),now);
   if(showLink)screenLink=appLink.frame(now,time(nullptr));
   snprintf(screenNetwork,sizeof(screenNetwork),"%s",wifi.label());
   screenEncoder=encoderOK;screenCard=player.cardOK && storage.ready;displayRow=0;
@@ -124,9 +121,8 @@ void drawScreen(uint32_t now){
 void drawBand(){
   canvas.beginBand(displayRow);
   if(screenDevice.view==am1::WiFiSettings && screenDevice.awake)wifiUI.draw(screenWiFi,screenTime,displayRow,displayRow+DisplayCanvas::bandRows);
-  else if(screenFirstRun)firstRunUI.draw(screenSetup,displayRow,displayRow+DisplayCanvas::bandRows);
   else if(showLink)appLinkUI.draw(screenLink,screenWiFi.connected,screenDevice.view==am1::AppLinkSettings,displayRow,displayRow+DisplayCanvas::bandRows);
-  else if(screenDevice.view==am1::ContactSettings && screenDevice.awake)contactUI.draw(screenContacts,screenBook,screenTime,displayRow,displayRow+DisplayCanvas::bandRows,strstr(screenNetwork,"connected") && !strstr(screenNetwork,"disconnected"));
+  else if(screenDevice.view==am1::ContactSettings && screenDevice.awake)contactUI.draw(screenContactRow,screenBook,displayRow,displayRow+DisplayCanvas::bandRows,strstr(screenNetwork,"connected") && !strstr(screenNetwork,"disconnected"));
   else ui.draw(screenDevice,screenTime,screenEncoder,screenCard,screenNetwork,screenSDStatus,screenSDDetail,displayRow,displayRow+DisplayCanvas::bandRows);
   tft.drawRGBBitmap(0,displayRow,canvas.getBuffer(),320,DisplayCanvas::bandRows);
   displayRow+=DisplayCanvas::bandRows;
@@ -156,14 +152,13 @@ void recordPressAction(uint32_t now){
   hushAlert(now);
   if(uploader.busy()){uploader.cancel();return;}
   if(routeContacts('c',0,now) || routeWiFi('c',0,now))return;
-  contacts.suspend();
   inbox.suspend(now);
   if(device.view==am1::History || device.view==am1::DiskMenu || device.view==am1::SettingsMenu || device.view==am1::VolumeEdit || device.view==am1::AppLinkSettings || device.confirmingDeletion()){device.record(now);player.stop();return;}
   if(device.view!=am1::Contacts || !device.isContact() || !device.contactActive[device.selectedContact])return;
   if(device.recording()){device.record(now);return;}
   player.stop();device.stop();
   if(!player.cardOK || !storage.ready){device.notify("SD unavailable",now);return;}
-  if(!contacts.book.ready){device.notify("Contacts unavailable",now);return;}
+  if(!contacts.ready){device.notify("Contacts unavailable",now);return;}
   if(!storage.canFit(Storage::recordingAdmissionBytes)){device.notify("SD full; free space",now);return;}
   int id=storage.unusedId(device.nextId);
   if(id<0){device.notify("Audio IDs exhausted",now);return;}
@@ -182,7 +177,7 @@ void mountUSB(uint32_t now){
   device.usbRequested=false;
   if(!usbReady || !player.cardOK){device.notify("Check USB / SD",now);return;}
   if(recorder.active() || device.recording() || uploader.busy()){device.notify("Finish current task",now);return;}
-  player.stop();device.stop();hushAlert(now);inbox.suspend(now);contacts.suspend();
+  player.stop();device.stop();hushAlert(now);inbox.suspend(now);
   // Save and close all app files before exposing a stable, read-only card snapshot.
   if(storage.ready && !storage.save(device)){device.notify(storage.error,now);return;}
   wifi.prepareAudio(now);
@@ -209,12 +204,11 @@ void dialPressAction(uint32_t now){
   hushAlert(now);
   if(uploader.busy()){device.wake(now);return;}
   if(routeContacts('k',0,now) || routeWiFi('k',0,now))return;
-  contacts.suspend();
   inbox.suspend(now);
   device.click(now);
   if(device.usbRequested){mountUSB(now);return;}
   if(device.view==am1::WiFiSettings)wifi.model.open();
-  if(device.view==am1::ContactSettings)contacts.model.open();
+  if(device.view==am1::ContactSettings)contactRow=0;
   if(device.playback!=am1::Playing)player.stop();
   if(device.deleteRequested){
     device.deleteRequested=false;player.stop();
@@ -227,12 +221,12 @@ void dialPressAction(uint32_t now){
   if(device.sendRequested){
     device.sendRequested=false;
     if(!player.cardOK || !storage.ready){device.notify("SD unavailable",now);return;}
-  if(!contacts.book.ready){device.notify("Contacts unavailable",now);return;}
+    if(!contacts.ready){device.notify("Contacts unavailable",now);return;}
     if(WiFi.status()!=WL_CONNECTED){device.notify("Connect Wi-Fi first",now);return;}
     if(!storage.save(device)){device.notify("Save failed",now);return;}
-    if(!identity.ready){device.notify("Device ID missing",now);return;}
+    if(!device.contactActive[device.selectedContact]){device.notify("Could not deliver",now);return;}
     wifi.prepareAudio(now); // Keep scans/reconnects out of this transfer as well.
-    if(!uploader.begin(device.draft()->message,relay::host,relay::port,identity.token,deviceIdentity,contacts.book.items[device.selectedContact].uuid,millis())){
+    if(!uploader.begin(device.draft()->message,identity.uuid,appLink.messageCredential(),contacts.items[device.selectedContact].userId,millis())){
       device.notify(uploader.error(),millis());uploader.reset();return;
     }
     device.sending=true;device.sendPercent=0;device.sendPhase=uploader.phase();device.wake(millis());
@@ -249,12 +243,6 @@ void finishControl(uint32_t now){
 }
 void control(char input,int delta,uint32_t now){
   appLink.suspend(now); // Release TLS before any explicit contact/send/audio/USB action.
-  if(firstRun.active()){
-    device.wake(now);
-    if(device.view==am1::WiFiSettings){routeWiFi(input,delta,now);if(device.view!=am1::WiFiSettings)device.view=am1::Contacts;}
-    else{firstRun.input(input,delta);if(firstRun.openWiFi){firstRun.openWiFi=false;device.view=am1::WiFiSettings;wifi.model.open();}}
-    return;
-  }
   finishControl(now);
   if(usbMode)return;
   hushAlert(now);
@@ -268,14 +256,14 @@ void control(char input,int delta,uint32_t now){
   }
   if(input=='b'){
     browseAction(delta,now);
-    if(device.playback==am1::Playing || uploader.busy() || contacts.busy() || inbox.busy())return;
+    if(device.playback==am1::Playing || uploader.busy() || inbox.busy())return;
     player.stop();
     alertSound.begin(device.volumePercent,now,am1sound::Kind::Dial);
     return;
   }
   // Freeze WAV output during the short cue; preserve the current position and
   // Playing/Paused state so the eventual action still toggles correctly.
-  player.stop();contacts.suspend();inbox.suspend(now);
+  player.stop();inbox.suspend(now);
   pendingControl.queue(input);
   auto kind=input=='c'?am1sound::Kind::Record:input=='p'?am1sound::Kind::Play:am1sound::Kind::Select;
   if(!alertSound.begin(device.volumePercent,now,kind))finishControl(now);
@@ -292,15 +280,14 @@ void serviceUpload(uint32_t now){
       if(!storage.save(device)){device.drafts[contact]=draftBefore;device.notify("Queued; sync failed",millis());}
       storage.space(device);
     }else device.notify(storage.error[0]?storage.error:"Queued; draft kept",millis());
-    Serial.printf("Relay acknowledged queue receipt %s\n",uploader.receipt());
-  }else{device.notify(uploader.error(),now);Serial.println(uploader.error());}
+    Serial.println("Message queued");
+  }else{if(uploader.unauthorized())appLink.checkMessageCredential();device.notify(uploader.error(),now);Serial.println(uploader.error());}
   uploader.reset();
 }
 void printReceiver(){
-  Serial.printf("Relay: https://%s/api/messages\n",relay::host);
-  Serial.printf("Box UUID: %s; name: %s\n",deviceIdentity,identity.name);
+  Serial.printf("Messaging host %s, Box UUID %s\n",am1app::host,identity.uuid);
   Serial.println("Record, preview with Play, click dial to send. Failed sends keep the draft.");
-  Serial.println("Queued means stored on the relay; it does not mean received or heard yet.");
+  Serial.println("Queued means accepted by the device server.");
   Serial.println("Incoming messages poll every 15 seconds while idle and are acknowledged only after SD save.");
 }
 
@@ -333,15 +320,15 @@ void printSDStatus(){
                 (unsigned long long)(SD.cardSize()/(1024*1024)),(unsigned long)sdFrequency);
   Serial.printf("[SD] AM-1 saved state: %s\n",storage.ready?"READY":"NOT READY");
   if(storage.error[0])Serial.printf("[SD] State detail: %s\n",storage.error);
-  if(!storage.ready)Serial.println("[SD] Keep /am1-net and its WAV files. Back up the card before repairing saved state.");
+  if(!storage.ready)Serial.println("[SD] Keep /am1-box and its WAV files. Back up the card before repairing saved state.");
 }
 void help(){
-  Serial.println("AM-1 S3 FeatherWing: voice recording, WAV playback, and private HTTPS relay.");
+  Serial.println("AM-1 S3 FeatherWing: voice recording, WAV playback, and device-server messaging.");
   Serial.println("[ / ] scroll, p play/pause, c record/finish/back, k dial click, z sleep, w wake, s SD status, ? help.");
   Serial.println("Hold Record to capture; release to finish. Limit 60 seconds. Hold again to retry.");
   Serial.println("Settings > Wi-Fi: scan, enter password with dial, Play to connect. Record changes keyboard case/group.");
   Serial.println("Unread received messages: soft bleep on arrival and every minute while idle. Volume 0 mutes it.");
-  Serial.println("Settings > Contacts: six-digit invitations, requests, nicknames, and removal. No PIN required.");
+  Serial.println("Settings > Contacts: history for contacts managed in the AM-1 app.");
   Serial.println("Settings > Disk > Mount USB exports read-only SD. Eject on computer, then dial Done (serial k). Audio/messaging pause during export.");
   printReceiver();
 }
@@ -384,16 +371,11 @@ void bootStage(uint32_t stage){
 }
 void updateAppContacts(){
   if(!appLink.takeAllowlistChange())return;
-  int skipped=contacts.setAppAllowlist(appLink.relayAllowlist(),device);
-  if(skipped)Serial.printf("[AM1APP] {\"event\":\"contact_book_full\",\"skipped\":%d}\n",skipped);
-}
-void attachIndependentIdentity(){
-  if(identityAttached || !identity.ready)return;
-  snprintf(deviceIdentity,sizeof(deviceIdentity),"%s",identity.uuid);
-  if(storage.ready){if(contacts.book.beginIndependent(deviceIdentity,identity.legacyUUID,identity.name))contacts.book.attach(device);else device.notify(contacts.book.error,millis());}
-  contacts.configure(relay::host,identity.token,deviceIdentity);inbox.contactBook(contacts.book);
-  inbox.configure(relay::host,relay::port,identity.token,deviceIdentity);identityAttached=true;
-  Serial.printf("Box UUID: %s; first-run registration: %s\n",deviceIdentity,identity.registered?"saved":"pending");
+  auto list=appLink.messageAllowlist();
+  if(!list)inbox.clearAssignment(millis());
+  int skipped=contacts.apply(list,device);
+  if(!contacts.ready)device.notify("Contacts unavailable",millis());
+  if(skipped)Serial.printf("[AM1APP] Skipped %d unavailable contact slots\n",skipped);
 }
 void setup(){
   previousBootStage=bootTrace[0]==0x414d3142 && esp_reset_reason()!=ESP_RST_POWERON?bootTrace[1]:BootUnknown;
@@ -436,11 +418,11 @@ void setup(){
   char hardwareID[13];snprintf(hardwareID,sizeof(hardwareID),"%012llx",(unsigned long long)ESP.getEfuseMac());
   if(!identity.begin(hardwareID)){Serial.println(identity.error);device.notify(identity.error,millis());}
   appLink.begin(hardwareID,identity.uuid,player.cardOK && storage.ready);
-  firstRun.begin();
   bootStage(BootClock);
   configTzTime("CST6CDT,M3.2.0,M11.1.0","time.cloudflare.com","pool.ntp.org"); // Required for certificate validity checks.
   bootStage(BootContacts);
-  attachIndependentIdentity();
+  if(storage.ready && !contacts.begin(identity.uuid))device.notify("Contacts unavailable",millis());
+  contacts.attach(device);
   updateAppContacts();
   bootStage(BootReady);
   Serial.printf("Wi-Fi ready; free internal RAM: %u\n",unsigned(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)));
@@ -479,34 +461,33 @@ void loop(){
   digitalWrite(board::led,device.light(millis())?HIGH:LOW);
   if(!device.recording() && !alertSound.active() && !pendingControl.input)player.service(device);
   serviceUpload(millis());
-  attachIndependentIdentity();
-  bool setupActive=firstRun.active();
-  firstRun.service(relay::host,millis(),WiFi.status()==WL_CONNECTED,device.view!=am1::WiFiSettings);
-  if(setupActive){device.wake(millis());if(!firstRun.active()){contacts.forceSync();device.selectFirst();device.notify("Setup complete",millis());}}
   bool audioBusy=device.recording() || device.playback==am1::Playing || alertSound.active() || pendingControl.input;
   bool backgroundQuiet=millis()-device.lastInteraction>=2000;
-  if(!firstRun.active() && !appLink.busy())contacts.service(millis(),device,WiFi.status()==WL_CONNECTED,!uploader.busy() && !inbox.busy() && !audioBusy && device.view!=am1::WiFiSettings && !device.confirmingDeletion() && identity.ready,backgroundQuiet);
-  inbox.service(millis(),device,storage,backgroundQuiet && !appLink.busy() && !firstRun.active() && !contacts.busy() && contacts.book.ready && !uploader.busy() && !audioBusy && device.view!=am1::WiFiSettings && !device.confirmingDeletion() && identity.ready && WiFi.status()==WL_CONNECTED,appLink.relayAllowlist());
-  bool appAllowed=backgroundQuiet && !firstRun.active() && identity.ready && WiFi.status()==WL_CONNECTED
-      && !audioBusy && !recorder.active() && !uploader.busy() && !contacts.busy() && !inbox.busy()
+  bool networkAllowed=backgroundQuiet && WiFi.status()==WL_CONNECTED && !audioBusy && !uploader.busy()
       && device.view!=am1::WiFiSettings && !device.confirmingDeletion();
+  inbox.service(millis(),device,storage,contacts,networkAllowed && !appLink.busy() && contacts.ready
+      && appLink.messageAllowlist(),identity.uuid,appLink.messageCredential());
+  if(inbox.takeCredentialCheck())appLink.checkMessageCredential();
+  bool appAllowed=networkAllowed && !recorder.active() && !inbox.busy();
   appLink.service(millis(),time(nullptr),appAllowed,player.cardOK,storage.ready);
   updateAppContacts();
   static const char* lastReceiveError="";
   if(strcmp(lastReceiveError,inbox.error())){
-    lastReceiveError=inbox.error();if(lastReceiveError[0])Serial.printf("Incoming: %s\n",lastReceiveError);
+    lastReceiveError=inbox.error();
+    if(lastReceiveError[0])Serial.printf("Incoming: %s\n",lastReceiveError);
+    if(!strcmp(lastReceiveError,"Messages unavailable"))device.notify(lastReceiveError,millis());
   }
   alerts.observe(device,millis());
-  if(alerts.due(device,millis(),firstRun.active() || !storage.ready || !player.cardOK || device.confirmingDeletion() || device.view==am1::ContactSettings || contacts.busy() || recorder.active() || uploader.busy() || inbox.busy() || alertSound.active())){
+  if(alerts.due(device,millis(),!storage.ready || !player.cardOK || device.confirmingDeletion() || device.view==am1::ContactSettings || recorder.active() || uploader.busy() || inbox.busy() || alertSound.active())){
     player.stop();wifi.prepareAudio(millis());inbox.suspend(millis());
     appLink.suspend(millis());
     alerts.attempted(millis());alertSound.begin(device.volumePercent,millis());
   }
   alertSound.service(millis());
   audioBusy=device.recording() || device.playback==am1::Playing || alertSound.active() || pendingControl.input;
-  wifi.service(millis(),appLink.busy() || contacts.busy() || uploader.busy() || inbox.busy() || audioBusy,device.view==am1::WiFiSettings);
+  wifi.service(millis(),appLink.busy() || (uploader.busy() && !uploader.waitingToRetry()) || inbox.busy() || audioBusy,device.view==am1::WiFiSettings);
   static uint32_t lastPersist=0;
-  if(!contacts.busy() && !uploader.busy() && !inbox.busy() && !audioBusy && storage.ready && millis()-lastPersist>=3000){
+  if(!uploader.busy() && !inbox.busy() && !audioBusy && storage.ready && millis()-lastPersist>=3000){
     lastPersist=millis();if(!storage.save(device))device.notify(storage.error,millis());
   }
   static uint32_t lastFrame=0;

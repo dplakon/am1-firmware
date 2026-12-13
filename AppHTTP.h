@@ -1,6 +1,6 @@
 #pragma once
 #include "AppProtocol.h"
-#include "RelayTransport.h"
+#include "DeviceTransport.h"
 #include <strings.h>
 
 namespace am1app {
@@ -28,7 +28,7 @@ struct Reply {
 };
 
 class AppHTTP {
-  RelayTransport tls;
+  DeviceTransport tls;
   enum class Stage { Idle, Connect, Write, Headers, Body, Finished } stage=Stage::Idle;
   Route route=Route::Code;
   char request[1024]{}, headers[2048]{}, body[kSnapshotBytes+1]{};

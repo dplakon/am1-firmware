@@ -1,5 +1,4 @@
 #include "../../StreamingWav.h"
-#include "../../ReceiveProtocol.h"
 #include <cassert>
 #include <iostream>
 int main(){
@@ -12,8 +11,6 @@ int main(){
  assert(bytes[44]==0 && bytes[45]==0 && bytes[bytes.size()-1]==0 && bytes[bytes.size()-2]==0);
  StreamingWav tooLong;assert(tooLong.begin(101));assert(!tooLong.append(pcm,maxWriterInput+1));
  am1::Message m={100,0,60000,true,true,0,true};strcpy(m.path,path);assert(am1store::validMessage(m));m.duration=60001;assert(!am1store::validMessage(m));m.duration=20000;assert(am1store::validMessage(m));
- auto parse=[](unsigned length,unsigned duration){char h[400];snprintf(h,sizeof(h),"HTTP/1.1 200 OK\r\nContent-Length: %u\r\nX-AM1-Message: 0123456789abcdef0123456789abcdef\r\nX-AM1-Contact: 0\r\nX-AM1-Duration: %u\r\nX-AM1-CRC32: 01234567\r\n\r\n",length,duration);am1receive::Header meta;return am1receive::parse(h,meta);};
- assert(parse(3840044,60000));assert(parse(1280044,20000));assert(!parse(3840046,60000));assert(!parse(3840044,60001));
  static_assert(sizeof(StreamingWav)<2500,"Trimming must not expand the WAV writer's RAM buffer");
 
  // The recorder has already withheld the end trim; the writer trims the start.
@@ -43,7 +40,7 @@ int main(){
  std::fill(pcm,pcm+1024,INT16_MAX);
  for(uint32_t i=0;i<minimumInput-1;){uint32_t n=std::min(1024u,minimumInput-1-i);assert(wav.append(pcm,n));i+=n;}
  assert(!wav.finish(path,sizeof(path)) && strcmp(wav.error,"Too short; try again")==0);
- assert(!SD.exists("/am1-net/rec-00000103.wav"));
+ assert(!SD.exists("/am1-box/rec-00000103.wav"));
  assert(wav.begin(104));
  for(uint32_t i=0;i<minimumInput;){uint32_t n=std::min(1024u,minimumInput-i);assert(wav.append(pcm,n));i+=n;}
  assert(wav.finish(path,sizeof(path)) && wav.clipped);

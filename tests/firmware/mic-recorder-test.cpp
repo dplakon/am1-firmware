@@ -86,7 +86,7 @@ void checkRecording(MicRecorder& mic,int id,size_t budget){
 
 int main(){
   MicRecorder mic;
-  SD.mkdir("/am1-net");
+  SD.mkdir("/am1-box");
   checkRecording(mic,100,32768);
   checkRecording(mic,101,24576);
   checkRecording(mic,102,16384);
