@@ -21,7 +21,7 @@ public:
    s.footer("WAKE","","");return;
   }
   if(d.view==USBExport){
-   s.header("DISK > USB");s.title("Read-only USB");s.sub("Copy WAVs from am1-net",112);
+   s.header("DISK > USB");s.title("Read-only USB");s.sub("Copy WAVs from am1-box",112);
    s.sub("Eject on computer before Done",154);s.footer("DONE","","");return;
   }
   if(d.view==DiskMenu){
@@ -35,7 +35,7 @@ public:
    const char* names[]={"Volume","Wi-Fi","Disk","Contacts","AM-1 app","Back"};s.title(names[d.settingsItem]);
    if(d.settingsItem==0){snprintf(b,sizeof(b),"%d%%",d.volumePercent);s.sub(b);}
    if(d.settingsItem==1)s.sub(network);
-   if(d.settingsItem==3){if(d.contactRequests){snprintf(b,sizeof(b),"%d contact request%s",d.contactRequests,d.contactRequests==1?"":"s");s.sub(b,112,ScreenStyle::yellow);}else s.sub("Add and manage boxes");}
+   if(d.settingsItem==3)s.sub("Managed in AM-1 app");
    if(d.settingsItem==2){snprintf(b,sizeof(b),"%d messages",d.count);s.sub(b);snprintf(b,sizeof(b),"%llu MB free",(unsigned long long)(d.diskFree/1048576));s.text(b,16,148,2,ScreenStyle::muted);}
    s.footer("OPEN","BACK","");
   }else if(d.view==VolumeEdit){
@@ -52,7 +52,7 @@ public:
    if(item){snprintf(b,sizeof(b),"%d of %d  /  %s",d.historyRow+1,total,item->outgoing?"SENT":item->listened?"HEARD":"NEW");s.sub(b,110,item->listened?ScreenStyle::muted:ScreenStyle::yellow);ScreenStyle::duration(a,d.position);ScreenStyle::duration(z,item->duration);snprintf(b,sizeof(b),"%s / %s",a,z);s.sub(b,140);}
    s.footer(item?"DELETE":"BACK","BACK",d.playback==Playing?"PAUSE":"PLAY");
   }else if(!d.isContact()){
-   s.title("Settings");if(d.contactRequests){snprintf(b,sizeof(b),"%d contact request%s",d.contactRequests,d.contactRequests==1?"":"s");s.sub(b,112,ScreenStyle::yellow);}else s.sub("Device preferences");s.footer("OPEN","","");
+   s.title("Settings");s.sub("Device preferences");s.footer("OPEN","","");
   }else{
    bool recording=draft && draft->state==Recording,ready=draft && draft->state==DraftReady;
    s.header(recording?"RECORDING":ready?(d.sending?"SENDING":"DRAFT"):"CONTACTS");

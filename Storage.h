@@ -6,9 +6,9 @@
 // Message data stays immutable. Small durable receipts track heard/deleted state.
 class Storage : public LegacyStorage, public am1::HistoryStore {
  static constexpr uint32_t recordBytes=80;
- static constexpr const char* catalog="/am1-net/history.bin";
- static constexpr const char* marker="/am1-net/card-store.ready";
- const char* checkpoints[2]={"/am1-net/card0.bin","/am1-net/card1.bin"};
+ static constexpr const char* catalog="/am1-box/history.bin";
+ static constexpr const char* marker="/am1-box/card-store.ready";
+ const char* checkpoints[2]={"/am1-box/card0.bin","/am1-box/card1.bin"};
  uint32_t slots=0,generation=0;int active=-1,total=0,newCount=0,received=0,newest=-1,maxId=99;
  int contactTotal[am1::Experience::contactCapacity]={},contactReceived[am1::Experience::contactCapacity]={},contactNew[am1::Experience::contactCapacity]={};
  int contactTail[am1::Experience::contactCapacity],contactLatest[am1::Experience::contactCapacity];
@@ -99,7 +99,7 @@ public:
     if(!appendRecord(m))return false;
    }
    metadata(scratch);active=-1;generation=0;if(!checkpoint())return false;
-   const char* tmp="/am1-net/card-store.tmp";f=SD.open(tmp,FILE_WRITE);
+   const char* tmp="/am1-box/card-store.tmp";f=SD.open(tmp,FILE_WRITE);
    const char* text="AM1-CARD1\n";bool ok=f && f.write(reinterpret_cast<const uint8_t*>(text),10)==10;f.flush();f.close();
    f=SD.open(tmp,FILE_READ);char check[10];ok=ok && f && f.size()==10 && f.read(reinterpret_cast<uint8_t*>(check),10)==10 && !memcmp(check,text,10);f.close();
    if(!ok || !SD.rename(tmp,marker)){error="Migration failed";return false;}
@@ -190,10 +190,6 @@ public:
   auto m=byId(id);if(!m || m->listened)return bool(m);
   if(!putReceipt(m->path,"heard","AM1-HEARD\n")){error="Heard save failed";return false;}
   m->listened=true;if(!m->outgoing){--newCount;--contactNew[m->contact];}return true;
- }
- bool rememberDiscardedDelivery(const char* path){
-  if(SD.exists(path) && byPath(path))return true;
-  return ready && putReceipt(path,"deleted","AM1-DELETED\n");
  }
  bool wasDeleted(const char* path){return receipt(path,"deleted","AM1-DELETED\n");}
  bool eraseHistory(am1::Experience& d,bool all,int id,uint32_t now){

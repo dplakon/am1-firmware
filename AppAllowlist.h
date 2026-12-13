@@ -8,6 +8,13 @@ constexpr size_t maxAllowlistEntries = 16, maxAllowlistedBoxIds = 16;
 constexpr size_t maxDisplayNameBytes = 24; // ContactBook::Contact::name has 25 bytes including NUL.
 constexpr size_t maxUserIdBytes = 64;      // Opaque server ID; current UUIDs occupy 36 bytes.
 
+// The opaque user ID must survive HTTP field-value framing byte for byte.
+inline bool validMessageUserId(const char* id,size_t size) {
+  if (!size || size>maxUserIdBytes || id[0]==' ' || id[size-1]==' ') return false;
+  for (size_t i=0;i<size;++i) if (uint8_t(id[i])<32 || uint8_t(id[i])==127) return false;
+  return true;
+}
+
 struct AllowlistEntry {
   char userId[maxUserIdBytes+1], displayName[maxDisplayNameBytes+1];
   uint8_t userIdBytes, displayNameBytes, firstBox, boxCount;

@@ -5,8 +5,8 @@
 #include <cstring>
 #include <cerrno>
 // ESP-TLS async handshake and nonblocking I/O. Audio/SD stays on the main
-// thread; only one relay connection is active at a time on the no-PSRAM S3.
-class RelayTransport {
+// thread; only one device-server connection is active at a time on the no-PSRAM S3.
+class DeviceTransport {
   esp_tls_t* tls=nullptr;
   esp_tls_cfg_t config={};
   char host[128]={};int port=443;
@@ -15,7 +15,8 @@ class RelayTransport {
     if(n<0)errno=EIO;return int(n);
   }
 public:
-  ~RelayTransport(){close();}
+  static bool waiting(){return errno==EAGAIN || errno==EWOULDBLOCK || errno==EINPROGRESS;}
+  ~DeviceTransport(){close();}
   void close(){if(tls){esp_tls_conn_destroy(tls);tls=nullptr;}}
   bool begin(const char* hostname,int targetPort){
     close();if(targetPort!=443 || !hostname[0] || strlen(hostname)>=sizeof(host) || time(nullptr)<1735689600)return false;

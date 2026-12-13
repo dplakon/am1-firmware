@@ -4,7 +4,7 @@
 uint64_t opens(){uint64_t n=0;for(auto& p:SD.opens)n+=p.second;return n;}
 void add(am1::Experience& d,int contact,bool outgoing=false){
  int id=d.nextId++;am1::Message m={id,contact,1000,false,true,contact,outgoing};
- if(outgoing)am1store::pathFor(id,m.path,sizeof(m.path));else{char key[33];snprintf(key,sizeof(key),"%032x",id);am1receive::pathFor(key,m.path,sizeof(m.path));}
+ if(outgoing)am1store::pathFor(id,m.path,sizeof(m.path));else{snprintf(m.path,sizeof(m.path),"/am1-box/m-%048x.wav",id);}
  assert(d.append(m));
 }
 int main(){

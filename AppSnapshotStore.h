@@ -6,9 +6,9 @@ namespace am1app {
 // header has explicit offsets and CRCs for both metadata and exact JSON bytes.
 class AppSnapshotStore {
   static constexpr size_t headerBytes=92;
-  static constexpr const char* marker="/am1-net/app-snapshot.ready";
+  static constexpr const char* marker="/am1-box/app-snapshot.ready";
   static const char* fileName(int slot) {
-    return slot ? "/am1-net/app-snapshot1.bin" : "/am1-net/app-snapshot0.bin";
+    return slot ? "/am1-box/app-snapshot1.bin" : "/am1-box/app-snapshot0.bin";
   }
   struct Copy {
     uint32_t generation=0, crc=0;

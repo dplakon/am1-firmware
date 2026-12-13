@@ -37,7 +37,7 @@ struct HistoryStore {
 struct Draft { DraftState state=None;Message message;uint32_t started=0; };
 struct Experience {
   static constexpr int legacyCapacity=24,contactCapacity=16;
-  int contactCount=1,contactRequests=0;bool contactActive[contactCapacity]={true};
+  int contactCount=1;bool contactActive[contactCapacity]={true};
   const char* names[contactCapacity]={"Contact"};
   uint32_t durations[contactCapacity]={0};
   Message messages[legacyCapacity];Draft drafts[contactCapacity];
@@ -150,7 +150,7 @@ struct Experience {
     if(!isContact()){stop();view=SettingsMenu;settingsItem=0;return;}
     auto d=draft();
     if(d->state==DraftReady) {
-      if(!contactActive[selectedContact]){notify("Contact removed",now);return;}
+      if(!contactActive[selectedContact]){notify("Could not deliver",now);return;}
       if(health!=Ready){notify("Send unavailable",now);return;}
       if(!history && count>=legacyCapacity){notify("History full",now);return;}
       stop();sendRequested=true;return; // Controller must receive a durable server receipt first.

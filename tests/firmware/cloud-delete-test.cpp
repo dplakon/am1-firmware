@@ -3,7 +3,7 @@
 #include <iostream>
 void add(am1::Experience& d,bool incoming=false){
  int id=d.nextId++;am1::Message m={id,0,1000,false,true,0,!incoming};
- if(incoming){char key[33];snprintf(key,sizeof(key),"%032x",id);am1receive::pathFor(key,m.path,sizeof(m.path));}
+ if(incoming){snprintf(m.path,sizeof(m.path),"/am1-box/m-%048x.wav",id);}
  else am1store::pathFor(id,m.path,sizeof(m.path));
  auto f=SD.open(m.path,FILE_WRITE);uint8_t bytes[80]={};assert(f.write(bytes,80)==80);f.close();assert(d.append(m));
 }
@@ -19,7 +19,7 @@ int main(){
  assert(store.eraseHistory(d,false,selected,12));d.cancelDeletion();assert(d.count==23 && d.nextId==originalNext);
  assert(!SD.exists(removed.path) && store.wasDeleted(removed.path));
  // Both recovery slots retain deletion, even if newest slot is corrupted later.
- auto slots=SD.files;for(const char* name:{"/am1-net/card0.bin","/am1-net/card1.bin"}){
+ auto slots=SD.files;for(const char* name:{"/am1-box/card0.bin","/am1-box/card1.bin"}){
   auto bytes=SD.files[name]->bytes;SD.files[name]->bytes={0};Storage reboot;am1::Experience r;assert(reboot.begin(r) && r.count==23);SD.files[name]->bytes=bytes;
  }
  d.view=am1::Contacts;d.record(20);char draft[64];am1store::pathFor(d.draft()->message.id,draft,sizeof(draft));

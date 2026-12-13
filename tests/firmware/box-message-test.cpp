@@ -1,0 +1,223 @@
+#include <CapturedSerial.h>
+#include "../../MessageReceiver.h"
+#include "../../MessageUploader.h"
+#include <cassert>
+#include <iostream>
+
+using std::string;
+using am1message::Operation;
+constexpr char deviceId[]="11111111-1111-4111-8111-111111111111";
+const string secret(64,'b'), owner="owner-a";
+const string key=string(deviceId)+"-100-ef1235c2"; // CRC from zlib for this entire WAV.
+const string base="/api/device/box/messages";
+
+string wav() {
+  string bytes(32044,0);
+  am1wav::header(reinterpret_cast<uint8_t*>(bytes.data()),32000,16000);
+  return bytes;
+}
+string response(int status,const string& body="",const string& headers="") {
+  return "HTTP/1.1 "+std::to_string(status)+" Test\r\n"+headers+"Content-Length: "+
+      std::to_string(body.size())+"\r\n\r\n"+body;
+}
+string audio() {
+  return response(200,wav(),"Content-Type: audio/wav\r\nX-AM1-Message: "+key+
+      "\r\nX-AM1-Contact: 0\r\nX-AM1-Duration: 500\r\nX-AM1-CRC32: ef1235c2\r\nX-AM1-Sender: "+owner+"\r\n");
+}
+string queued() { return response(201,"AM1-RECEIVED "+key+"\n"); }
+string delivered() { return response(200,"AM1-DELIVERED "+key+"\n"); }
+string chunked(int status,const string& receipt) {
+  char length[8]; snprintf(length,sizeof(length),"%zx",receipt.size()-4);
+  return "HTTP/1.1 "+std::to_string(status)+" OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\n"
+      +receipt.substr(0,4)+"\r\n"+length+"\r\n"+receipt.substr(4)+"\r\n0\r\n\r\n";
+}
+void replace(string& text,const string& old,const string& value) {
+  size_t i=text.find(old); assert(i!=string::npos); text.replace(i,old.size(),value);
+}
+void assertRequest(const string& wire,const string& method,const string& suffix) {
+  assert(wire.find(method+" "+base+suffix+" HTTP/1.1\r\n")==0);
+  assert(wire.find("\r\nHost: "+string(am1app::host)+"\r\n")!=string::npos);
+  assert(wire.find("\r\nX-AM1-Device: "+string(deviceId)+"\r\n")!=string::npos);
+  assert(wire.find("\r\nAuthorization: Bearer "+secret+"\r\n")!=string::npos);
+  assert(scripted::hosts.back()==am1app::host);
+}
+void protocol() {
+  am1message::Key output; char path[64];
+  for (int id:{0,100,2000000000}) {
+    assert(am1message::makeKey(output,deviceId,id,0x1a));
+    assert(string(output)==string(deviceId)+"-"+std::to_string(id)+"-0000001a");
+    assert(am1receive::messagePath(output,path) && strlen(path)==63 && am1receive::validPath(path));
+  }
+  assert(!am1message::makeKey(output,deviceId,-1,0) && !am1message::makeKey(output,deviceId,2000000001,0));
+  for (auto number:{"","00","2000000001","00000000100","../a","-1"})
+    assert(!am1receive::messagePath((string(deviceId)+"-"+number+"-ef1235c2").c_str(),path));
+  assert(!am1receive::messagePath((string(deviceId)+"-1-EF1235C2").c_str(),path));
+  char request[768];
+  assert(!am1message::buildRequest(request,sizeof(request),Operation::Send,deviceId,secret.c_str(),key.c_str(),"a\r\nb",100,32044));
+  assert(!am1message::buildRequest(request,sizeof(request),Operation::Poll,deviceId,""));
+  assert(!am1message::buildRequest(request,4,Operation::Poll,deviceId,secret.c_str()));
+  for (auto length:{32043u,32044u,3840044u,3840045u}) {
+    bool ok=am1message::buildRequest(request,sizeof(request),Operation::Send,deviceId,secret.c_str(),key.c_str(),"a",100,length);
+    assert(ok==(length>=32044 && length<=3840044));
+  }
+  auto parsed=[](string header) {
+    am1message::Response reply;
+    return am1message::parseResponse(header.data(),Operation::Poll,reply);
+  };
+  string oversized=audio(); replace(oversized,"32044","3840045"); assert(!parsed(oversized));
+  string wrongType=audio(); replace(wrongType,"audio/wav","text/html"); assert(!parsed(wrongType));
+  string duplicate=audio(); replace(duplicate,"X-AM1-Contact: 0","X-AM1-Contact: 0\r\nX-AM1-Contact: 0"); assert(!parsed(duplicate));
+  assert(am1message::retryAfterMs("Sat, 01 Jan 2000 00:00:03 GMT",946684800)==3000);
+}
+struct Sending {
+  uint32_t now=100;
+  am1::Message draft;
+  MessageUploader uploader;
+  Sending() {
+    SD.files.clear(); scripted::requests.clear();
+    draft.id=100; strcpy(draft.path,"/am1-box/rec-00000100.wav");
+    File f=SD.open(draft.path,FILE_WRITE); auto bytes=wav();
+    assert(f.write(reinterpret_cast<const uint8_t*>(bytes.data()),bytes.size())==bytes.size());
+    assert(uploader.begin(draft,deviceId,secret.c_str(),owner.c_str(),now));
+  }
+  void exchange(const string& reply) {
+    scripted::response=reply;
+    size_t before=scripted::requests.size();
+    for (int i=0;i<2500 && before==scripted::requests.size();++i) uploader.service(++now);
+    assert(scripted::requests.size()==before+1);
+    auto& wire=scripted::requests.back(); assertRequest(wire,"POST","");
+    assert(wire.find("\r\nContent-Length: 32044\r\n")!=string::npos);
+    assert(wire.find("\r\nContent-Type: application/octet-stream\r\n")!=string::npos);
+    assert(wire.find("\r\nX-AM1-To: "+owner+"\r\n")!=string::npos);
+    assert(wire.find("\r\nX-AM1-Recording: 100\r\n")!=string::npos);
+    assert(wire.find("\r\nIdempotency-Key: "+key+"\r\n")!=string::npos);
+    assert(wire.substr(wire.find("\r\n\r\n")+4)==wav());
+  }
+};
+void sendResults() {
+  for (int status:{401,403,404,409,410,413,422,429,507}) {
+    Sending b; b.exchange(response(status,"server detail"));
+    assert(b.uploader.finished() && !b.uploader.delivered() && b.uploader.unauthorized()==(status==401));
+    assert(SD.exists(b.draft.path));
+    if (status==403 || status==410 || status==507) assert(string(b.uploader.error())=="Could not deliver");
+    if (status==404) {
+      assert(string(b.uploader.error())=="Messages unavailable");
+      assert(!b.uploader.begin(b.draft,deviceId,secret.c_str(),owner.c_str(),b.now+1000));
+    }
+    b.uploader.service(b.now+999999); assert(scripted::requests.size()==1);
+  }
+  for (auto invalid:{response(200,"AM1-RECEIVED "+key+"\n"),response(201,"AM1-RECEIVED wrong\n")}) {
+    Sending b; b.exchange(invalid); assert(b.uploader.finished() && !b.uploader.delivered());
+  }
+  {
+    Sending b; scripted::earlyReply=true; scripted::response=response(403);
+    for (int i=0;i<100 && !b.uploader.finished();++i) b.uploader.service(++b.now);
+    assert(b.uploader.finished() && string(b.uploader.error())=="Could not deliver");
+    assert(scripted::requests.back().size()<wav().size());
+    scripted::earlyReply=false;
+  }
+  {
+    Sending b; b.exchange(chunked(201,"AM1-RECEIVED "+key+"\n")); assert(b.uploader.delivered());
+  }
+  Sending b;
+  b.exchange(response(503,"unavailable","Retry-After: 70\r\n"));
+  assert(b.uploader.waitingToRetry());
+  b.now+=69999; b.uploader.service(b.now); assert(!scripted::open);
+  b.exchange(""); // Lost reply on retry.
+  assert(b.uploader.waitingToRetry());
+  b.now+=10000; b.exchange(queued());
+  assert(b.uploader.delivered() && scripted::requests[0]==scripted::requests[1]
+      && scripted::requests[1]==scripted::requests[2]);
+}
+struct Receiving {
+  am1::Experience device;
+  ContactBook contacts;
+  Storage storage;
+  MessageReceiver inbox;
+  uint32_t now=1000;
+  char path[64];
+  Receiving() {
+    SD.files.clear(); scripted::requests.clear(); SD.capacity=64*1024*1024;
+    assert(storage.begin(device) && contacts.begin(deviceId));
+    am1app::Allowlist list;
+    string payload=R"({"allowlist":[{"userId":"owner-a","displayName":"Alex","phoneNumbers":[],"boxDeviceIds":[]}]})";
+    assert(am1app::parseAllowlistPayload({payload.data(),payload.data()+payload.size()},list)==am1app::AllowlistError::None);
+    assert(contacts.apply(&list,device)==0 && string(device.names[0])=="Alex");
+    assert(am1receive::messagePath(key.c_str(),path));
+  }
+  void tick() { inbox.service(++now,device,storage,contacts,true,deviceId,secret.c_str()); }
+  void exchange(const string& reply) {
+    scripted::response=reply;
+    tick(); assert(inbox.busy());
+    for (int i=0;i<2500 && inbox.busy();++i) tick();
+    assert(!inbox.busy());
+  }
+  void assertSaved() {
+    auto entry=storage.byPath(path);
+    assert(entry && device.count==1 && entry->contact==0 && entry->duration==500);
+    auto& bytes=SD.files.at(path)->bytes;
+    assert(string(bytes.begin(),bytes.end())==wav());
+  }
+};
+void saveAndAck() {
+  Receiving b; b.exchange(audio()); b.assertSaved();
+  assert(scripted::requests.size()==1); assertRequest(scripted::requests.back(),"GET","/next");
+  b.exchange(""); assertRequest(scripted::requests.back(),"POST","/"+key+"/ack");
+  // Power loss after the server received the ACK request but before its reply.
+  assert(b.storage.begin(b.device)); b.contacts.attach(b.device);
+  MessageReceiver restarted;
+  SD.capacity=SD.usedBytes()+10;
+  scripted::response=audio();
+  for (int i=0;i<2500;++i) {
+    restarted.service(++b.now,b.device,b.storage,b.contacts,true,deviceId,secret.c_str());
+    if (!restarted.busy()) break;
+  }
+  assert(!*restarted.error()); b.assertSaved();
+  scripted::response=delivered();
+  do { restarted.service(++b.now,b.device,b.storage,b.contacts,true,deviceId,secret.c_str()); } while (restarted.busy());
+  assert(!*restarted.error()); assertRequest(scripted::requests.back(),"POST","/"+key+"/ack");
+  b.now+=35000; b.exchange(response(404)); // Original receiver still has the pending ACK.
+  assert(!*b.inbox.error()); assertRequest(scripted::requests.back(),"POST","/"+key+"/ack");
+  b.now+=15000; b.exchange(response(204)); assertRequest(scripted::requests.back(),"GET","/next");
+}
+void deletedReplay() {
+  Receiving b; b.exchange(audio()); b.assertSaved();
+  b.exchange(chunked(200,"AM1-DELIVERED "+key+"\n"));
+  assert(!*b.inbox.error());
+  assert(b.storage.eraseHistory(b.device,true,0,b.now) && b.storage.wasDeleted(b.path));
+  b.now+=15000; b.exchange(audio()); b.exchange(delivered());
+  assert(b.device.count==0 && !SD.exists(b.path) && !*b.inbox.error());
+  assertRequest(scripted::requests.back(),"POST","/"+key+"/ack");
+}
+void rejectBeforeAck() {
+  for (int fault=0;fault<7;++fault) {
+    Receiving b; string wire=audio();
+    if (fault==0) wire.back()^=1;
+    if (fault==1) wire.pop_back();
+    if (fault==2) replace(wire,"Content-Length: 32044","Content-Length: 32043");
+    if (fault==3) writeBudget=400;
+    if (fault==4) SD.failRename=true;
+    if (fault==5) writeBudget=32044+12+7; // WAV + date sidecar, then torn catalog record.
+    if (fault==6) replace(wire,"X-AM1-Sender: owner-a","X-AM1-Sender: unknown");
+    b.exchange(wire); writeBudget=-1; SD.failRename=false;
+    assert(*b.inbox.error() && b.device.count==0 && !b.storage.byPath(b.path));
+    assert(scripted::requests.size()==1);
+    b.tick(); assert(!b.inbox.busy() && !scripted::open);
+    b.now+=300001;
+    b.exchange(audio()); b.assertSaved();
+    assertRequest(scripted::requests.back(),"GET","/next");
+  }
+}
+void pollErrors() {
+  Receiving b; b.exchange(response(404));
+  assert(string(b.inbox.error())=="Messages unavailable");
+  b.now+=290000; b.tick(); assert(!b.inbox.busy());
+  b.now+=90000; b.exchange(response(503,"","Retry-After: 380\r\n"));
+  b.now+=370000; b.tick(); assert(!b.inbox.busy());
+  b.now+=10001; b.exchange(response(401)); assert(b.inbox.takeCredentialCheck());
+}
+int main() {
+  protocol(); sendResults(); saveAndAck(); deletedReplay(); rejectBeforeAck(); pollErrors();
+  assert(Serial.lines.find(secret)==string::npos);
+  std::cout<<"Device message requests, receipts, errors, retry pacing, SD faults and reboot replay passed\n";
+}

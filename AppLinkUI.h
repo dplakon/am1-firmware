@@ -8,7 +8,7 @@ namespace am1app {
 inline bool showAppLinkFrame(const am1::Experience& home,bool operational,uint32_t now) {
   if (home.view==am1::AppLinkSettings) return home.awake;
   if (operational || home.view!=am1::Contacts || home.playback!=am1::Idle || home.sending
-      || home.recording() || *home.notice || home.contactRequests || (!home.awake && home.unread())) return false;
+      || home.recording() || *home.notice || (!home.awake && home.unread())) return false;
   if (home.isContact() && home.drafts[home.selectedContact].state!=am1::None) return false;
   return now-home.lastInteraction>=8000;
 }

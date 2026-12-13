@@ -8,14 +8,12 @@
 
 #include "../../AppLinkUI.h"
 #include "../../DisplayCanvas.h"
-#include "../../ContactHTTP.h"
-#include "../../RelayEndpoint.h"
 
 using namespace am1app;
 using std::string;
 const char* device="11111111-1111-4111-8111-111111111111";
 const char* chip="000000000001";
-const string pickupToken(64,'a'), operational(64,'b'), relayFixture(64,'c'), discarded(64,'d');
+const string pickupToken(64,'a'), operational(64,'b'), discarded(64,'d');
 const string code=R"({"code":"B-7H3A-92GF","box_number":"AM1-123456","expires_at":"2026-12-10T00:10:00.000Z","pickup_token":")"+pickupToken+R"("})";
 const string pickup=R"({"state":"linked","box_number":"AM1-123456","device_secret":")"+operational+"\"}";
 const char* bensBox="2318caa1-d22f-4c37-ad7f-5d12e5dc5d20";
@@ -38,7 +36,7 @@ string header(const string& wire,const string& name) {
 }
 string body(const string& wire) { return wire.substr(wire.find("\r\n\r\n")+4); }
 std::set<string> wireIds;
-auto& appNvs=Preferences::namespaces["am1-app"];
+auto& appNvs=Preferences::namespaces["am1-box"];
 struct Box {
   AppLink client;
   uint32_t now=0;
@@ -94,13 +92,12 @@ struct Box {
     } else {
       assert(header(wire,"Authorization")=="Bearer "+operational && wire.find(expectedToken)==string::npos);
     }
-    assert(wire.find(relayFixture)==string::npos);
     return wire;
   }
   void link() {
     exchange(Route::Code,response(200,code));
     exchange(Route::Pickup,response(200,pickup));
-    assert(frame().state==LinkState::linked && !client.hasAppliedAllowlist() && !client.relayAllowlist());
+    assert(frame().state==LinkState::linked && !client.hasAppliedAllowlist() && !client.messageAllowlist());
   }
 };
 
@@ -272,7 +269,7 @@ void assertHealth(const string& wire,uint64_t version,const char* band,const cha
   assert(data==exact);
 }
 
-const char* snapshotFiles[]={"/am1-net/app-snapshot0.bin","/am1-net/app-snapshot1.bin"};
+const char* snapshotFiles[]={"/am1-box/app-snapshot0.bin","/am1-box/app-snapshot1.bin"};
 
 // Reproduce PR #3's exact format. Keep the real Box UUID, credential epoch
 // and generation that the running client saved before its simulated upgrade.
@@ -374,14 +371,14 @@ void withholdAckAndKeepPreviousAllowlist() {
   b.exchange(Route::Snapshot,response(200,empty));
   assert(b.client.hasAppliedAllowlist() && !b.client.findAllowlistedBox(bensBox));
   Box recoveredEmpty(false);
-  assert(recoveredEmpty.client.relayAllowlist() && !recoveredEmpty.client.findAllowlistedBox(bensBox));
+  assert(recoveredEmpty.client.messageAllowlist() && !recoveredEmpty.client.findAllowlistedBox(bensBox));
   assertHealth(b.exchange(Route::Health,response(204)),13,"ok","ok");
 }
 
 void durableConfigAndCheckIn() {
   Box b; b.link();
   b.exchange(Route::Snapshot,response(200,snapshot));
-  for (auto path:{"/am1-net/app-snapshot0.bin","/am1-net/app-snapshot1.bin"}) {
+  for (auto path:{"/am1-box/app-snapshot0.bin","/am1-box/app-snapshot1.bin"}) {
     auto& bytes=SD.files.at(path)->bytes;
     assert(bytes.size()>=snapshot.size() && !memcmp(bytes.data()+bytes.size()-snapshot.size(),snapshot.data(),snapshot.size()));
   }
@@ -398,16 +395,16 @@ void durableConfigAndCheckIn() {
   string next=b.exchange(Route::Health,response(204));
   assert(header(next,"Idempotency-Key")!=header(h,"Idempotency-Key") && body(next)!=body(h));
   // An interrupted second copy still has to be repaired before reboot ACK.
-  SD.files.at("/am1-net/app-snapshot1.bin")->bytes.back()^=1;
+  SD.files.at("/am1-box/app-snapshot1.bin")->bytes.back()^=1;
   Box reboot(false);
   string bootAck=reboot.exchange(Route::Ack,response(422,errorBody("validation_failed")));
   assert(header(bootAck,"Idempotency-Key")!=header(ack,"Idempotency-Key"));
-  assert(SD.files.at("/am1-net/app-snapshot0.bin")->bytes==SD.files.at("/am1-net/app-snapshot1.bin")->bytes);
+  assert(SD.files.at("/am1-box/app-snapshot0.bin")->bytes==SD.files.at("/am1-box/app-snapshot1.bin")->bytes);
   assertHealth(reboot.exchange(Route::Health,response(204)),0,"ok","ok");
   reboot.exchange(Route::Snapshot,response(200,snapshot));
   reboot.exchange(Route::Ack,response(204));
   reboot.exchange(Route::Health,response(401,errorBody("unauthenticated")));
-  assert(!appNvs.count("operational") && !reboot.client.hasAppliedAllowlist() && !reboot.client.relayAllowlist());
+  assert(!appNvs.count("operational") && !reboot.client.hasAppliedAllowlist() && !reboot.client.messageAllowlist());
   reboot.link();
   reboot.exchange(Route::Snapshot,response(200,"null")); // prior assignment's version cannot be re-ACKed
   assert(!reboot.client.findAllowlistedBox(bensBox));
@@ -452,7 +449,7 @@ void recoveryAndTerminalResponses() {
     writeBudget=-1;
     Box reboot(false);
     reboot.exchange(Route::Ack,response(204));
-    assert(SD.files.at("/am1-net/app-snapshot0.bin")->bytes==SD.files.at("/am1-net/app-snapshot1.bin")->bytes);
+    assert(SD.files.at("/am1-box/app-snapshot0.bin")->bytes==SD.files.at("/am1-box/app-snapshot1.bin")->bytes);
   }
   for (auto reason:{401,409}) {
     Box b; b.link();
@@ -463,10 +460,10 @@ void recoveryAndTerminalResponses() {
   {
     Box b; b.link(); b.exchange(Route::Snapshot,response(200,snapshot));
     b.exchange(Route::Ack,response(204));
-    auto& bytes=SD.files.at("/am1-net/app-snapshot0.bin")->bytes;
-    for (auto secret:{pickupToken,operational,relayFixture})
+    auto& bytes=SD.files.at("/am1-box/app-snapshot0.bin")->bytes;
+    for (auto secret:{pickupToken,operational})
       assert(std::search(bytes.begin(),bytes.end(),secret.begin(),secret.end())==bytes.end());
-    bytes.back()^=1; SD.files.at("/am1-net/app-snapshot1.bin")->bytes.back()^=1;
+    bytes.back()^=1; SD.files.at("/am1-box/app-snapshot1.bin")->bytes.back()^=1;
     auto damaged=bytes;
     Box reboot(false);
     reboot.exchange(Route::Snapshot,response(200,snapshot));
@@ -489,7 +486,7 @@ void recoveryAndTerminalResponses() {
     Box b; b.link();
     string exact=snapshot+string(kSnapshotBytes-snapshot.size(),' ');
     b.exchange(Route::Snapshot,response(200,exact)); b.exchange(Route::Ack,response(204));
-    for (auto path:{"/am1-net/app-snapshot0.bin","/am1-net/app-snapshot1.bin"}) {
+    for (auto path:{"/am1-box/app-snapshot0.bin","/am1-box/app-snapshot1.bin"}) {
       auto& bytes=SD.files.at(path)->bytes;
       assert(bytes.size()>=exact.size() && !memcmp(bytes.data()+bytes.size()-exact.size(),exact.data(),exact.size()));
     }
@@ -526,6 +523,16 @@ void timeoutAndRateBudgets() {
   assert(http.finished() && string(http.reply.failure)=="app_timeout");
   Timer timer; timer.after(nearWrap,1000);
   assert(!timer.ready(nearWrap+999) && timer.ready(nearWrap+1000));
+}
+
+void verifyMessagingCredential() {
+  Box b; b.link();
+  assert(string(b.client.messageCredential())==operational);
+  b.client.checkMessageCredential();
+  assert(!*b.client.messageCredential() && appNvs.count("operational"));
+  b.exchange(Route::Snapshot,response(401,errorBody("unauthenticated")));
+  assert(!b.client.operational() && !appNvs.count("operational"));
+  b.exchange(Route::Code,response(200,code));
 }
 
 void protocolBoundaries() {
@@ -583,13 +590,7 @@ void protocolBoundaries() {
     b.exchange(Route::Snapshot,response(401,R"({"error":{"code":"unauthenticated"}})"));
     assert(appNvs.count("operational") && string(b.frame().notice)=="App access protected");
   }
-  // Exercise the existing relay request builder with the same device UUID.
-  ContactHTTP relayHttp; scripted::response=response(200,"OK\n");
-  assert(relayHttp.begin(relay::host,relayFixture.c_str(),device,"SYNC",0));
-  for (uint32_t now=0;relayHttp.busy();++now) relayHttp.service(now);
-  auto& wire=scripted::requests.back();
-  assert(scripted::hosts.back()==relay::host && header(wire,"Authorization")=="Bearer "+relayFixture);
-  assert(wire.find(pickupToken)==string::npos && wire.find(operational)==string::npos);
+
 }
 
 void appLinkScreen(const char* preview) {
@@ -651,8 +652,9 @@ int main(int argc,char** argv) {
   unhealthyCheckIn();
   recoveryAndTerminalResponses();
   timeoutAndRateBudgets();
+  verifyMessagingCredential();
   protocolBoundaries();
-  for (auto& secret:{pickupToken,operational,relayFixture,discarded}) assert(Serial.lines.find(secret)==string::npos);
+  for (auto& secret:{pickupToken,operational,discarded}) assert(Serial.lines.find(secret)==string::npos);
   for (auto evidence:{"server-error-id","server-echo","credential_save_failed","app_routes_disabled","health_sent",
                       "snapshot_acked","dependency_unavailable","app_timeout","[AM1APP bench]"}) {
     assert(Serial.lines.find(evidence)!=string::npos);
