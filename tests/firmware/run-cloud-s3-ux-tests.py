@@ -11,7 +11,7 @@ gfx=args.libraries/'Adafruit_GFX_Library'
 if not (gfx/'Adafruit_GFX.cpp').exists():gfx=gfx/'src'
 if not (gfx/'Adafruit_GFX.cpp').exists():parser.error('Adafruit GFX source not found; pass --libraries pointing to your Arduino libraries directory')
 with tempfile.TemporaryDirectory() as tmp:
- for name in ['firmware-release-test','app-allowlist-test','box-message-test','app-link-test','cloud-s3-ux-test','cloud-s3-ux-display-test','cloud-state-test','cloud-delete-test','cloud-s3-dates-test','usb-blocks-test','usb-drive-test','card-storage-test','history-performance-test','long-audio-test','contact-storage-test','contact-display-test','control-sound-test','mic-filter-test','mic-recorder-test','playback-filter-test']:
+ for name in ['firmware-update-decision-test','firmware-release-test','app-allowlist-test','box-message-test','app-link-test','cloud-s3-ux-test','cloud-s3-ux-display-test','cloud-state-test','cloud-delete-test','cloud-s3-dates-test','usb-blocks-test','usb-drive-test','card-storage-test','history-performance-test','long-audio-test','contact-storage-test','contact-display-test','control-sound-test','mic-filter-test','mic-recorder-test','playback-filter-test']:
   source=Path(tmp)/(name+'.cpp')
   source.write_text((tests/(name+'.cpp')).read_text().replace('#include "../../', '#include "'+str(fw)+'/'))
   binary=Path(tmp)/name
