@@ -71,12 +71,12 @@ SPI, Wire, SD, Preferences, Wi-Fi and USB support come with the ESP32 core.
 
 Select the board and partition scheme to match the physical Feather:
 
-| Hardware | Tools > Board | Partition Scheme | PSRAM |
-| --- | --- | --- | --- |
-| 8 MB flash / no PSRAM | Adafruit Feather ESP32-S3 No PSRAM | TinyUF2 8MB (2MB APP/3.7MB FATFS) | Not applicable |
-| 4 MB flash / 2 MB PSRAM | Adafruit Feather ESP32-S3 2MB PSRAM | TinyUF2 4MB No OTA (2.7MB APP/960KB FATFS) | QSPI PSRAM |
+| Hardware | Tools > Board | Partition Scheme | Bytes per app slot | PSRAM |
+| --- | --- | --- | ---: | --- |
+| 8 MB flash / no PSRAM | Adafruit Feather ESP32-S3 No PSRAM | Default (3MB APP/1.5MB SPIFFS) | 3,342,336 | Not applicable |
+| 4 MB flash / 2 MB PSRAM | Adafruit Feather ESP32-S3 2MB PSRAM | Minimal SPIFFS (1.9MB APP with OTA/128KB SPIFFS) | 1,966,080 | QSPI PSRAM |
 
-The 4 MB board needs the larger **No OTA** app partition for this sketch. Recordings remain on the SD card, and the firmware does not implement over-the-air updates. The two Feather variants have the same application pin mapping; FeatherWing wiring is unchanged.
+Both layouts use the stock ESP32 bootloader and two application slots (`app0` and `app1`). Signed Wi-Fi update delivery comes in later firmware releases. Both Feathers use the same wiring and store recordings on the SD card.
 
 Shared board settings:
 
@@ -90,11 +90,11 @@ Shared board settings:
 
 The firmware implements its own SD export interface. **USB Firmware MSC On Boot** exposes a different firmware-update interface and must remain disabled.
 
-### Flash and link a test Box
+### Link a new Box
 
-Reflash each test Box and link it again. Join Wi-Fi, open **Settings → AM-1 app**, and enter the displayed link code in the app. After pickup, the Box uses its operational credential to fetch its config snapshot and to exchange recordings. Manage the Allowlist in the app.
+On an unlinked Box, join Wi-Fi, open **Settings → AM-1 app**, and enter the displayed link code in the app. After pickup, the Box uses its operational credential to fetch its config snapshot and to exchange recordings. Manage the Allowlist in the app.
 
-On the first boot of this firmware, the Box generates a new public UUID and verifies it in hardware-bound NVS. It starts a fresh message catalog under `/am1-box/` so a new recipient cannot inherit an old contact’s draft. Old audio remains available for copying from `/am1-net/` on the SD card. Relay identities, contacts and server queues are not imported. The existing Wi-Fi settings can be reused.
+A Box without an AM-1 identity generates a new public UUID and verifies it in hardware-bound NVS. When moving from the legacy relay, it starts a fresh message catalog under `/am1-box/` so a new recipient cannot inherit an old contact’s draft. Old audio remains available for copying from `/am1-net/` on the SD card. Relay identities, contacts and server queues are not imported. The existing Wi-Fi settings can be reused.
 
 ## Using the box
 
@@ -171,6 +171,7 @@ Date labels show local queue acceptance time for sent messages and local receipt
 | `AppCredentials.h`, `AppSnapshotStore.h` | Hardware-bound app credentials in NVS and verified config snapshots on SD |
 | `AppLink.h`, `AppLinkUI.h` | Enrollment, check-in scheduling and the band-rendered AM-1 app screen |
 | `DeviceIdentity.h` | Hardware-bound, persistent public Box UUID |
+| `FirmwareRelease.h` | Board-specific release target and slot size, release version and sequence, and boot log format |
 | `Experience.h` | UX state, draft/history navigation and playback sequencing |
 | `ContactsUI.h`, `WiFiUI.h`, `ScreenStyle.h` | Screens, typography, controls and short status headers |
 | `SmoothFont.h`, `SmoothFontData.h`, `tools/fonts/` | Native-size antialiased font renderer, flash atlas, source font, license and generator |
@@ -198,26 +199,43 @@ These commands assume `arduino-cli` is on your PATH and you are in the repositor
 arduino-cli core update-index
 arduino-cli core install esp32:esp32@3.3.12
 arduino-cli lib install "Adafruit GFX Library@2.0.0" "Adafruit ILI9341@1.7.0" "Adafruit seesaw Library@1.7.9" "Adafruit BusIO@1.17.4"
-
-arduino-cli compile \
-  --fqbn esp32:esp32:adafruit_feather_esp32s3_nopsram \
-  --build-path build .
-
-arduino-cli board list
 ```
 
-To upload, substitute the box’s actual port:
+Choose the settings for the physical Feather.
+
+**4 MB flash / 2 MB PSRAM**
 
 ```sh
-arduino-cli upload \
-  --fqbn esp32:esp32:adafruit_feather_esp32s3_nopsram \
-  --port /dev/cu.YOUR_DEVICE \
-  --input-dir build .
+fqbn=esp32:esp32:adafruit_feather_esp32s3:PartitionScheme=min_spiffs,PSRAM=enabled
+target=adafruit_feather_esp32s3_4mb_psram
 ```
 
-For the **4 MB flash / 2 MB PSRAM** board, use `--fqbn esp32:esp32:adafruit_feather_esp32s3:PartitionScheme=tinyuf2_noota,PSRAM=enabled` for both compile and upload. Recompile when switching board types; an 8 MB build places TinyUF2 at `0x410000`, beyond the end of a 4 MB chip. Do not work around this by declaring more flash than the physical board has.
+**8 MB flash / no PSRAM**
 
-Use a separate build directory for simultaneous builds. Uploading is a separate step from compiling; the test/build commands do not flash a device.
+```sh
+fqbn=esp32:esp32:adafruit_feather_esp32s3_nopsram:PartitionScheme=default_8MB
+target=adafruit_feather_esp32s3_8mb_nopsram
+```
+
+Compile and check the application image against the 85% slot limit.
+
+```sh
+arduino-cli compile --fqbn "$fqbn" --build-path "build/$target" .
+python3 tools/check-firmware-size.py "build/$target/am1-firmware.ino.bin" "$target"
+```
+
+The default release is `r6`, sequence `1`. To stamp a build, add a compile option such as `--build-property 'compiler.cpp.extra_flags=-DAM1_FIRMWARE_RELEASE_SEQUENCE=2 -DAM1_FIRMWARE_RELEASE_VERSION="r6.1"'`. The sequence must be an integer from 1 through 2147483647. The version must be 1–32 characters from `[0-9A-Za-z._-]`.
+
+### One-time USB move to the OTA layout
+
+For a Box running a TinyUF2 layout, note its public Box UUID from the serial console before uploading. Compile and pass the size check above for that Feather. Keep **Erase All Flash Before Sketch Upload** disabled. Never erase flash for this move.
+
+```sh
+arduino-cli board list
+arduino-cli upload --fqbn "$fqbn" --port /dev/cu.YOUR_DEVICE --input-dir "build/$target" .
+```
+
+Use the Box’s actual USB port. Arduino CLI writes the stock bootloader at `0x0`, the partition table at `0x8000`, `boot_app0` at `0xe000`, and the application at `0x10000`. The upload leaves the SD card untouched. NVS stays at `0x9000` with a length of 20 KiB, preserving the Box identity, link credential and Wi-Fi settings. After upload, open Serial Monitor at 115200 baud. Check the `[BOOT] firmware` line for the selected target and `partition=app0`, then confirm `[BOOT] ready` and the same Box UUID.
 
 ### Run native tests
 
@@ -290,7 +308,7 @@ Contact persistence shares a single bounded I/O workspace on the main task and v
 
 ```sh
 python3 tests/firmware/check-contact-stack.py \
-  --elf build/am1-firmware.ino.elf \
+  --elf "build/$target/am1-firmware.ino.elf" \
   --objdump /PATH/TO/xtensa-esp32s3-elf-objdump
 ```
 
