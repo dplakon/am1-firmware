@@ -14,14 +14,15 @@ struct TrustedFirmwareSigningKeys {
 
   const TrustedFirmwareSigningKey* find(std::string_view keyId) const {
     for (size_t i = 0; i < count; ++i) {
-      if (entries[i].keyId == keyId) return &entries[i];
+      if (!entries[i].keyId.empty() && entries[i].keyId == keyId) return &entries[i];
     }
     return nullptr;
   }
 };
 
-// Only public keys ever go here.
-constexpr TrustedFirmwareSigningKeys productionFirmwareSigningKeys{nullptr, 0};
+// Provision only public keys, in active and offline-backup order.
+inline constexpr TrustedFirmwareSigningKey productionKeySlots[2]{};
+inline constexpr TrustedFirmwareSigningKeys productionFirmwareSigningKeys{productionKeySlots, std::size(productionKeySlots)};
 
 inline bool decodeFirmwareSignature(std::string_view hex, uint8_t (&signature)[64]) {
   return detail::decodeLowercaseHex(hex, signature);

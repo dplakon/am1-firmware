@@ -76,7 +76,7 @@ Select the board and partition scheme to match the physical Feather:
 | 8 MB flash / no PSRAM | Adafruit Feather ESP32-S3 No PSRAM | Default (3MB APP/1.5MB SPIFFS) | 3,342,336 | Not applicable |
 | 4 MB flash / 2 MB PSRAM | Adafruit Feather ESP32-S3 2MB PSRAM | Minimal SPIFFS (1.9MB APP with OTA/128KB SPIFFS) | 1,966,080 | QSPI PSRAM |
 
-Both layouts use the stock ESP32 bootloader and two application slots (`app0` and `app1`). Signed Wi-Fi update delivery comes in later firmware releases. Both Feathers use the same wiring and store recordings on the SD card.
+Both layouts use the stock ESP32 bootloader and two application slots (`app0` and `app1`). A linked, idle Box checks for signed Wi-Fi firmware updates 1–3 minutes after boot, then every 6 hours ± 30 minutes. The active and backup signing-key slots are empty in this build, so offers are rejected with `unknown_signing_key` in the serial log. Both Feathers use the same wiring and store recordings on the SD card.
 
 Shared board settings:
 

@@ -29,6 +29,11 @@ struct BoxActivity {
   bool updateAlreadyInProgress = false;
 };
 
+constexpr bool firmwareUpdateBusy(const BoxActivity& activity) {
+  return activity.recording || activity.playingAudio || activity.transferringMessage ||
+      activity.committingOrDeletingOnCard || activity.exportingOverUsb || activity.updateAlreadyInProgress;
+}
+
 struct UpdateAttemptHistory {
   uint32_t consecutiveDownloadFailures = 0;
   uint32_t millisecondsSinceLastFailure = 0;
@@ -60,8 +65,7 @@ inline FirmwareUpdateDecision decideFirmwareUpdate(const OfferedFirmwareRelease&
   if (offered.sequence <= running.sequence) return Decision::AlreadyRunningThisOrNewer;
   if (offered.imageLength > running.applicationSlotBytes) return Decision::ImageLargerThanSlot;
   if (isReleaseSequenceBlocked(update, offered.sequence)) return Decision::WithheldAfterFailedTrialBoot;
-  if (activity.recording || activity.playingAudio || activity.transferringMessage ||
-      activity.committingOrDeletingOnCard || activity.exportingOverUsb || activity.updateAlreadyInProgress)
+  if (firmwareUpdateBusy(activity))
     return Decision::DeferredBoxIsBusy;
   if (history.millisecondsSinceLastFailure < firmwareUpdateRetryDelayMilliseconds(history.consecutiveDownloadFailures))
     return Decision::WaitingForRetryBackoff;
