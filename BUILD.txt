@@ -1,3 +1,32 @@
+AM-1 R6 / F1 dual-slot firmware builds (2026-12-13)
+Arduino CLI 1.6.0, ESP32 core 3.3.12, GFX 2.0.0, ILI9341 1.7.0,
+seesaw 1.7.9 and BusIO 1.17.4. Release version r6, sequence 1.
+
+4 MB / 2 MB PSRAM
+esp32:esp32:adafruit_feather_esp32s3:PartitionScheme=min_spiffs,PSRAM=enabled
+1,474,699 program bytes, 177,788 static RAM bytes.
+Application .bin 1,474,848 bytes / 1,966,080-byte slot (75.01%).
+
+8 MB / no PSRAM
+esp32:esp32:adafruit_feather_esp32s3_nopsram:PartitionScheme=default_8MB
+1,471,773 program bytes, 177,704 static RAM bytes.
+Application .bin 1,471,920 bytes / 3,342,336-byte slot (44.04%).
+
+Both images pass the 85% size gate. Both ELF contact-stack checks passed
+with boot 240, sync 304 and save 176 bytes. All 20 UBSan native suites
+and four size-gate tests passed.
+
+One-time USB move to the OTA layout
+Use the README compile and USB upload commands with the same FQBN.
+Never erase flash. Arduino CLI writes the stock bootloader at 0x0, the
+partition table at 0x8000, boot_app0 at 0xe000 and app0 at 0x10000.
+The upload leaves the SD card untouched and preserves the Box identity,
+link credential and Wi-Fi settings in NVS (0x9000, 20 KiB). Confirm
+[BOOT] ready and the same Box UUID after upload. Wi-Fi update delivery
+lands in later releases. These F1 checks did not flash a Box.
+
+Historical build records (layouts below predate F1)
+
 AM-1 shared S3 firmware / UX revision 6 / independent setup
 ESP32 core 3.3.12
 Target: esp32:esp32:adafruit_feather_esp32s3_nopsram

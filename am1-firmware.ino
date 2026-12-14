@@ -7,8 +7,10 @@
 #include "DeviceIdentity.h"
 #include <time.h>
 #include <esp_heap_caps.h>
+#include <esp_ota_ops.h>
 #include <esp_system.h>
 #include "BoardConfig.h"
+#include "FirmwareRelease.h"
 #include "Experience.h"
 #include "SdPlayer.h"
 #include "MicRecorder.h"
@@ -369,6 +371,26 @@ void bootStage(uint32_t stage){
     unsigned(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL)),
     unsigned(uxTaskGetStackHighWaterMark(nullptr)));
 }
+const char* runningPartitionState(const esp_partition_t* partition){
+  esp_ota_img_states_t state;
+  if(!partition || esp_ota_get_state_partition(partition,&state)!=ESP_OK)return "UNKNOWN";
+  switch(state){
+    case ESP_OTA_IMG_NEW:return "NEW";
+    case ESP_OTA_IMG_PENDING_VERIFY:return "PENDING_VERIFY";
+    case ESP_OTA_IMG_VALID:return "VALID";
+    case ESP_OTA_IMG_INVALID:return "INVALID";
+    case ESP_OTA_IMG_ABORTED:return "ABORTED";
+    case ESP_OTA_IMG_UNDEFINED:return "UNDEFINED";
+  }
+  return "UNKNOWN";
+}
+void logFirmwareRelease(){
+  const esp_partition_t* partition=esp_ota_get_running_partition();
+  char line[am1::firmwareBootLineBytes];
+  am1::formatFirmwareBootLine(line,am1::firmwareReleaseTarget,partition?partition->label:"UNKNOWN",
+                              runningPartitionState(partition));
+  Serial.println(line);
+}
 void updateAppContacts(){
   if(!appLink.takeAllowlistChange())return;
   auto list=appLink.messageAllowlist();
@@ -394,7 +416,7 @@ void setup(){
   // Show progress before SD/I2C/Wi-Fi setup, so a later stall isn't a blank TFT.
   ScreenStyle bootScreen(tft);bootScreen.text("AM-1",12,16,2,ScreenStyle::yellow);
   bootScreen.text("Starting display, card and controls...",12,52,1,ScreenStyle::white,49);
-  Serial.printf("AM-1 S3 FeatherWing UX r6 contact management. Flash: %u; free internal RAM: %u; largest block: %u\n",
+  Serial.printf("AM-1 S3 FeatherWing. Flash: %u; free internal RAM: %u; largest block: %u\n",
                 ESP.getFlashChipSize(),unsigned(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)),
                 unsigned(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL)));
   pinMode(board::qtPower,OUTPUT);digitalWrite(board::qtPower,HIGH);delay(100);
@@ -410,6 +432,7 @@ void setup(){
   if(player.cardOK){if(!storage.begin(device))device.notify(storage.error,millis());}
   else{device.health=am1::Missing;device.notify("SD mount failed",millis());}
   printSDStatus();
+  logFirmwareRelease();
   Serial.printf("[BOOT] Reset reason=%d; previous boot reached: %s\n",int(esp_reset_reason()),bootLabel(previousBootStage));
   device.lastTick=device.lastInteraction=device.lightStart=millis();device.lightCount=device.unread();
   alerts.observe(device,millis());
