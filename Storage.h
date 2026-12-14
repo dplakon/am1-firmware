@@ -17,6 +17,7 @@ class Storage : public LegacyStorage, public am1::HistoryStore {
  uint8_t bytes[am1store::bufferSize+16],verify[am1store::bufferSize+16];
  struct Cache {int slot=-1;am1::Message message;};Cache cache[4];int nextCache=0,cursorRow=-1,cursorSlot=-1;
  bool raw(uint32_t slot,am1::Message& m){
+  if(betweenCardRecords)betweenCardRecords();
   File f=SD.open(catalog,FILE_READ);uint8_t record[recordBytes];
   bool ok=f && f.seek(uint64_t(slot)*recordBytes) && f.read(record,sizeof(record))==sizeof(record);f.close();
   if(!ok || am1wav::u32(record+76)!=am1store::crc(record,76)){ready=false;error="History read failed";return false;}

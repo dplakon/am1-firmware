@@ -2,6 +2,7 @@
 #include "AppCredentials.h"
 #include "AppHTTP.h"
 #include "AppSnapshotStore.h"
+#include "FirmwareTrialBoot.h"
 
 namespace am1app {
 enum class LinkState { requesting_code, showing_code, waiting_for_app, already_linked, retired, linked, connected, attention };
@@ -52,6 +53,19 @@ struct Timer {
   void after(uint32_t now,uint32_t delay) { start=now; interval=delay; }
 };
 
+inline bool rejectedHttpStatus(int status) {
+  return status != 0 && (status < 200 || status >= 300);
+}
+
+inline am1::TrialSyncEvidence trialSyncEvidence(Route route, const Reply& reply, Outcome outcome) {
+  using Evidence = am1::TrialSyncEvidence;
+  if (rejectedHttpStatus(reply.status) || outcome == Outcome::Protected) return Evidence::ServerRejected;
+  if (reply.transportFailed) return Evidence::NoResponse;
+  if ((route == Route::Health || route == Route::Snapshot) && reply.status >= 200 && reply.status < 300 &&
+      !*reply.failure) return Evidence::Succeeded;
+  return Evidence::Inconclusive;
+}
+
 class AppLink {
   enum class Mode { Halted, Code, Pickup, Operational } mode=Mode::Code;
   struct Schedule { Timer wait; unsigned attempt=0; bool stopped=false; };
@@ -61,6 +75,9 @@ class AppLink {
   // Main-task storage. A partial parse or SD write can only touch candidate.
   Allowlist appliedAllowlist, candidate;
   AppHTTP http;
+  const am1::FirmwareUpdateRecord& firmwareUpdate;
+  using TrialObserver = void (*)(am1::TrialSyncObservation);
+  TrialObserver observeTrial;
   Route active=Route::Code;
   const char* uuid=nullptr;
   PickupRecord pending;
@@ -117,7 +134,7 @@ class AppLink {
   void prepareAck(uint64_t version) {
     pendingVersion=version; ackWork={}; rejectedAck=false;
     freshUuid(ack.key); freshUuid(ack.id);
-    buildWrite(ack,Route::Ack,uuid,version,0,Band::Ok,false);
+    buildWrite(ack,Route::Ack,uuid,version,0,Band::Ok,false,firmwareUpdate);
   }
   void recoverBeforeFetch(bool storageReady) {
     if (!storageReady) { snapshotFailed=true; return; }
@@ -171,7 +188,7 @@ class AppLink {
       if (mounted && ready) { total=SD.totalBytes(); used=SD.usedBytes(); }
       Band band=storageBand(mounted,ready && total && used<=total,total>=used ? total-used : 0);
       sampledHealthy=!degraded(band,snapshotFailed);
-      if (!buildWrite(heartbeat,route,uuid,applied,clock,band,snapshotFailed)) { heartbeat.clear(); return; }
+      if (!buildWrite(heartbeat,route,uuid,applied,clock,band,snapshotFailed,firmwareUpdate)) { heartbeat.clear(); return; }
       nextHeartbeat.after(now,kHealthMs);
     }
     if (keyed(route)) {
@@ -191,6 +208,7 @@ class AppLink {
         http.begin(route,uuid,"",exchangeId,pickupBody,"",now);
       clearSensitiveBuffer(pickupBody);
     } else http.begin(route,uuid,credentials.deviceSecret(),exchangeId,body,key,now);
+    if (observeTrial && http.busy()) observeTrial({am1::TrialSyncEvidence::NoResponse, exchangeId});
   }
   void log(const char* event,const ServerError& error,unsigned attempt,uint64_t delay) const {
     Serial.printf("[AM1APP] {\"event\":\"%s\",\"route\":\"%s\",\"status\":%d,\"request_id\":\"%s\","
@@ -299,6 +317,7 @@ class AppLink {
     Outcome outcome=decideResponse(active,http.reply,error,http.json());
     Schedule& work=schedule(active);
     unsigned attempt=work.attempt;
+    if (observeTrial) observeTrial({trialSyncEvidence(active,http.reply,outcome), exchangeId});
     Result result=handleResponse(outcome,now,clock,storageReady);
     uint64_t delay=result.delay;
     if (outcome==Outcome::RateLimited || outcome==Outcome::Protected || outcome==Outcome::Disabled) {
@@ -317,6 +336,8 @@ class AppLink {
     http.clear();
   }
 public:
+  explicit AppLink(const am1::FirmwareUpdateRecord& update, TrialObserver observer = nullptr)
+    : firmwareUpdate(update), observeTrial(observer) {}
   void begin(const char* hardware,const char* identity,bool storageReady) {
     resetCheckIn();
     uuid=identity;
@@ -371,7 +392,13 @@ public:
     }
     if (erasePickupPending && eraseWait.ready(now)) eraseSpentPickup(now);
     if (erasePickupPending && !operational()) return;
-    if (http.busy()) http.service(now);
+    if (http.busy()) {
+      const int previousStatus = http.reply.status;
+      http.service(now);
+      // A rejection counts even if the body stalls past the trial deadline or Wi-Fi drops.
+      if (observeTrial && !previousStatus && rejectedHttpStatus(http.reply.status) && !http.finished())
+        observeTrial({am1::TrialSyncEvidence::ServerRejected, exchangeId});
+    }
     if (http.finished()) { finish(now,clock,mounted && ready); return; }
     if (http.busy() || !globalWait.ready(now) || clock<rateLimitUntil) return;
     Route next;

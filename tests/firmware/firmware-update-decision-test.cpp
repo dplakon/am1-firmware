@@ -12,23 +12,25 @@ constexpr OfferedFirmwareRelease nextRelease{true, "test-feather", 2, 4096};
 
 void decisionPrecedence() {
   const BoxActivity recording{true};
-  UpdateAttemptHistory history{2, 1, 0};
+  FirmwareUpdateRecord record;
+  record.lastTrialBootFailedSequence = 2;
+  UpdateAttemptHistory history{1, 0};
   OfferedFirmwareRelease offer{false, "other-feather", 1, 4097};
-  assert(decideFirmwareUpdate(offer, running, recording, history) == Decision::NoReleaseOffered);
+  assert(decideFirmwareUpdate(offer, running, recording, record, history) == Decision::NoReleaseOffered);
   offer.offered = true;
-  assert(decideFirmwareUpdate(offer, running, recording, history) == Decision::OfferedForOtherTarget);
+  assert(decideFirmwareUpdate(offer, running, recording, record, history) == Decision::OfferedForOtherTarget);
   std::strcpy(offer.target, running.target);
-  assert(decideFirmwareUpdate(offer, running, recording, history) == Decision::AlreadyRunningThisOrNewer);
+  assert(decideFirmwareUpdate(offer, running, recording, record, history) == Decision::AlreadyRunningThisOrNewer);
   offer.sequence = 2;
-  assert(decideFirmwareUpdate(offer, running, recording, history) == Decision::ImageLargerThanSlot);
+  assert(decideFirmwareUpdate(offer, running, recording, record, history) == Decision::ImageLargerThanSlot);
   offer.imageLength = running.applicationSlotBytes;
-  assert(decideFirmwareUpdate(offer, running, recording, history) == Decision::WithheldAfterFailedTrialBoot);
+  assert(decideFirmwareUpdate(offer, running, recording, record, history) == Decision::WithheldAfterFailedTrialBoot);
   assert(decideFirmwareUpdate(offer, running, {}, {}) == Decision::DownloadAndInstall);
   ++offer.sequence;
-  assert(decideFirmwareUpdate(offer, running, recording, history) == Decision::DeferredBoxIsBusy);
-  assert(decideFirmwareUpdate(offer, running, {}, history) == Decision::WaitingForRetryBackoff);
+  assert(decideFirmwareUpdate(offer, running, recording, record, history) == Decision::DeferredBoxIsBusy);
+  assert(decideFirmwareUpdate(offer, running, {}, record, history) == Decision::WaitingForRetryBackoff);
   history.millisecondsSinceLastFailure = 60000;
-  assert(decideFirmwareUpdate(offer, running, {}, history) == Decision::DownloadAndInstall);
+  assert(decideFirmwareUpdate(offer, running, {}, record, history) == Decision::DownloadAndInstall);
 }
 
 void sequenceBoundaries() {
@@ -46,10 +48,18 @@ void sequenceBoundaries() {
 
 void failedTrialWaitsForANewerRelease() {
   auto offer = nextRelease;
-  const UpdateAttemptHistory failedTrial{offer.sequence, 0, 0};
+  FirmwareUpdateRecord failedTrial;
+  failedTrial.lastTrialBootFailedSequence = offer.sequence;
   assert(decideFirmwareUpdate(offer, running, {}, failedTrial) == Decision::WithheldAfterFailedTrialBoot);
   ++offer.sequence;
   assert(decideFirmwareUpdate(offer, running, {}, failedTrial) == Decision::DownloadAndInstall);
+  failedTrial.offlineFailureSequence = offer.sequence;
+  for (uint8_t count = 1; count <= 3; ++count) {
+    failedTrial.offlineFailureCount = count;
+    assert(isReleaseSequenceBlocked(failedTrial, nextRelease.sequence));
+    assert(decideFirmwareUpdate(offer, running, {}, failedTrial) ==
+           (count == 3 ? Decision::WithheldAfterFailedTrialBoot : Decision::DownloadAndInstall));
+  }
 }
 
 void boundedTargetNames() {
@@ -85,11 +95,11 @@ void downloadRetryBoundaries() {
   };
   for (const auto& sample : cases) {
     assert(firmwareUpdateRetryDelayMilliseconds(sample.failures) == sample.delayMilliseconds);
-    UpdateAttemptHistory history{0, sample.failures, sample.delayMilliseconds};
-    assert(decideFirmwareUpdate(nextRelease, running, {}, history) == Decision::DownloadAndInstall);
+    UpdateAttemptHistory history{sample.failures, sample.delayMilliseconds};
+    assert(decideFirmwareUpdate(nextRelease, running, {}, {}, history) == Decision::DownloadAndInstall);
     if (sample.delayMilliseconds > 0) {
       --history.millisecondsSinceLastFailure;
-      assert(decideFirmwareUpdate(nextRelease, running, {}, history) == Decision::WaitingForRetryBackoff);
+      assert(decideFirmwareUpdate(nextRelease, running, {}, {}, history) == Decision::WaitingForRetryBackoff);
     }
   }
 }

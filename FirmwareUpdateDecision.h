@@ -1,4 +1,5 @@
 #pragma once
+#include "FirmwareUpdateRecord.h"
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
@@ -29,7 +30,6 @@ struct BoxActivity {
 };
 
 struct UpdateAttemptHistory {
-  uint32_t lastTrialBootFailedSequence = 0;
   uint32_t consecutiveDownloadFailures = 0;
   uint32_t millisecondsSinceLastFailure = 0;
 };
@@ -49,7 +49,8 @@ constexpr uint32_t firmwareUpdateRetryDelayMilliseconds(uint32_t consecutiveDown
 inline FirmwareUpdateDecision decideFirmwareUpdate(const OfferedFirmwareRelease& offered,
                                                   const RunningFirmwareRelease& running,
                                                   const BoxActivity& activity,
-                                                  const UpdateAttemptHistory& history) {
+                                                  const FirmwareUpdateRecord& update,
+                                                  const UpdateAttemptHistory& history = {}) {
   using Decision = FirmwareUpdateDecision;
   // Check presence, target, sequence, size and failed trial before activity, then retry backoff.
   if (!offered.offered) return Decision::NoReleaseOffered;
@@ -58,7 +59,7 @@ inline FirmwareUpdateDecision decideFirmwareUpdate(const OfferedFirmwareRelease&
     return Decision::OfferedForOtherTarget;
   if (offered.sequence <= running.sequence) return Decision::AlreadyRunningThisOrNewer;
   if (offered.imageLength > running.applicationSlotBytes) return Decision::ImageLargerThanSlot;
-  if (offered.sequence == history.lastTrialBootFailedSequence) return Decision::WithheldAfterFailedTrialBoot;
+  if (isReleaseSequenceBlocked(update, offered.sequence)) return Decision::WithheldAfterFailedTrialBoot;
   if (activity.recording || activity.playingAudio || activity.transferringMessage ||
       activity.committingOrDeletingOnCard || activity.exportingOverUsb || activity.updateAlreadyInProgress)
     return Decision::DeferredBoxIsBusy;

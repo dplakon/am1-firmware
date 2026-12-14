@@ -1,6 +1,8 @@
+#define AM1_FIRMWARE_RELEASE_VERSION "0123456789.ABCDEFGHIJ_abcdefgh-z"
 #include <cassert>
 #include <cstdio>
 #include <fstream>
+#include <map>
 #include <set>
 #include <string>
 
@@ -37,8 +39,18 @@ string header(const string& wire,const string& name) {
 string body(const string& wire) { return wire.substr(wire.find("\r\n\r\n")+4); }
 std::set<string> wireIds;
 auto& appNvs=Preferences::namespaces["am1-box"];
+using Evidence = am1::TrialSyncEvidence;
+std::map<string,Evidence> syncResults;
+string latestSyncRequestId;
+void observeOperationalSync(am1::TrialSyncObservation observation) {
+  assert(validUUID(observation.requestId));
+  latestSyncRequestId = observation.requestId;
+  syncResults[observation.requestId] = observation.evidence;
+}
+
 struct Box {
-  AppLink client;
+  am1::FirmwareUpdateRecord update;
+  AppLink client{update, observeOperationalSync};
   uint32_t now=0;
   time_t epoch=0;
   bool mounted=true,storageReady=true,allowed=true;
@@ -239,7 +251,8 @@ void credentialPersistence() {
   Box damaged(false); assert(damaged.frame().state==LinkState::attention); damaged.quiet(40000);
   assert(appNvs.at("operational")=="damaged");
   appNvs["operational"]=saved;
-  AppLink wrongChip; wrongChip.begin("000000000002",device,true);
+  const am1::FirmwareUpdateRecord idle;
+  AppLink wrongChip(idle); wrongChip.begin("000000000002",device,true);
   assert(!wrongChip.operational() && appNvs.at("operational")==saved);
   {
     Box b; appNvs["bootstrap"]="untouched legacy value";
@@ -259,13 +272,14 @@ void credentialPersistence() {
 
 void assertHealth(const string& wire,uint64_t version,const char* band,const char* status) {
   string data=body(wire);
-  Field f[]={{"device_id"},{"reported_at"},{"request_id"},{"status"},{"applied_snapshot_version"},{"storage_band"}};
+  Field f[]={{"device_id"},{"reported_at"},{"request_id"},{"status"},{"applied_snapshot_version"},{"storage_band"},{"firmware_version"},{"update_state"},{"last_update_error"}};
   assert(JsonReader(slice(data)).fields(f));
   string id=header(wire,"X-Request-Id");
   char stamp[32]; int64_t seconds=0;
   assert(JsonReader::ascii(f[1].value,stamp,sizeof(stamp)) && parseUtc(stamp,seconds));
   string exact=string("{\"device_id\":\"")+device+"\",\"reported_at\":\""+stamp+"\",\"request_id\":\""+id+"\",\"status\":\""+status+
-      "\",\"applied_snapshot_version\":"+std::to_string(version)+",\"storage_band\":\""+band+"\"}";
+      "\",\"applied_snapshot_version\":"+std::to_string(version)+",\"storage_band\":\""+band+
+      "\",\"firmware_version\":\""+am1::firmwareReleaseVersion+"\",\"update_state\":\"idle\",\"last_update_error\":null}";
   assert(data==exact);
 }
 
@@ -535,6 +549,83 @@ void verifyMessagingCredential() {
   b.exchange(Route::Code,response(200,code));
 }
 
+void firmwareHealthAndSyncEvidence() {
+  const char* names[]={"idle","downloading","verifying","trial_boot","rolled_back","failed"};
+  static_assert(sizeof(am1::firmwareReleaseVersion)==33);
+  for (unsigned index=0; index<6; ++index) {
+    am1::FirmwareUpdateRecord update;
+    update.updateState=static_cast<am1::UpdateState>(index);
+    if (update.updateState==am1::UpdateState::TrialBoot) update.trialSequence=2;
+    memset(update.lastUpdateError,'a',64);
+    Write sample;
+    freshUuid(sample.id); freshUuid(sample.key);
+    assert(buildWrite(sample,Route::Health,device,kMaxVersion,kValidClock,Band::Missing,true,update));
+    string json=sample.body;
+    Field fields[]={{"firmware_version"},{"update_state"},{"last_update_error"}};
+    assert(JsonReader(slice(json)).fields(fields));
+    assert(fields[0].value.equals(("\""+string(am1::firmwareReleaseVersion)+"\"").c_str()));
+    assert(fields[1].value.equals(("\""+string(names[index])+"\"").c_str()));
+    assert(fields[2].value.equals(("\""+string(64,'a')+"\"").c_str()));
+    assert(json.find("\"applied_snapshot_version\":9007199254740991")!=string::npos);
+    char wire[1024];
+    assert(buildRequest(wire,sizeof(wire),Route::Health,device,operational.c_str(),sample.id,sample.body,sample.key));
+    assert(body(wire)==json);
+    if (index==1) printf("Maximum health body: %zu/%zu bytes including NUL\n",json.size()+1,sizeof(sample.body));
+  }
+  auto result=[](const string& wire) { return syncResults.at(header(wire,"X-Request-Id")); };
+  Box b;
+  assert(result(b.exchange(Route::Code,response(200,code)))!=Evidence::Succeeded);
+  assert(result(b.exchange(Route::Pickup,response(200,pickup)))!=Evidence::Succeeded);
+  assert(result(b.exchange(Route::Snapshot,response(200,snapshot)))==Evidence::Succeeded);
+  assert(result(b.exchange(Route::Ack,response(204)))!=Evidence::Succeeded);
+  b.update.updateState=am1::UpdateState::RolledBack;
+  strcpy(b.update.lastUpdateError,am1::offlineSelfTestError);
+  const string report=b.exchange(Route::Health,response(204));
+  assert(result(report)==Evidence::Succeeded);
+  assert(body(report).find("\"update_state\":\"rolled_back\",\"last_update_error\":\"offline_during_self_test\"}")!=string::npos);
+  strcpy(b.update.lastUpdateError,"self_test_timeout");
+  b.now += kHealthMs;
+  assert(body(b.exchange(Route::Health,response(204))).find("\"last_update_error\":\"self_test_timeout\"")!=string::npos);
+
+  for (int status : {301,401,403,422,503}) {
+    Box rejected; rejected.link();
+    assert(result(rejected.exchange(Route::Snapshot,response(status)))==Evidence::ServerRejected);
+  }
+  Box offline; offline.link();
+  scripted::stall=true;
+  assert(result(offline.exchange(Route::Snapshot,""))==Evidence::NoResponse);
+  scripted::stall=false;
+  assert(result(offline.exchange(Route::Health,response(200,"login","Content-Type: text/html\r\n")))==Evidence::ServerRejected);
+  Box partial; partial.link();
+  assert(result(partial.exchange(Route::Snapshot,"HTTP/1.1 200 OK\r\nContent-Length: 16\r\n\r\n{"))==Evidence::Inconclusive);
+  assert(result(partial.exchange(Route::Health,response(201)))==Evidence::Succeeded);
+
+  Box interrupted; interrupted.link();
+  const size_t completed = scripted::requests.size();
+  scripted::response = "HTTP/1.1 403 Forbidden\r\n"; // No further headers or body.
+  const uint32_t start = interrupted.now;
+  while (syncResults.at(latestSyncRequestId) != Evidence::ServerRejected) {
+    interrupted.tick();
+    interrupted.now += 5;
+    assert(interrupted.now - start < 35000);
+  }
+  assert(interrupted.client.busy() && scripted::requests.size() == completed);
+  interrupted.allowed = false;
+  interrupted.tick();
+  assert(result(scripted::requests.back()) == Evidence::ServerRejected);
+
+  Box connecting; connecting.link();
+  const uint32_t waiting = connecting.now;
+  while (!connecting.client.busy()) {
+    connecting.tick();
+    connecting.now += 5;
+    assert(connecting.now - waiting < 35000);
+  }
+  connecting.now += 15000; // The connect stage expired before TLS made progress.
+  connecting.tick();
+  assert(!connecting.client.busy() && syncResults.at(latestSyncRequestId) == Evidence::NoResponse);
+}
+
 void protocolBoundaries() {
   SnapshotEnvelope envelope;
   assert(readSnapshotEnvelope(slice(snapshot),envelope)==AllowlistError::None && envelope.version==12);
@@ -654,6 +745,7 @@ int main(int argc,char** argv) {
   timeoutAndRateBudgets();
   verifyMessagingCredential();
   protocolBoundaries();
+  firmwareHealthAndSyncEvidence();
   for (auto& secret:{pickupToken,operational,discarded}) assert(Serial.lines.find(secret)==string::npos);
   for (auto evidence:{"server-error-id","server-echo","credential_save_failed","app_routes_disabled","health_sent",
                       "snapshot_acked","dependency_unavailable","app_timeout","[AM1APP bench]"}) {

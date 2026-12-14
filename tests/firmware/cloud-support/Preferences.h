@@ -25,5 +25,19 @@ public:
     (*current)[key]=value;
     return strlen(value);
   }
+  inline static bool corruptBlobReadBack=false;
+  size_t getBytesLength(const char* key) { return isKey(key) ? current->at(key).size() : 0; }
+  size_t getBytes(const char* key,void* destination,size_t capacity) {
+    const auto size=getBytesLength(key);
+    if (!size || !readBackOK || size>capacity) return 0;
+    memcpy(destination,current->at(key).data(),size);
+    if (corruptBlobReadBack) static_cast<unsigned char*>(destination)[0]^=1;
+    return size;
+  }
+  size_t putBytes(const char* key,const void* bytes,size_t size) {
+    if (!current || !writeOK) return 0;
+    (*current)[key].assign(static_cast<const char*>(bytes),size);
+    return size;
+  }
   void end() { current=nullptr; }
 };

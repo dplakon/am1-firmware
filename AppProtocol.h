@@ -1,5 +1,7 @@
 #pragma once
 #include "AppEndpoint.h"
+#include "FirmwareRelease.h"
+#include "FirmwareUpdateRecord.h"
 #include "AppAllowlist.h"
 #include "DeviceIdentity.h"
 #include "Storage.h"
@@ -81,21 +83,26 @@ inline bool degraded(Band band,bool snapshotFailed) {
 }
 
 struct Write {
-  char key[37]{}, id[37]{}, body[300]{};
+  char key[37]{}, id[37]{}, body[416]{};
   void clear() { *this={}; }
 };
 // All interpolated strings have a restricted alphabet (UUIDs, UTC or enums).
 inline bool buildWrite(Write& write,Route route,const char* uuid,uint64_t version,
-                       time_t now,Band band,bool snapshotFailed) {
+                       time_t now,Band band,bool snapshotFailed,
+                       const am1::FirmwareUpdateRecord& update) {
   if (!validUUID(uuid) || !validUUID(write.id) || !validUUID(write.key) || version>kMaxVersion) return false;
   int n;
   if (route==Route::Ack) {
     n=snprintf(write.body,sizeof(write.body),"{\"device_id\":\"%s\",\"snapshot_version\":%" PRIu64 ",\"request_id\":\"%s\"}",uuid,version,write.id);
   } else {
     char date[21];
-    if (route!=Route::Health || !formatUtc(now,date)) return false;
-    n=snprintf(write.body,sizeof(write.body),"{\"device_id\":\"%s\",\"reported_at\":\"%s\",\"request_id\":\"%s\",\"status\":\"%s\",\"applied_snapshot_version\":%" PRIu64 ",\"storage_band\":\"%s\"}",
-      uuid,date,write.id,degraded(band,snapshotFailed)?"degraded":"ok",version,bandName(band));
+    if (route!=Route::Health || !formatUtc(now,date) || !am1::validUpdateRecord(update)) return false;
+    const char* quote=update.lastUpdateError[0] ? "\"" : "";
+    n=snprintf(write.body,sizeof(write.body),"{\"device_id\":\"%s\",\"reported_at\":\"%s\",\"request_id\":\"%s\",\"status\":\"%s\",\"applied_snapshot_version\":%" PRIu64 ",\"storage_band\":\"%s\","
+      "\"firmware_version\":\"%s\",\"update_state\":\"%s\",\"last_update_error\":%s%s%s}",
+      uuid,date,write.id,degraded(band,snapshotFailed)?"degraded":"ok",version,bandName(band),
+      am1::firmwareReleaseVersion,am1::updateStateName(update.updateState),
+      quote,update.lastUpdateError[0] ? update.lastUpdateError : "null",quote);
   }
   return n>0 && size_t(n)<sizeof(write.body);
 }

@@ -141,6 +141,7 @@ class MessageReceiver {
   }
 public:
   ~MessageReceiver() { close(); }
+  bool savingMessage() const { return ownsTemp || stage==Verify; }
   bool busy() const { return stage!=Idle; }
   const char* error() const { return failure; }
   bool takeCredentialCheck() { bool needed=checkCredential; checkCredential=false; return needed; }
