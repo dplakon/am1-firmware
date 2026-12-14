@@ -116,7 +116,7 @@ void drawScreen(uint32_t now){
   if(strcmp(wifiNotice,wifi.model.notice)){wifiNotice=wifi.model.notice;wifiNoticeSince=now;}
   if(wifi.model.notice[0] && now-wifiNoticeSince>=2200){wifi.model.notice="";wifiNotice="";}
   screenDevice=device;screenDevice.freeze();screenContactRow=contactRow;screenBook=contacts;screenWiFi=wifi.model;screenTime=now;
-  screenColors=messageScreenColors(screenDevice.awake && screenDevice.unread()>0,now);
+  screenColors=messageScreenColors(screenDevice.unread()>0,now);
   showLink=am1app::showAppLinkFrame(screenDevice,appLink.operational(),now);
   if(showLink)screenLink=appLink.frame(now,time(nullptr));
   snprintf(screenNetwork,sizeof(screenNetwork),"%s",wifi.label());

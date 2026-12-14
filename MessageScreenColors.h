@@ -17,8 +17,10 @@ constexpr MessageScreenColors messageScreenColors(bool hasUnplayedMessage, uint3
   constexpr unsigned halfCycleMs = 1024;
   const unsigned phase = timeMs % (2 * halfCycleMs);
   const unsigned rise = phase <= halfCycleMs ? phase : 2 * halfCycleMs - phase;
-  const unsigned red   = 28 + (3 * rise + halfCycleMs / 2) / halfCycleMs;
-  const unsigned green = 55 + (6 * rise + halfCycleMs / 2) / halfCycleMs;
-  const unsigned blue  = 23 + (4 * rise + halfCycleMs / 2) / halfCycleMs;
+  // The high 5/6/5 bits of sand (200,165,105) and cream (255,240,210)
+  // give channel ranges 25..31, 41..60 and 13..26. Round each independently.
+  const unsigned red   = 25 + (6 * rise + halfCycleMs / 2) / halfCycleMs;
+  const unsigned green = 41 + (19 * rise + halfCycleMs / 2) / halfCycleMs;
+  const unsigned blue  = 13 + (13 * rise + halfCycleMs / 2) / halfCycleMs;
   return {uint16_t((red << 11) | (green << 5) | blue), true};
 }
