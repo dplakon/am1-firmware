@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 #include <USB.h>
 #include <USBMSC.h>
 #include <SD.h>
@@ -14,7 +15,7 @@ class USBDrive {
  USBMSC msc;
  SemaphoreHandle_t mutex=nullptr;
  uint32_t sectors=0;
- bool active=false;
+ std::atomic<bool> active{false};
  inline static USBDrive* instance=nullptr;
  static int32_t read(uint32_t lba,uint32_t offset,void* data,uint32_t length){
   auto* self=instance;if(!self || !self->mutex)return -1;
@@ -37,6 +38,7 @@ public:
   msc.isWritable(false);msc.mediaPresent(false);
   return USB.begin();
  }
+ bool mounted() const { return active.load(); }
  bool mount(){
   if(!mutex || SD.sectorSize()!=512 || !SD.numSectors() || uint64_t(SD.numSectors())>UINT32_MAX)return false;
   sectors=uint32_t(SD.numSectors());
@@ -47,6 +49,6 @@ public:
  // Wait for any in-flight read before permitting TFT/filesystem access again.
  void unmount(){
   if(!mutex)return;
-  xSemaphoreTake(mutex,portMAX_DELAY);active=false;msc.mediaPresent(false);xSemaphoreGive(mutex);
+  xSemaphoreTake(mutex,portMAX_DELAY);msc.mediaPresent(false);active=false;xSemaphoreGive(mutex);
  }
 };

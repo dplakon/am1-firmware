@@ -14,6 +14,8 @@ class LegacyStorage {
     size_t got=f.read(bytes,n);f.close();return got==n && am1store::decode(bytes,n,recovered,gen);
   }
 public:
+  // Main-task checkpoint between closed files in potentially long card walks.
+  void (*betweenCardRecords)() = nullptr;
   bool ready=false;
   const char* error="";
   // Optional metadata lives beside each WAV. The existing index format stays unchanged.
@@ -112,6 +114,7 @@ public:
   }
   int unusedId(int start){
     for(int id=start;id<2000000000;id++){
+      if(betweenCardRecords)betweenCardRecords();
       char path[64],temp[72];am1store::pathFor(id,path,sizeof(path));snprintf(temp,sizeof(temp),"%s.part",path);
       if(!SD.exists(path) && !SD.exists(temp))return id;
     }

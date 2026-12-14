@@ -7,7 +7,8 @@
 #include "DeviceIdentity.h"
 #include <time.h>
 #include <esp_heap_caps.h>
-#include <esp_ota_ops.h>
+#include <esp_timer.h>
+#include "FirmwareTrialRuntime.h"
 #include <esp_system.h>
 #include "BoardConfig.h"
 #include "FirmwareRelease.h"
@@ -48,7 +49,9 @@ ContactBook contacts,screenBook;
 ContactSettingsUI contactUI(canvas);
 int contactRow=0,screenContactRow=0;
 DeviceIdentity identity;
-am1app::AppLink appLink;
+void serviceFirmwareTrial(const char* successfulSyncRequestId);
+am1::FirmwareTrialRuntime firmwareTrial;
+am1app::AppLink appLink(firmwareTrial.updates.record(),serviceFirmwareTrial);
 am1app::AppLinkUI appLinkUI(canvas);
 am1app::Frame screenLink; bool showLink=false;
 am1::Draft previousDraft;
@@ -213,9 +216,11 @@ void dialPressAction(uint32_t now){
   if(device.view==am1::ContactSettings)contactRow=0;
   if(device.playback!=am1::Playing)player.stop();
   if(device.deleteRequested){
-    device.deleteRequested=false;player.stop();
+    player.stop();
     bool all=device.view==am1::ClearConfirm;
-    if(storage.eraseHistory(device,all,device.deleteId,now)){
+    const bool erased=storage.eraseHistory(device,all,device.deleteId,now);
+    device.deleteRequested=false;
+    if(erased){
       device.cancelDeletion();device.notify(storage.error[0]?storage.error:all?"History cleared":"Message deleted",millis());
     }else{device.confirmChoice=0;device.notify(storage.error,millis());}
     Serial.println(device.notice);return;
@@ -371,9 +376,7 @@ void bootStage(uint32_t stage){
     unsigned(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL)),
     unsigned(uxTaskGetStackHighWaterMark(nullptr)));
 }
-const char* runningPartitionState(const esp_partition_t* partition){
-  esp_ota_img_states_t state;
-  if(!partition || esp_ota_get_state_partition(partition,&state)!=ESP_OK)return "UNKNOWN";
+const char* runningPartitionState(esp_ota_img_states_t state){
   switch(state){
     case ESP_OTA_IMG_NEW:return "NEW";
     case ESP_OTA_IMG_PENDING_VERIFY:return "PENDING_VERIFY";
@@ -384,12 +387,32 @@ const char* runningPartitionState(const esp_partition_t* partition){
   }
   return "UNKNOWN";
 }
-void logFirmwareRelease(){
+void beginFirmwareTrial(){
   const esp_partition_t* partition=esp_ota_get_running_partition();
+  esp_ota_img_states_t state = ESP_OTA_IMG_UNDEFINED;
+  const auto result = partition ? esp_ota_get_state_partition(partition,&state) : ESP_ERR_INVALID_ARG;
+  am1::RunningImageState image = am1::RunningImageState::Other;
+  if (result == ESP_OK && state == ESP_OTA_IMG_PENDING_VERIFY) image = am1::RunningImageState::PendingVerification;
+  if (result == ESP_OK && state == ESP_OTA_IMG_VALID) image = am1::RunningImageState::Valid;
+  if ((result == ESP_OK && state == ESP_OTA_IMG_UNDEFINED) || result == ESP_ERR_NOT_FOUND)
+    image = am1::RunningImageState::Undefined;
+  firmwareTrial.begin(image);
+  if (firmwareTrial.pendingVerification())
+    storage.betweenCardRecords = [] { serviceFirmwareTrial(nullptr); };
   char line[am1::firmwareBootLineBytes];
   am1::formatFirmwareBootLine(line,am1::firmwareReleaseTarget,partition?partition->label:"UNKNOWN",
-                              runningPartitionState(partition));
+                              result == ESP_OK ? runningPartitionState(state) : "UNKNOWN");
   Serial.println(line);
+}
+void serviceFirmwareTrial(const char* successfulSyncRequestId){
+  if (!firmwareTrial.pendingVerification()) return;
+  // SD writes run on this task. Long card walks also call here between records,
+  // so clearing a large history cannot hold rollback past the whole grace period.
+  const bool busy = recorder.active() || device.recording() || device.saving || device.deleteRequested
+                 || inbox.savingMessage() || uploader.delivered() || device.playback == am1::Playing || alertSound.active();
+  firmwareTrial.service(esp_timer_get_time()/1000, WiFi.status()==WL_CONNECTED, successfulSyncRequestId,
+                        busy, usbDrive.mounted());
+  if (!firmwareTrial.pendingVerification()) storage.betweenCardRecords = nullptr;
 }
 void updateAppContacts(){
   if(!appLink.takeAllowlistChange())return;
@@ -404,6 +427,7 @@ void setup(){
   Serial.begin(115200);
   bootStage(BootUSB);
   usbReady=usbDrive.begin();
+  beginFirmwareTrial();
   pinMode(board::play,INPUT_PULLUP);pinMode(board::record,INPUT_PULLUP);pinMode(board::led,OUTPUT);
   pinMode(board::speakerData,OUTPUT);digitalWrite(board::speakerData,LOW);
   pinMode(board::sdCS,OUTPUT);digitalWrite(board::sdCS,HIGH);
@@ -432,7 +456,6 @@ void setup(){
   if(player.cardOK){if(!storage.begin(device))device.notify(storage.error,millis());}
   else{device.health=am1::Missing;device.notify("SD mount failed",millis());}
   printSDStatus();
-  logFirmwareRelease();
   Serial.printf("[BOOT] Reset reason=%d; previous boot reached: %s\n",int(esp_reset_reason()),bootLabel(previousBootStage));
   device.lastTick=device.lastInteraction=device.lightStart=millis();device.lightCount=device.unread();
   alerts.observe(device,millis());
@@ -452,6 +475,7 @@ void setup(){
   help();
 }
 void loop(){
+  serviceFirmwareTrial(nullptr);
   uint32_t now=millis();
   if(usbMode){serviceUSB(now);delay(1);return;}
   if(recorder.active()){

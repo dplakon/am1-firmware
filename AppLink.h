@@ -61,6 +61,10 @@ class AppLink {
   // Main-task storage. A partial parse or SD write can only touch candidate.
   Allowlist appliedAllowlist, candidate;
   AppHTTP http;
+  const am1::FirmwareUpdateRecord& firmwareUpdate;
+  // Called on the main task when the complete authenticated response arrives.
+  using OperationalSync = void (*)(const char* requestId);
+  OperationalSync onOperationalSync;
   Route active=Route::Code;
   const char* uuid=nullptr;
   PickupRecord pending;
@@ -117,7 +121,7 @@ class AppLink {
   void prepareAck(uint64_t version) {
     pendingVersion=version; ackWork={}; rejectedAck=false;
     freshUuid(ack.key); freshUuid(ack.id);
-    buildWrite(ack,Route::Ack,uuid,version,0,Band::Ok,false);
+    buildWrite(ack,Route::Ack,uuid,version,0,Band::Ok,false,firmwareUpdate);
   }
   void recoverBeforeFetch(bool storageReady) {
     if (!storageReady) { snapshotFailed=true; return; }
@@ -171,7 +175,7 @@ class AppLink {
       if (mounted && ready) { total=SD.totalBytes(); used=SD.usedBytes(); }
       Band band=storageBand(mounted,ready && total && used<=total,total>=used ? total-used : 0);
       sampledHealthy=!degraded(band,snapshotFailed);
-      if (!buildWrite(heartbeat,route,uuid,applied,clock,band,snapshotFailed)) { heartbeat.clear(); return; }
+      if (!buildWrite(heartbeat,route,uuid,applied,clock,band,snapshotFailed,firmwareUpdate)) { heartbeat.clear(); return; }
       nextHeartbeat.after(now,kHealthMs);
     }
     if (keyed(route)) {
@@ -299,6 +303,9 @@ class AppLink {
     Outcome outcome=decideResponse(active,http.reply,error,http.json());
     Schedule& work=schedule(active);
     unsigned attempt=work.attempt;
+    if (onOperationalSync && operational() && (active==Route::Health || active==Route::Snapshot)
+        && http.reply.status>=200 && http.reply.status<300 && !*http.reply.failure && outcome!=Outcome::Protected)
+      onOperationalSync(exchangeId);
     Result result=handleResponse(outcome,now,clock,storageReady);
     uint64_t delay=result.delay;
     if (outcome==Outcome::RateLimited || outcome==Outcome::Protected || outcome==Outcome::Disabled) {
@@ -317,6 +324,8 @@ class AppLink {
     http.clear();
   }
 public:
+  explicit AppLink(const am1::FirmwareUpdateRecord& update, OperationalSync onSync = nullptr)
+    : firmwareUpdate(update), onOperationalSync(onSync) {}
   void begin(const char* hardware,const char* identity,bool storageReady) {
     resetCheckIn();
     uuid=identity;
