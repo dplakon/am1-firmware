@@ -254,6 +254,24 @@ The native suites cover UX/playback, display-band parity, persistent state/ident
 
 The display suite also checks the empty sleep animation at several poses, its 12-second loop, band clipping, and absence on awake/unread screens. [Animated preview](docs/idle-shapes-preview.gif) comes from the actual C++ renderer at the existing 150 ms display cadence. Animation uses the frozen frame timestamp and the existing eight-row buffer; each band calculates only its visible shaded pixels. It does not access SD, allocate memory or change audio/network scheduling. Physical frame timing still needs checking on a box.
 
+### Signed firmware verification
+
+The native signature suite links OpenSSL 3 (`/opt/homebrew/opt/openssl@3` on Apple Silicon). Its TEST ONLY fixture signs the seven lines in `tests/firmware/fixtures/TEST-ONLY-firmware-release/manifest.txt`, including the final LF. The matching 8,193-byte image has byte `i % 251` at offset `i`. The Box uses the ESP32 core's mbedTLS. Its production key table in `FirmwareSignature.h` is empty, so a valid manifest currently returns `UnknownKeyId`.
+
+For the F6 bench measurement, use the fixture bytes and inject its public point as `testKeys` for one verification on an idle Box. Capture both internal-heap readings before printing. The two measurements show how much free memory and contiguous space remain after the verifier releases its mbedTLS contexts.
+
+```cpp
+const auto freeBefore = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+const auto largestBefore = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
+const auto result = am1firmware::verifyFirmwareReleaseSignature(manifestBytes, manifestLength, signatureHex, testKeys);
+const auto freeAfter = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+const auto largestAfter = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
+const auto* status = std::get_if<am1firmware::FirmwareSignatureStatus>(&result);
+Serial.printf("[AM1FW bench] verified=%d free_before=%u largest_before=%u free_after=%u largest_after=%u\n",
+              status && *status == am1firmware::FirmwareSignatureStatus::Verified,
+              unsigned(freeBefore), unsigned(largestBefore), unsigned(freeAfter), unsigned(largestAfter));
+```
+
 ### Smooth typography
 
 [Screen preview](docs/smooth-type-preview.png) shows the actual firmware renderer. AM1 UI uses native-size outlines with 16 coverage levels per pixel, replacing the enlarged 5×7 bitmap font. Fixed advances, line spacing, wrapping and the 20-character status limit remain the same. Header, contact/history, Wi-Fi, settings, sleep, startup and error text share the renderer. Text on the yellow unread badge blends against yellow rather than black.

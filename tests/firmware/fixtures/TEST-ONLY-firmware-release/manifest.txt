@@ -1,0 +1,7 @@
+am1-firmware-manifest-v1
+target=adafruit_feather_esp32s3_4mb_psram
+sequence=17
+version=1.2.3-TEST_ONLY
+length=8193
+sha256=7e3691790cd64b19d4edb1a80e988214515abeb53aa0f34ffbfe4b4bf405d120
+key_id=test-only
