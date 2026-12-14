@@ -21,7 +21,7 @@ void checkPulse() {
     for (bool asleep : {false, true}) for (bool waiting : {false, true}) {
       if (asleep && waiting) continue;
       const auto plain = messageScreenColors(asleep, waiting, t);
-      assert(plain.background == 0 && !plain.darkInk && plain.ink(ScreenStyle::yellow) == ScreenStyle::yellow);
+      assert(plain.background == 0 && !plain.darkInk && plain.textInk(ScreenStyle::yellow) == ScreenStyle::yellow);
     }
 
     if (t <= 5000 || t >= 7000) {
@@ -73,10 +73,16 @@ void checkSleep(am1::Experience& device, uint64_t time, bool online, uint16_t bg
     SmoothFont::draw(expected, label, x, y, size, darkInk ? 0 : ink, bg);
   };
   text("AM-1", 16, 12, 2, ScreenStyle::muted);
-  expected.fillCircle(302, 18, 3, darkInk ? 0 : online ? ScreenStyle::green : ScreenStyle::muted);
+  expected.fillCircle(302, 18, 3, online ? ScreenStyle::green : ScreenStyle::muted);
   if (!online) text("WI-FI OFF", 184, 14, 2, ScreenStyle::muted);
   if (device.unread()) {
-    if (uint32_t(time) % 1600 < 1100) {
+    const bool countVisible = uint32_t(time) % 1600 < 1100;
+    if (device.unread() == 1) {
+      // Sample the solid stem of the "1", away from its antialiased edges.
+      const uint16_t countInk = darkInk ? 0 : ScreenStyle::white;
+      assert(full.getPixel(32, 75) == (countVisible ? countInk : bg));
+    }
+    if (countVisible) {
       char count[12];
       snprintf(count, sizeof(count), "%d", device.unread());
       text(count, 16, 52, 5, ScreenStyle::white);
@@ -86,7 +92,7 @@ void checkSleep(am1::Experience& device, uint64_t time, bool online, uint16_t bg
     IdleShapes::draw(expected, uint32_t(time));
     text("No new messages", 70, 180, 2, ScreenStyle::muted);
   }
-  for (int radius : {6, 7}) expected.drawCircle(22, 222, radius, darkInk ? 0 : ScreenStyle::blue);
+  for (int radius : {6, 7}) expected.drawCircle(22, 222, radius, ScreenStyle::blue);
   text("WAKE", 35, 215, 2, ScreenStyle::white);
   assert(!memcmp(full.getBuffer(), expected.getBuffer(), 320 * 240 * sizeof(uint16_t)));
 }

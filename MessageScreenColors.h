@@ -5,7 +5,7 @@ struct MessageScreenColors {
   uint16_t background = 0;
   bool darkInk = false;
 
-  constexpr uint16_t ink(uint16_t original) const {
+  constexpr uint16_t textInk(uint16_t original) const {
     return darkInk ? 0 : original;
   }
 };
