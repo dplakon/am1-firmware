@@ -2,6 +2,7 @@
 #include <cassert>
 #include <cstdio>
 #include <fstream>
+#include <map>
 #include <set>
 #include <string>
 
@@ -38,9 +39,13 @@ string header(const string& wire,const string& name) {
 string body(const string& wire) { return wire.substr(wire.find("\r\n\r\n")+4); }
 std::set<string> wireIds;
 auto& appNvs=Preferences::namespaces["am1-box"];
-std::set<string> successfulSyncs;
-void observeOperationalSync(const char* requestId) {
-  assert(successfulSyncs.insert(requestId).second);
+using Evidence = am1::TrialSyncEvidence;
+std::map<string,Evidence> syncResults;
+string latestSyncRequestId;
+void observeOperationalSync(am1::TrialSyncObservation observation) {
+  assert(validUUID(observation.requestId));
+  latestSyncRequestId = observation.requestId;
+  syncResults[observation.requestId] = observation.evidence;
 }
 
 struct Box {
@@ -567,24 +572,58 @@ void firmwareHealthAndSyncEvidence() {
     assert(body(wire)==json);
     if (index==1) printf("Maximum health body: %zu/%zu bytes including NUL\n",json.size()+1,sizeof(sample.body));
   }
-  auto synced=[](const string& wire) { return successfulSyncs.count(header(wire,"X-Request-Id")); };
+  auto result=[](const string& wire) { return syncResults.at(header(wire,"X-Request-Id")); };
   Box b;
-  assert(!synced(b.exchange(Route::Code,response(200,code))));
-  assert(!synced(b.exchange(Route::Pickup,response(200,pickup))));
-  assert(synced(b.exchange(Route::Snapshot,response(200,snapshot))));
-  assert(!synced(b.exchange(Route::Ack,response(204))));
+  assert(result(b.exchange(Route::Code,response(200,code)))!=Evidence::Succeeded);
+  assert(result(b.exchange(Route::Pickup,response(200,pickup)))!=Evidence::Succeeded);
+  assert(result(b.exchange(Route::Snapshot,response(200,snapshot)))==Evidence::Succeeded);
+  assert(result(b.exchange(Route::Ack,response(204)))!=Evidence::Succeeded);
   b.update.updateState=am1::UpdateState::RolledBack;
-  strcpy(b.update.lastUpdateError,"self_test_timeout");
+  strcpy(b.update.lastUpdateError,am1::offlineSelfTestError);
   const string report=b.exchange(Route::Health,response(204));
-  assert(synced(report));
-  assert(body(report).find("\"update_state\":\"rolled_back\",\"last_update_error\":\"self_test_timeout\"}")!=string::npos);
+  assert(result(report)==Evidence::Succeeded);
+  assert(body(report).find("\"update_state\":\"rolled_back\",\"last_update_error\":\"offline_during_self_test\"}")!=string::npos);
+  strcpy(b.update.lastUpdateError,"self_test_timeout");
+  b.now += kHealthMs;
+  assert(body(b.exchange(Route::Health,response(204))).find("\"last_update_error\":\"self_test_timeout\"")!=string::npos);
 
+  for (int status : {301,401,403,422,503}) {
+    Box rejected; rejected.link();
+    assert(result(rejected.exchange(Route::Snapshot,response(status)))==Evidence::ServerRejected);
+  }
   Box offline; offline.link();
-  assert(!synced(offline.exchange(Route::Snapshot,response(503))));
-  assert(!synced(offline.exchange(Route::Health,response(200,"login","Content-Type: text/html\r\n"))));
+  scripted::stall=true;
+  assert(result(offline.exchange(Route::Snapshot,""))==Evidence::NoResponse);
+  scripted::stall=false;
+  assert(result(offline.exchange(Route::Health,response(200,"login","Content-Type: text/html\r\n")))==Evidence::ServerRejected);
   Box partial; partial.link();
-  assert(!synced(partial.exchange(Route::Snapshot,"HTTP/1.1 200 OK\r\nContent-Length: 16\r\n\r\n{")));
-  assert(synced(partial.exchange(Route::Health,response(201))));
+  assert(result(partial.exchange(Route::Snapshot,"HTTP/1.1 200 OK\r\nContent-Length: 16\r\n\r\n{"))==Evidence::Inconclusive);
+  assert(result(partial.exchange(Route::Health,response(201)))==Evidence::Succeeded);
+
+  Box interrupted; interrupted.link();
+  const size_t completed = scripted::requests.size();
+  scripted::response = "HTTP/1.1 403 Forbidden\r\n"; // No further headers or body.
+  const uint32_t start = interrupted.now;
+  while (syncResults.at(latestSyncRequestId) != Evidence::ServerRejected) {
+    interrupted.tick();
+    interrupted.now += 5;
+    assert(interrupted.now - start < 35000);
+  }
+  assert(interrupted.client.busy() && scripted::requests.size() == completed);
+  interrupted.allowed = false;
+  interrupted.tick();
+  assert(result(scripted::requests.back()) == Evidence::ServerRejected);
+
+  Box connecting; connecting.link();
+  const uint32_t waiting = connecting.now;
+  while (!connecting.client.busy()) {
+    connecting.tick();
+    connecting.now += 5;
+    assert(connecting.now - waiting < 35000);
+  }
+  connecting.now += 15000; // The connect stage expired before TLS made progress.
+  connecting.tick();
+  assert(!connecting.client.busy() && syncResults.at(latestSyncRequestId) == Evidence::NoResponse);
 }
 
 void protocolBoundaries() {

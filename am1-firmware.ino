@@ -49,7 +49,7 @@ ContactBook contacts,screenBook;
 ContactSettingsUI contactUI(canvas);
 int contactRow=0,screenContactRow=0;
 DeviceIdentity identity;
-void serviceFirmwareTrial(const char* successfulSyncRequestId);
+void serviceFirmwareTrial(am1::TrialSyncObservation observation);
 am1::FirmwareTrialRuntime firmwareTrial;
 am1app::AppLink appLink(firmwareTrial.updates.record(),serviceFirmwareTrial);
 am1app::AppLinkUI appLinkUI(canvas);
@@ -396,21 +396,30 @@ void beginFirmwareTrial(){
   if (result == ESP_OK && state == ESP_OTA_IMG_VALID) image = am1::RunningImageState::Valid;
   if ((result == ESP_OK && state == ESP_OTA_IMG_UNDEFINED) || result == ESP_ERR_NOT_FOUND)
     image = am1::RunningImageState::Undefined;
-  firmwareTrial.begin(image);
+  // Both supported layouts have two OTA slots. IDF marks an explicit rollback INVALID;
+  // the bootloader marks an interrupted pending trial ABORTED.
+  const auto* otherSlot = partition ? esp_ota_get_next_update_partition(partition) : nullptr;
+  esp_ota_img_states_t otherState;
+  const bool previousTrialInvalidated = otherSlot && esp_ota_get_state_partition(otherSlot, &otherState) == ESP_OK
+                                    && otherState == ESP_OTA_IMG_INVALID;
+  firmwareTrial.begin(image, previousTrialInvalidated);
   if (firmwareTrial.pendingVerification())
-    storage.betweenCardRecords = [] { serviceFirmwareTrial(nullptr); };
+    storage.betweenCardRecords = [] { serviceFirmwareTrial({}); };
   char line[am1::firmwareBootLineBytes];
   am1::formatFirmwareBootLine(line,am1::firmwareReleaseTarget,partition?partition->label:"UNKNOWN",
                               result == ESP_OK ? runningPartitionState(state) : "UNKNOWN");
   Serial.println(line);
 }
-void serviceFirmwareTrial(const char* successfulSyncRequestId){
+void serviceFirmwareTrial(am1::TrialSyncObservation observation){
   if (!firmwareTrial.pendingVerification()) return;
   // SD writes run on this task. Long card walks also call here between records,
   // so clearing a large history cannot hold rollback past the whole grace period.
   const bool busy = recorder.active() || device.recording() || device.saving || device.deleteRequested
                  || inbox.savingMessage() || uploader.delivered() || device.playback == am1::Playing || alertSound.active();
-  firmwareTrial.service(esp_timer_get_time()/1000, WiFi.status()==WL_CONNECTED, successfulSyncRequestId,
+  const bool wifiConnected = WiFi.status() == WL_CONNECTED;
+  if (observation.evidence == am1::TrialSyncEvidence::NoNetwork)
+    observation.evidence = am1::trialNetworkEvidence(wifiConnected, time(nullptr) >= am1app::kValidClock);
+  firmwareTrial.service(esp_timer_get_time()/1000, wifiConnected, observation,
                         busy, usbDrive.mounted());
   if (!firmwareTrial.pendingVerification()) storage.betweenCardRecords = nullptr;
 }
@@ -475,7 +484,7 @@ void setup(){
   help();
 }
 void loop(){
-  serviceFirmwareTrial(nullptr);
+  serviceFirmwareTrial({});
   uint32_t now=millis();
   if(usbMode){serviceUSB(now);delay(1);return;}
   if(recorder.active()){

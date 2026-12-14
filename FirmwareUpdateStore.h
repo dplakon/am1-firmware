@@ -8,7 +8,17 @@ inline void logUpdate(const char* event, uint32_t sequence, const char* reason, 
                 event, static_cast<unsigned long>(sequence), reason, requestId);
 }
 
-// Main task only. One NVS put commits all four fields together.
+inline void logRollback(const char* event, const FirmwareUpdateRecord& record, uint32_t sequence,
+                        const char* reason, const char* failureClass, const char* requestId = "") {
+  unsigned attempt = offlineFailuresFor(record, sequence);
+  if (strcmp(record.lastUpdateError, offlineSelfTestError) && attempt < maximumOfflineAttempts) ++attempt;
+  Serial.printf("[OTA] {\"event\":\"%s\",\"sequence\":%lu,\"reason\":\"%s\",\"failure_class\":\"%s\","
+                "\"attempt\":%u,\"max_attempts\":%u,\"request_id\":\"%s\"}\n",
+                event, static_cast<unsigned long>(sequence), reason, failureClass,
+                attempt, unsigned(maximumOfflineAttempts), requestId);
+}
+
+// Main task only. One NVS put commits the entire record.
 class FirmwareUpdateStore {
   FirmwareUpdateRecord current;
   static constexpr const char* storageNamespace = "am1-ota";
@@ -29,7 +39,7 @@ class FirmwareUpdateStore {
 
   bool saveStep(const FirmwareUpdateRecord& next, uint32_t sequence, const char* reason) {
     if (!sequence || sequence > INT32_MAX) return false;
-    if (sequence == current.lastTrialBootFailedSequence && next.updateState != UpdateState::Failed) return false;
+    if (isReleaseSequenceBlocked(current, sequence) && next.updateState != UpdateState::Failed) return false;
     // A repeated staging call can reuse the marker already verified for F4.
     if (next.updateState == UpdateState::TrialBoot && current.trialSequence == sequence && !current.lastUpdateError[0])
       return true;

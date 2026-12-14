@@ -22,6 +22,7 @@ inline size_t buildRequest(char* out,size_t capacity,Route route,const char* uui
 struct Reply {
   int status=0;
   bool html=false;
+  bool transportFailed=false;
   char echoedId[65]{};
   uint32_t retryAfterSeconds=0;
   const char* failure="";
@@ -40,14 +41,21 @@ class AppHTTP {
     tls.close(); clearSensitiveBuffer(request); clearSensitiveBuffer(headers);
     reply.failure=error; stage=Stage::Finished;
   }
-  bool parseHeaders() {
-    char* line=strstr(headers,"\r\n");
-    if (!line || line-headers<12 || (strncmp(headers,"HTTP/1.1 ",9) && strncmp(headers,"HTTP/1.0 ",9))) return false;
+  void failTransport(const char* error) {
+    reply.transportFailed=true;
+    finish(error);
+  }
+  bool parseStatusLine() {
+    const size_t lineLength = usedHeaders - 2; // Exclude CRLF.
+    if (lineLength<12 || (strncmp(headers,"HTTP/1.1 ",9) && strncmp(headers,"HTTP/1.0 ",9))) return false;
     uint64_t status;
-    if (!unsignedInteger({headers+9,headers+12},999,status) || status<100 || (headers+12!=line && headers[12]!=' ')) return false;
+    if (!unsignedInteger({headers+9,headers+12},999,status) || status<100 || (lineLength!=12 && headers[12]!=' ')) return false;
     reply.status=int(status);
+    return true;
+  }
+  bool parseHeaders() {
+    char* line=strstr(headers,"\r\n")+2; // Status line was already validated.
     bool encoded=false,unsupported=false;
-    line+=2;
     while (*line!='\r') {
       char* end=strstr(line,"\r\n");
       if (!end) return false;
@@ -75,11 +83,11 @@ class AppHTTP {
       }
       line=end+2;
     }
-    if ((status>=300 && status<400) || reply.html) finish("app_unreachable_protected");
+    if ((reply.status>=300 && reply.status<400) || reply.html) finish("app_unreachable_protected");
     else if (unsupported) finish("unsupported_transfer_encoding");
     else if (encoded) finish("unsupported_content_encoding");
     else if (length>kSnapshotBytes) finish(oversize());
-    else if (status==204 && length) return false;
+    else if (reply.status==204 && length) return false;
     else stage=Stage::Body;
     return true;
   }
@@ -92,6 +100,9 @@ class AppHTTP {
       if (stage==Stage::Headers) {
         if (!bytes[i] || usedHeaders==sizeof(headers)-1) { finish("invalid_headers"); return; }
         headers[usedHeaders++]=bytes[i]; headers[usedHeaders]=0;
+        if (!reply.status && usedHeaders>=2 && !memcmp(headers+usedHeaders-2,"\r\n",2) && !parseStatusLine()) {
+          finish("invalid_headers"); return;
+        }
         if (usedHeaders>=4 && !memcmp(headers+usedHeaders-4,"\r\n\r\n",4)) {
           if (!parseHeaders()) { finish("invalid_headers"); return; }
           if (finished()) return;
@@ -126,24 +137,25 @@ public:
   }
   void service(uint32_t now) {
     if (!busy()) return;
-    if (now-progress>=15000 || now-started>=30000) { finish("app_timeout"); return; }
+    if (now-progress>=15000 || now-started>=30000) { failTransport("app_timeout"); return; }
     if (stage==Stage::Connect) {
       int r=tls.connect();
-      if (r<0) finish("connect_failed");
+      if (r<0) failTransport("connect_failed");
       if (r>0) { stage=Stage::Write; progress=now; }
       return;
     }
     if (stage==Stage::Write) {
       int n=tls.write(request+sent,requestSize-sent);
-      if (n<0 && !wouldBlock()) { finish("write_failed"); return; }
+      if (n<0 && !wouldBlock()) { failTransport("write_failed"); return; }
       if (n>0) { sent+=n; progress=now; }
       if (sent==requestSize) { clearSensitiveBuffer(request); stage=Stage::Headers; }
       return;
     }
     char chunk[512];
     int n=tls.read(chunk,sizeof(chunk));
-    if (n==0) finish(stage==Stage::Body && !hasLength ? "" : "early_eof");
-    else if (n<0 && !wouldBlock()) finish("read_failed");
+    if (n==0 && !usedHeaders) failTransport("early_eof");
+    else if (n==0) finish(stage==Stage::Body && !hasLength ? "" : "early_eof");
+    else if (n<0 && !wouldBlock()) failTransport("read_failed");
     else if (n>0) { progress=now; consume(chunk,n); clearSensitiveBuffer(chunk); }
   }
 };

@@ -1,3 +1,4 @@
+#define AM1_FIRMWARE_RELEASE_SEQUENCE 2
 #include <CapturedSerial.h>
 #include "../../FirmwareTrialRuntime.h"
 #include "../../FirmwareUpdateDecision.h"
@@ -41,6 +42,7 @@ FirmwareUpdateRecord persisted() {
 
 void stageTrial() {
   FirmwareUpdateStore updater;
+  updater.load();
   assert(updater.recordDownloading(sequence));
   assert(persisted().updateState == UpdateState::Downloading);
   assert(updater.recordVerifying(sequence));
@@ -92,16 +94,16 @@ void confirmationAndReset() {
   reset();
   stageTrial();
   FirmwareTrialRuntime trial;
-  trial.begin(pending);
-  trial.service(15, true, nullptr, false, false);
+  trial.begin(pending, true);
+  trial.service(15, true, {}, false, false);
   assert(confirmations == 0);
   canConfirm = false;
-  trial.service(30, true, requestId, false, false);
+  trial.service(30, true, {TrialSyncEvidence::Succeeded, requestId}, false, false);
   assert(confirmations == 1 && trial.pendingVerification() && persisted().trialSequence == sequence);
   canConfirm = true;
   Preferences::writeOK = false;
-  trial.service(1031, true, nullptr, false, false);
-  trial.service(700000, false, nullptr, false, false);
+  trial.service(1031, true, {}, false, false);
+  trial.service(700000, false, {}, false, false);
   assert(confirmations == 2 && rollbacks == 0 && !trial.pendingVerification());
   assert(trial.updates.record().updateState == UpdateState::Idle);
   assert(!strcmp(trial.updates.record().lastUpdateError, "record_write_failed"));
@@ -109,7 +111,7 @@ void confirmationAndReset() {
   assert(Serial.lines.find(requestId) != std::string::npos);
   Preferences::writeOK = true;
   FirmwareTrialRuntime reboot;
-  reboot.begin(valid);
+  reboot.begin(valid, true);
   assert(persisted().updateState == UpdateState::Idle && persisted().trialSequence == 0);
 }
 
@@ -117,24 +119,25 @@ void timeoutWhileExporting() {
   reset();
   stageTrial();
   FirmwareTrialRuntime trial;
-  trial.begin(pending);
-  trial.service(600000, true, requestId, true, false);
-  trial.service(659999, true, nullptr, true, false);
-  trial.service(660000, true, nullptr, true, true);
-  trial.service(UINT64_C(1) << 33, true, requestId, false, true);
+  trial.begin(pending, true);
+  trial.service(599999, true, {TrialSyncEvidence::Inconclusive, requestId}, true, false);
+  trial.service(600000, true, {TrialSyncEvidence::Succeeded, requestId}, true, false);
+  trial.service(659999, true, {}, true, false);
+  trial.service(660000, true, {}, true, true);
+  trial.service(UINT64_C(1) << 33, true, {TrialSyncEvidence::Succeeded, requestId}, false, true);
   assert(trial.pendingVerification() && persisted().trialSequence == sequence);
   assert(!persisted().lastTrialBootFailedSequence && !confirmations && !rollbacks);
   assert(events("rollback_deferred") == 2); // Audio grace, then mount. No repeats.
   const uint64_t ejected = (UINT64_C(1) << 33) + 1;
-  trial.service(ejected, true, nullptr, false, false);
+  trial.service(ejected, true, {}, false, false);
   assert(rollbacks == 1 && confirmations == 0 && events("rollback_proceeding") == 1);
   assert(Serial.lines.find("usb_export_unmounted") != std::string::npos);
   assert(beforeReboot.lastTrialBootFailedSequence == sequence && !strcmp(beforeReboot.lastUpdateError, "self_test_timeout"));
-  trial.service(ejected + 999, true, nullptr, false, false);
+  trial.service(ejected + 999, true, {}, false, false);
   assert(rollbacks == 1);
-  trial.service(ejected + 1000, true, nullptr, false, true); // Mount still wins on an IDF retry.
+  trial.service(ejected + 1000, true, {}, false, true); // Mount still wins on an IDF retry.
   assert(rollbacks == 1);
-  trial.service(ejected + 1001, true, nullptr, false, false);
+  trial.service(ejected + 1001, true, {}, false, false);
   assert(rollbacks == 2 && events("rollback_failed") == 1);
 }
 
@@ -152,12 +155,12 @@ void timeoutDuringLongHistoryDeletion() {
   assert(storage.save(box));
 
   static FirmwareTrialRuntime trial;
-  trial.begin(pending);
+  trial.begin(pending, true);
   rebootOnRollback = true;
   static unsigned boundaries = 0;
   storage.betweenCardRecords = [] {
     const uint64_t now = trialWindowMilliseconds + 30000 * boundaries++;
-    trial.service(now, false, nullptr, true, false);
+    trial.service(now, false, {}, true, false);
   };
   try {
     storage.eraseHistory(box, true, -1, 0);
@@ -165,7 +168,7 @@ void timeoutDuringLongHistoryDeletion() {
   } catch (const SimulatedReboot&) {
     assert(boundaries == 3 && rollbacks == 1 && events("rollback_deferred") == 1);
   }
-  assert(!strcmp(beforeReboot.lastUpdateError, "self_test_timeout"));
+  assert(!strcmp(beforeReboot.lastUpdateError, offlineSelfTestError));
   Storage reboot;
   Experience recovered;
   assert(reboot.begin(recovered) && recovered.count == 2);
@@ -177,29 +180,118 @@ void bootloaderRollbackAndUnreadableRecord() {
   FirmwareUpdateStore updater;
   assert(updater.recordTrialAboutToStart(sequence + 1)); // Reset into the previous image.
   FirmwareTrialRuntime reverted;
-  reverted.begin(valid);
-  const auto history = persisted().lastTrialBootFailedSequence;
-  assert(history == sequence + 1 && !persisted().trialSequence);
+  reverted.begin(valid, false); // Panic/watchdog reset with no explicit rollback marker.
+  const auto history = persisted();
+  assert(history.lastTrialBootFailedSequence == sequence + 1 && !persisted().trialSequence);
   assert(!strcmp(persisted().lastUpdateError, "trial_boot_failed") && events("rolled_back") == 1);
   RunningFirmwareRelease running{"test", sequence, 4096};
   OfferedFirmwareRelease offer{true, "test", sequence + 1, 4096};
-  assert(decideFirmwareUpdate(offer, running, {}, {history}) == FirmwareUpdateDecision::WithheldAfterFailedTrialBoot);
+  assert(decideFirmwareUpdate(offer, running, {}, history) == FirmwareUpdateDecision::WithheldAfterFailedTrialBoot);
   assert(!reverted.updates.recordTrialAboutToStart(offer.sequence));
   ++offer.sequence;
-  assert(decideFirmwareUpdate(offer, running, {}, {history}) == FirmwareUpdateDecision::DownloadAndInstall);
+  assert(decideFirmwareUpdate(offer, running, {}, history) == FirmwareUpdateDecision::DownloadAndInstall);
   assert(reverted.updates.recordDownloading(offer.sequence));
-  assert(persisted().lastTrialBootFailedSequence == history);
+  assert(persisted().lastTrialBootFailedSequence == history.lastTrialBootFailedSequence);
 
   Preferences::namespaces["am1-ota"]["record"] = "truncated";
   FirmwareTrialRuntime usb;
-  usb.begin(RunningImageState::Undefined);
-  usb.service(600001, true, requestId, false, false);
+  usb.begin(RunningImageState::Undefined, true);
+  usb.service(600001, true, {TrialSyncEvidence::Succeeded, requestId}, false, false);
   assert(usb.updates.record().updateState == UpdateState::Idle && !confirmations && !rollbacks);
   FirmwareTrialRuntime orphan;
-  orphan.begin(pending);
+  orphan.begin(pending, true);
   assert(orphan.pendingVerification() && persisted().trialSequence == sequence);
-  orphan.service(100, true, requestId, false, false);
+  orphan.service(100, true, {TrialSyncEvidence::Succeeded, requestId}, false, false);
   assert(confirmations == 1 && persisted().updateState == UpdateState::Idle);
+}
+
+void offlineRetryBudget() {
+  reset();
+  const RunningFirmwareRelease previousRelease{"test", sequence - 1, 4096};
+  const OfferedFirmwareRelease offer{true, "test", sequence, 4096};
+  for (unsigned attempt = 1; attempt <= 3; ++attempt) {
+    stageTrial();
+    assert(offlineFailuresFor(persisted(), sequence) == attempt - 1);
+    FirmwareTrialRuntime trial;
+    trial.begin(pending, true);
+    if (attempt > 1) trial.service(100, true, {TrialSyncEvidence::NoResponse, requestId}, false, false);
+    trial.service(trialWindowMilliseconds, false, {}, false, false);
+    trial.service(trialWindowMilliseconds + 1000, false, {}, false, false); // IDF retries the same rollback.
+    assert(rollbacks == int(attempt * 2) && events("rollback_proceeding") == attempt);
+    assert(beforeReboot.trialSequence == sequence && beforeReboot.offlineFailureCount == attempt);
+    assert(!strcmp(beforeReboot.lastUpdateError, offlineSelfTestError));
+    const auto logFields = std::string("\"failure_class\":\"offline_during_self_test\",\"attempt\":")
+                         + std::to_string(attempt) + ",\"max_attempts\":3";
+    assert(Serial.lines.find(logFields) != std::string::npos);
+
+    FirmwareTrialRuntime reverted(previousRelease.sequence);
+    reverted.begin(valid, true);
+    FirmwareTrialRuntime reboot(previousRelease.sequence);
+    reboot.begin(valid, false); // A later reset must not count the same rollback again.
+    const auto saved = persisted();
+    assert(saved.updateState == UpdateState::RolledBack && !saved.trialSequence);
+    assert(!strcmp(saved.lastUpdateError, offlineSelfTestError));
+    assert(saved.offlineFailureSequence == sequence && saved.offlineFailureCount == attempt);
+    assert(isReleaseSequenceBlocked(saved, sequence) == (attempt == 3));
+    assert(decideFirmwareUpdate(offer, previousRelease, {}, saved) == (attempt == 3
+           ? FirmwareUpdateDecision::WithheldAfterFailedTrialBoot : FirmwareUpdateDecision::DownloadAndInstall));
+  }
+  FirmwareUpdateStore installer;
+  installer.load();
+  assert(!installer.recordDownloading(sequence) && !installer.recordTrialAboutToStart(sequence));
+  auto& blob = Preferences::namespaces.at("am1-ota").at("record");
+  blob[14] ^= 1;
+  const auto corrupt = persisted();
+  assert(corrupt.updateState == UpdateState::Idle && !corrupt.offlineFailureSequence && !corrupt.offlineFailureCount);
+  assert(!corrupt.lastUpdateError[0] && !isReleaseSequenceBlocked(corrupt, sequence));
+  blob[14] ^= 1;
+  assert(offlineFailuresFor(installer.record(), sequence + 1) == 0);
+  assert(installer.recordTrialAboutToStart(sequence + 1));
+  assert(!persisted().offlineFailureCount && isReleaseSequenceBlocked(persisted(), sequence));
+}
+
+void confirmationClearsOfflineCount() {
+  reset();
+  stageTrial();
+  FirmwareTrialRuntime trial;
+  trial.begin(pending, true);
+  trial.service(trialWindowMilliseconds, false, {}, false, false);
+  FirmwareTrialRuntime reverted(sequence - 1);
+  reverted.begin(valid, true);
+  stageTrial();
+  assert(persisted().offlineFailureCount == 1);
+  FirmwareTrialRuntime retry;
+  retry.begin(pending, true);
+  retry.service(25, true, {TrialSyncEvidence::Succeeded, requestId}, false, false);
+  const auto saved = persisted();
+  assert(confirmations == 1 && saved.updateState == UpdateState::Idle);
+  assert(!saved.offlineFailureCount && !saved.offlineFailureSequence && !saved.lastUpdateError[0]);
+}
+
+void permanentFailures() {
+  reset();
+  stageTrial();
+  FirmwareTrialRuntime trial;
+  trial.begin(pending, true);
+  trial.service(20, true, {TrialSyncEvidence::ServerRejected, requestId}, false, false);
+  trial.service(30, false, {TrialSyncEvidence::NoResponse, ""}, false, false);
+  trial.service(trialWindowMilliseconds, false, {}, false, false);
+  assert(rollbacks == 1 && Serial.lines.find("\"failure_class\":\"server_rejected\",\"attempt\":1") != std::string::npos);
+  assert(Serial.lines.find(requestId) != std::string::npos);
+  FirmwareTrialRuntime reverted(sequence - 1);
+  reverted.begin(valid, true);
+  assert(isReleaseSequenceBlocked(persisted(), sequence) && !persisted().offlineFailureCount);
+  assert(!strcmp(persisted().lastUpdateError, "self_test_timeout"));
+
+  reset();
+  stageTrial();
+  FirmwareTrialRuntime offline;
+  offline.begin(pending, true);
+  offline.service(trialWindowMilliseconds, false, {}, false, false);
+  assert(persisted().offlineFailureCount == 1);
+  reverted.begin(valid, false); // Watchdog after the offline marker, before IDF could reboot.
+  assert(isReleaseSequenceBlocked(persisted(), sequence) && !persisted().offlineFailureCount);
+  assert(!strcmp(persisted().lastUpdateError, "trial_boot_failed"));
 }
 
 int main() {
@@ -208,5 +300,8 @@ int main() {
   timeoutWhileExporting();
   timeoutDuringLongHistoryDeletion();
   bootloaderRollbackAndUnreadableRecord();
-  puts("Trial NVS read-back, IDF call ordering, USB defer/eject, recovery, and F2 handoff passed");
+  offlineRetryBudget();
+  confirmationClearsOfflineCount();
+  permanentFailures();
+  puts("Trial NVS, three offline attempts, permanent failures, confirmation, USB deferral and F2 handoff passed");
 }
