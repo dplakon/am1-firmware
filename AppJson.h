@@ -216,14 +216,14 @@ public:
     if (!take('{') || !object(0,wanted,N)) return false;
     whitespace(); return p==end;
   }
-  static bool ascii(Slice s,char* dest,size_t cap) {
+  static bool ascii(Slice s,char* dest,size_t cap,bool allowLineFeeds=false) {
     if (!s.first || !cap) return false;
     JsonReader reader(s);
     if (!reader.take('"')) return false;
     size_t n=0;
     while (!reader.take('"')) {
       unsigned u;
-      if (!reader.character(u) || u<32 || u>126 || n+1>=cap) return false;
+      if (!reader.character(u) || (u<32 && !(allowLineFeeds && u==10)) || u>126 || n+1>=cap) return false;
       dest[n++]=char(u);
     }
     dest[n]=0;

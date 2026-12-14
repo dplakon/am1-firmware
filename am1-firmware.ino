@@ -9,6 +9,7 @@
 #include <esp_heap_caps.h>
 #include <esp_timer.h>
 #include "FirmwareTrialRuntime.h"
+#include "FirmwareInstaller.h"
 #include <esp_system.h>
 #include "BoardConfig.h"
 #include "FirmwareRelease.h"
@@ -51,6 +52,8 @@ int contactRow=0,screenContactRow=0;
 DeviceIdentity identity;
 void serviceFirmwareTrial(am1::TrialSyncObservation observation);
 am1::FirmwareTrialRuntime firmwareTrial;
+am1firmware::FirmwareInstallDevice firmwareFlash;
+am1firmware::DeviceFirmwareUpdater firmwareUpdater(firmwareTrial.updates, firmwareFlash, am1firmware::runningFirmware());
 am1app::AppLink appLink(firmwareTrial.updates.record(),serviceFirmwareTrial);
 am1app::AppLinkUI appLinkUI(canvas);
 am1app::Frame screenLink; bool showLink=false;
@@ -249,6 +252,7 @@ void finishControl(uint32_t now){
   if(input=='c' && released && device.recording())device.finishRequested=true;
 }
 void control(char input,int delta,uint32_t now){
+  firmwareUpdater.suspend();
   appLink.suspend(now); // Release TLS before any explicit contact/send/audio/USB action.
   finishControl(now);
   if(usbMode)return;
@@ -437,6 +441,7 @@ void setup(){
   bootStage(BootUSB);
   usbReady=usbDrive.begin();
   beginFirmwareTrial();
+  firmwareUpdater.begin(millis());
   pinMode(board::play,INPUT_PULLUP);pinMode(board::record,INPUT_PULLUP);pinMode(board::led,OUTPUT);
   pinMode(board::speakerData,OUTPUT);digitalWrite(board::speakerData,LOW);
   pinMode(board::sdCS,OUTPUT);digitalWrite(board::sdCS,HIGH);
@@ -521,11 +526,11 @@ void loop(){
   bool backgroundQuiet=millis()-device.lastInteraction>=2000;
   bool networkAllowed=backgroundQuiet && WiFi.status()==WL_CONNECTED && !audioBusy && !uploader.busy()
       && device.view!=am1::WiFiSettings && !device.confirmingDeletion();
-  inbox.service(millis(),device,storage,contacts,networkAllowed && !appLink.busy() && contacts.ready
+  inbox.service(millis(),device,storage,contacts,networkAllowed && !firmwareUpdater.ownsConnection() && !appLink.busy() && contacts.ready
       && appLink.messageAllowlist(),identity.uuid,appLink.messageCredential());
   if(inbox.takeCredentialCheck())appLink.checkMessageCredential();
   bool appAllowed=networkAllowed && !recorder.active() && !inbox.busy();
-  appLink.service(millis(),time(nullptr),appAllowed,player.cardOK,storage.ready);
+  if (!firmwareUpdater.ownsConnection()) appLink.service(millis(),time(nullptr),appAllowed,player.cardOK,storage.ready);
   updateAppContacts();
   static const char* lastReceiveError="";
   if(strcmp(lastReceiveError,inbox.error())){
@@ -536,16 +541,26 @@ void loop(){
   alerts.observe(device,millis());
   if(alerts.due(device,millis(),!storage.ready || !player.cardOK || device.confirmingDeletion() || device.view==am1::ContactSettings || recorder.active() || uploader.busy() || inbox.busy() || alertSound.active())){
     player.stop();wifi.prepareAudio(millis());inbox.suspend(millis());
+    firmwareUpdater.suspend();
     appLink.suspend(millis());
     alerts.attempted(millis());alertSound.begin(device.volumePercent,millis());
   }
   alertSound.service(millis());
   audioBusy=device.recording() || device.playback==am1::Playing || alertSound.active() || pendingControl.input;
-  wifi.service(millis(),appLink.busy() || (uploader.busy() && !uploader.waitingToRetry()) || inbox.busy() || audioBusy,device.view==am1::WiFiSettings);
+  wifi.service(millis(),firmwareUpdater.ownsConnection() || appLink.busy() || (uploader.busy() && !uploader.waitingToRetry()) || inbox.busy() || audioBusy,device.view==am1::WiFiSettings);
   static uint32_t lastPersist=0;
   if(!uploader.busy() && !inbox.busy() && !audioBusy && storage.ready && millis()-lastPersist>=3000){
     lastPersist=millis();if(!storage.save(device))device.notify(storage.error,millis());
   }
+  // Existing services have first use of the TLS slot between firmware ranges.
+  const am1::BoxActivity activity{
+    recorder.active() || device.recording(), device.playback==am1::Playing || alertSound.active() || bool(pendingControl.input),
+    uploader.busy() || inbox.busy(), device.saving || device.deleteRequested || inbox.savingMessage(),
+    usbMode || usbDrive.mounted(), firmwareTrial.pendingVerification()
+  };
+  const bool online = WiFi.status()==WL_CONNECTED && time(nullptr)>=am1app::kValidClock;
+  firmwareUpdater.service(millis(),activity,online,networkAllowed && !appLink.busy(),identity.uuid,appLink.messageCredential());
+  if (firmwareUpdater.currentState()==am1firmware::InstallerState::ReadyToReboot) ESP.restart();
   static uint32_t lastFrame=0;
   if(displayRow>=240 && millis()-lastFrame>=150){drawScreen(millis());lastFrame=millis();}
   if(displayRow<240){

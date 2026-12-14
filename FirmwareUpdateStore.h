@@ -21,6 +21,7 @@ inline void logRollback(const char* event, const FirmwareUpdateRecord& record, u
 // Main task only. One NVS put commits the entire record.
 class FirmwareUpdateStore {
   FirmwareUpdateRecord current;
+  const bool logStagingWrites;
   static constexpr const char* storageNamespace = "am1-ota";
   static constexpr const char* recordKey = "record";
 
@@ -38,7 +39,8 @@ class FirmwareUpdateStore {
   }
 
   bool saveStep(const FirmwareUpdateRecord& next, uint32_t sequence, const char* reason) {
-    if (!sequence || sequence > INT32_MAX) return false;
+    // A manifest request can fail before the server identifies a sequence.
+    if ((!sequence && next.updateState != UpdateState::Failed) || sequence > INT32_MAX) return false;
     if (isReleaseSequenceBlocked(current, sequence) && next.updateState != UpdateState::Failed) return false;
     // A repeated staging call can reuse the marker already verified for F4.
     if (next.updateState == UpdateState::TrialBoot && current.trialSequence == sequence && !current.lastUpdateError[0])
@@ -52,11 +54,12 @@ class FirmwareUpdateStore {
       return false;
     }
     current = next;
-    logUpdate(updateStateName(next.updateState), sequence, reason);
+    if (logStagingWrites) logUpdate(updateStateName(next.updateState), sequence, reason);
     return true;
   }
 
 public:
+  explicit FirmwareUpdateStore(bool logStagingWrites = true) : logStagingWrites(logStagingWrites) {}
   const FirmwareUpdateRecord& record() const { return current; }
 
   void load() {

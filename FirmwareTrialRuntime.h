@@ -48,7 +48,7 @@ class FirmwareTrialRuntime {
 
 public:
   explicit FirmwareTrialRuntime(uint32_t sequence = firmwareReleaseSequence) : runningSequence(sequence) {}
-  FirmwareUpdateStore updates;
+  FirmwareUpdateStore updates{false}; // F4 logs each staging transition with request and release IDs.
 
   void begin(RunningImageState state, bool previousTrialInvalidated) {
     image = state;
