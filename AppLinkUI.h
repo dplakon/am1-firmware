@@ -16,7 +16,7 @@ inline bool showAppLinkFrame(const am1::Experience& home,bool operational,uint32
 class AppLinkUI {
   ScreenStyle s;
 public:
-  explicit AppLinkUI(Adafruit_GFX& canvas):s(canvas){}
+  explicit AppLinkUI(Adafruit_GFX& canvas,MessageScreenColors colors={}):s(canvas,colors){}
   void draw(const Frame& frame,bool online,bool settings,int top=0,int bottom=240) {
     s.clipTop=top; s.clipBottom=bottom; s.start("AM-1 APP",online);
     switch (frame.state) {

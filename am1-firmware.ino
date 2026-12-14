@@ -41,13 +41,10 @@ am1alert::Schedule alerts;
 Storage storage;
 USBDrive usbDrive;
 bool usbReady=false,usbMode=false;
-ContactsUI ui(canvas);
 WiFiSettings wifi;
-WiFiUI wifiUI(canvas);
 MessageUploader uploader;
 MessageReceiver inbox;
 ContactBook contacts,screenBook;
-ContactSettingsUI contactUI(canvas);
 int contactRow=0,screenContactRow=0;
 DeviceIdentity identity;
 void serviceFirmwareTrial(am1::TrialSyncObservation observation);
@@ -55,13 +52,13 @@ am1::FirmwareTrialRuntime firmwareTrial;
 am1firmware::FirmwareInstallDevice firmwareFlash;
 am1firmware::DeviceFirmwareUpdater firmwareUpdater(firmwareTrial.updates, firmwareFlash, am1firmware::runningFirmware());
 am1app::AppLink appLink(firmwareTrial.updates.record(),serviceFirmwareTrial);
-am1app::AppLinkUI appLinkUI(canvas);
 am1app::Frame screenLink; bool showLink=false;
 am1::Draft previousDraft;
 int displayRow=240;
 am1::Experience screenDevice;
 am1wifi::Model screenWiFi;
 uint32_t screenTime=0;
+MessageScreenColors screenColors;
 char screenNetwork[32]={};
 bool screenEncoder=false,screenCard=false;
 const char* screenSDStatus="";
@@ -119,6 +116,7 @@ void drawScreen(uint32_t now){
   if(strcmp(wifiNotice,wifi.model.notice)){wifiNotice=wifi.model.notice;wifiNoticeSince=now;}
   if(wifi.model.notice[0] && now-wifiNoticeSince>=2200){wifi.model.notice="";wifiNotice="";}
   screenDevice=device;screenDevice.freeze();screenContactRow=contactRow;screenBook=contacts;screenWiFi=wifi.model;screenTime=now;
+  screenColors=messageScreenColors(screenDevice.awake && screenDevice.unread()>0,now);
   showLink=am1app::showAppLinkFrame(screenDevice,appLink.operational(),now);
   if(showLink)screenLink=appLink.frame(now,time(nullptr));
   snprintf(screenNetwork,sizeof(screenNetwork),"%s",wifi.label());
@@ -128,12 +126,20 @@ void drawScreen(uint32_t now){
 }
 void drawBand(){
   canvas.beginBand(displayRow);
-  if(screenDevice.view==am1::WiFiSettings && screenDevice.awake)wifiUI.draw(screenWiFi,screenTime,displayRow,displayRow+DisplayCanvas::bandRows);
-  else if(showLink)appLinkUI.draw(screenLink,screenWiFi.connected,screenDevice.view==am1::AppLinkSettings,displayRow,displayRow+DisplayCanvas::bandRows);
-  else if(screenDevice.view==am1::ContactSettings && screenDevice.awake)contactUI.draw(screenContactRow,screenBook,displayRow,displayRow+DisplayCanvas::bandRows,strstr(screenNetwork,"connected") && !strstr(screenNetwork,"disconnected"));
-  else ui.draw(screenDevice,screenTime,screenEncoder,screenCard,screenNetwork,screenSDStatus,screenSDDetail,displayRow,displayRow+DisplayCanvas::bandRows);
+  const int bottom=displayRow+DisplayCanvas::bandRows;
+  if(screenDevice.view==am1::WiFiSettings && screenDevice.awake){
+    WiFiUI(canvas,screenColors).draw(screenWiFi,screenTime,displayRow,bottom);
+  }else if(showLink){
+    am1app::AppLinkUI(canvas,screenColors).draw(screenLink,screenWiFi.connected,screenDevice.view==am1::AppLinkSettings,displayRow,bottom);
+  }else if(screenDevice.view==am1::ContactSettings && screenDevice.awake){
+    const bool connected=strstr(screenNetwork,"connected") && !strstr(screenNetwork,"disconnected");
+    ContactSettingsUI(canvas,screenColors).draw(screenContactRow,screenBook,displayRow,bottom,connected);
+  }else{
+    ContactsUI(canvas,screenColors).draw(screenDevice,screenTime,screenEncoder,screenCard,screenNetwork,
+                                        screenSDStatus,screenSDDetail,displayRow,bottom);
+  }
   tft.drawRGBBitmap(0,displayRow,canvas.getBuffer(),320,DisplayCanvas::bandRows);
-  displayRow+=DisplayCanvas::bandRows;
+  displayRow=bottom;
 }
 void showSaving(){
   drawScreen(millis());while(displayRow<240){drawBand();yield();}
