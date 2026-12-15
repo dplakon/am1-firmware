@@ -8,7 +8,7 @@
 class ContactsUI {
  ScreenStyle s;
 public:
- explicit ContactsUI(Adafruit_GFX& c,MessageScreenColors colors={}):s(c,colors){}
+ explicit ContactsUI(Adafruit_GFX& c):s(c){}
  void draw(am1::Experience& d,uint32_t now,bool encoderOK,bool cardOK,const char* network="",const char* cardStatus="Check SD",const char* cardDetail="",int clipTop=0,int clipBottom=240){
   s.clipTop=clipTop;s.clipBottom=clipBottom;
   using namespace am1;char b[96],a[12],z[12];auto draft=d.draft();auto m=d.current();
