@@ -6,7 +6,7 @@
 #include "FirmwareTrialBoot.h"
 
 namespace am1app {
-enum class LinkState { requesting_code, showing_code, waiting_for_app, already_linked, retired, linked, connected, attention };
+enum class LinkState { needs_wifi, waiting_for_time, waiting_for_code, requesting_code, showing_code, waiting_for_app, already_linked, retired, linked, connected, attention };
 struct Frame { LinkState state; Code challenge; const char* notice; unsigned minutesLeft; };
 enum class Outcome { Issued, Waiting, PickedUp, AlreadyLinked, DeadToken, Retired, Revoked,
   Snapshot, Acked, Heartbeat, Refetch, Retry, RateLimited, Disabled, Protected, Terminal };
@@ -419,7 +419,7 @@ public:
     Route next;
     if (chooseWork(now,mounted && ready,next)) start(next,now,clock,mounted,ready);
   }
-  Frame frame(uint32_t now=millis(),time_t clock=time(nullptr)) const {
+  Frame frame(uint32_t now,time_t clock,bool wifiConnected) const {
     Code shown=pending.challenge;
     uint32_t remaining=remainingCodeMs(shown,clock);
     if (codeLifetime.interval) {
@@ -430,10 +430,12 @@ public:
     LinkState state;
     if (!strcmp(notice,"already_linked")) state=LinkState::already_linked;
     else if (!strcmp(notice,"box_retired")) state=LinkState::retired;
+    else if ((mode==Mode::Code || mode==Mode::Pickup) && !wifiConnected && !shown.code[0]) state=LinkState::needs_wifi;
     else if (*notice || snapshotFailed || rejectedAck || (healthSeen && !healthy) || healthWork.stopped || mode==Mode::Halted) state=LinkState::attention;
     else if (shown.code[0]) state=LinkState::showing_code;
+    else if ((mode==Mode::Code || mode==Mode::Pickup) && clock<kValidClock) state=LinkState::waiting_for_time;
     else if (mode==Mode::Pickup) state=LinkState::waiting_for_app;
-    else if (mode==Mode::Code) state=LinkState::requesting_code;
+    else if (mode==Mode::Code) state=http.busy() && active==Route::Code ? LinkState::requesting_code : LinkState::waiting_for_code;
     else state=currentKnown && hasAck && !ack.key[0] && healthy && now-lastHealthy<30000
         ? LinkState::connected : LinkState::linked;
     const char* message="";
