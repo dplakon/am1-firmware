@@ -19,7 +19,7 @@ This repository contains the **ESP32-S3 Feather + 2.4-inch TFT FeatherWing firmw
 - SD-capacity-based history with bounded RAM use; no fixed 24-message limit.
 - Read-only USB access to the SD card for copying recordings to a computer.
 - Sleep screen with an unread count, notification bleeps on arrival and periodic reminders while idle. Volume zero mutes notifications.
-- Recipients and their names come from the linked Box’s Allowlist. Archived conversations are available under Settings → Contacts.
+- Direct recipients and their names come from the linked Box’s Allowlist. Group destinations sync separately. Archived conversations are available under Settings → Contacts.
 - Verified HTTPS, durable SD saves before delivery ACKs, and replay detection after an interrupted transfer or reboot.
 
 A send confirmation means the server queued the recording. The receiving Box normally checks for messages every 15 seconds while idle.
@@ -114,7 +114,7 @@ To start over with the card installed, open **Settings > Disk > Erase & set up a
 | Draft | Navigate when idle | Send | Hold to replace draft | Preview / pause |
 | Sending | Locked | Locked | Cancel send, keep draft | Locked |
 | History | Choose message | Open delete confirmation | Back to contacts | Play / pause selected message |
-| Settings | Choose Volume, Wi-Fi, Disk, Contacts, AM-1 app or Back | Open selection | Back | — |
+| Settings | Choose Volume, Wi-Fi, Disk, Contacts, AM-1 app, available group options or Back | Open selection | Back | — |
 | Volume | Adjust in 5% steps | Done | Back | — |
 | Confirmation | Choose item using the caret | Confirm selection | Cancel | — |
 | USB drive | — | Done after ejecting on computer | — | — |
@@ -187,6 +187,8 @@ Date labels show local queue acceptance time for sent messages and local receipt
 | `Experience.h` | UX state, draft/history navigation and playback sequencing |
 | `ContactsUI.h`, `WiFiUI.h`, `ScreenStyle.h` | Screens, typography, controls and short status headers |
 | `SmoothFont.h`, `SmoothFontData.h`, `tools/fonts/` | Native-size antialiased font renderer, flash atlas, source font, license and generator |
+| `GroupBook.h`, `GroupProtocol.h`, `GroupService.h` | Group snapshots, offline mute, streaming delivery, confirmation and ACK |
+| `GroupHistory.h`, `GroupControls.h` | Group recordings, archive access, playback eligibility and dial routing |
 | `ContactBook.h`, `ContactSettingsUI.h` | Stable user slots for the Allowlist, draft and history navigation |
 | `IdleShapes.h` | Procedurally shaded campaign shapes for the empty sleep screen; no image assets or extra framebuffer |
 | `DisplayCanvas.h` | Eight-row RGB565 rendering buffer, 5,120 bytes |
@@ -263,6 +265,22 @@ python3 tests/firmware/run-cloud-s3-ux-tests.py \
 ```
 
 Change `--libraries` to your Arduino sketchbook’s `libraries` directory. It defaults to `~/Maker/libraries` and supports both root-level and `src/` GFX layouts. Tests build into temporary directories and do not modify a real SD card.
+
+To check direct and group messaging across repositories, generate the examples from the `am1` app repository root with its test dependencies installed.
+
+```sh
+AM1_WIRE_CAPTURE_DIR=/tmp/am1-wire npm test -- tests/box-messages/firmware-wire.test.ts tests/box-messages/group-wire.test.ts
+```
+
+Then run the native suite from the firmware repository root.
+
+```sh
+python3 tests/firmware/run-cloud-s3-ux-tests.py --wire-examples /tmp/am1-wire
+```
+
+The direct test reads both server-generated config snapshots and feeds the binary HTTP responses through the Box uploader and receiver. It checks the WAV and contact on the simulated card, restarts the receiver before ACK, replays the delivery and verifies one history entry and the ACK request.
+
+The group wire test uses server-generated Sibs snapshots, upload receipt, poll and confirmation. It checks the outgoing address, replays a delivery across reboot, rejects a corrupt WAV and a stale confirmation, checks Jeanne’s label and retries an offline mute. The scripted transport checks the ACK request. No hardware or live credentials are involved.
 
 The native suites cover UX/playback, display-band parity, persistent state/identity, deletion/recovery, dates, USB block boundaries, USB lifecycle/read-only behavior, SD-backed history, and one-minute streaming WAV limits. Storage coverage includes 2,026 messages, migration retry, browsing both ways, restart, free-space rejection, partial writes, heard-save failures, duplicate delivery, interrupted clear, frozen frames and corrupt-index rejection.
 
@@ -354,13 +372,25 @@ The sketch compiles for the target board, and the native tests pass. They use mo
 
 Before treating a build as ready for the boxes, test record → preview → send → receive → play, reconnect Wi-Fi, reboot with a draft and history, delete messages, and copy a WAV over USB followed by eject/Done. Verify normal messaging resumes afterward. Use a backed-up test card for migration or interrupted-power checks. The [earlier UX preview](docs/ux-r2-preview.png) illustrates the visual direction; current firmware includes later header and storage changes.
 
+For a build that adds household voice groups, record the three-Box checks separately from native test results. [Group voice bench checklist](docs/group-voice-bench.md)
+
 ## Box-to-Box voice messages
 
 Send, poll and delivery ACK use the same device hostname, Box UUID and operational Bearer credential as config check-in. Each Allowlist user occupies one conversation slot, even if they have multiple Boxes. The existing 16-slot limit includes archives. Reordering the Allowlist preserves a user’s draft and history. Removing a user hides them from the recipient dial. Re-adding that user restores the same slot.
 
 The Box sends a canonical 32 kHz mono 16-bit PCM WAV lasting 0.5–60 seconds. Its upload key includes the Box UUID, recording number and CRC32 of the whole file. A 201 with a matching receipt confirms queueing. On network loss or 503, the Box retries the same file and key up to three times with increasing delays and jitter. Record cancels a pending send. A failed send keeps the draft. Admission failures display **Could not deliver**. A disabled route displays **Messages unavailable** and pauses further attempts for at least five minutes. The client honors the server’s Retry-After delay.
 
-A poll returning 204 leaves the history untouched. On a 200 the Box matches the sender’s user ID, streams the WAV to a temporary file, checks its length, format and CRC32, and verifies the bytes again from SD. It commits the file and history before sending the delivery ACK. The card filename encodes the entire server key. A replay after a lost ACK reuses the saved file and history entry, even when space is too low for a second WAV. A 404 on an ACK clears that pending ACK.
+A direct poll returning 204 leaves the history untouched. On a 200 the Box matches the sender’s user ID, streams the WAV to a temporary file, checks its length, format and CRC32, and verifies the bytes again from SD. It commits the file and history before sending the delivery ACK. The card filename encodes the entire server key. A replay after a lost ACK reuses the saved file and history entry, even when space is too low for a second WAV. A 404 on an ACK clears that pending ACK.
+
+### Household groups
+
+Create groups and change membership in the Config App. Turn the dial to the group to record a message or reply to everyone. A group does not grant private sending rights. Click the dial to open history and choose a message manually. Settings → Group history retains read-only conversations, including solo groups and groups you left. The shared group name and the sender label come from the server for this household.
+
+In Settings → Groups, turn to an active group and press the dial to toggle Audible or Muted. Press Record to go back. Muting suppresses outstanding unread messages and muted arrivals from lights, reminders, global counts and autoplay. They stay unread in that group. Unmuting leaves the suppression cutoff in place. The Box saves the desired setting and its membership, revision and retry key on the card. It synchronizes before polling group audio. A newer server edit wins a conflict and a new membership discards the previous edit.
+
+**2026-12-15 storage and transport decision.** Keep direct slots and files unchanged. Revision 1 requests use `X-AM1-Groups: 1` under `/api/device/box/groups/`. Config pages hold at most eight groups and 8,192 JSON bytes. Group names fit 64 UTF-8 bytes and incoming sender labels fit 96 bytes. Each group uses one stable slot regardless of member count. The paired archive supports 128 distinct group IDs including archives. A full index shows **Group list full** and retains the last verified generation. No slots are recycled. The Box checks each 193-byte record and 60-byte index header before replacing a generation. Interrupted writes leave the prior index readable. Direct contacts still have their own 16 slots.
+
+Group audio streams to a temporary file. After SD verification, the Box checks the recipient period and config revision with the server before committing. A departure after this check may race the local save. The server cannot recall saved bytes. ACK retries use the delivery ID and recipient period. On restart a replay is deduplicated against local history. Group files live under `/am1-box/`, including per-group directories, period-specific draft metadata, `g-<delivery UUID>.wav` and the two group index generations. Large archives cost extra time to scan. An older server returning 404 for group configuration leaves direct messaging and local history available. Keep the compatible server running during firmware rollback, and retain the card without formatting it.
 
 ### Responsiveness regression checks
 

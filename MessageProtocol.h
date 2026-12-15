@@ -21,17 +21,23 @@ inline bool makeKey(Key& key,const char* device,int recording,uint32_t crc) {
   return true;
 }
 inline size_t buildRequest(char* out,size_t capacity,Operation op,const char* device,const char* secret,
-                           const char* key="",const char* to="",int recording=0,size_t length=0) {
+                           const char* key="",const char* to="",int recording=0,size_t length=0,const char* membership="") {
   if (!validUUID(device) || !am1app::validSecret(secret)) return 0;
-  char path[112],extra[256]{},localPath[64];
+  char path[112],extra[320]{},localPath[64];
   if (op!=Operation::Poll && !am1receive::messagePath(key,localPath)) return 0;
   if (op==Operation::Send) {
     if (!am1app::validMessageUserId(to,strlen(to)) || length<32044 || length>am1audio::maxWavBytes
         || recording<0 || recording>2000000000) return 0;
-    snprintf(extra,sizeof(extra),"Content-Type: application/octet-stream\r\nX-AM1-To: %s\r\n"
+    if (*membership) {
+      if (!validUUID(to) || !validUUID(membership)) return 0;
+      snprintf(extra,sizeof(extra),"Content-Type: application/octet-stream\r\nX-AM1-Groups: 1\r\n"
+          "X-AM1-Group: %s\r\nX-AM1-Membership: %s\r\nX-AM1-Recording: %d\r\n"
+          "Idempotency-Key: %s\r\n",to,membership,recording,key);
+    } else snprintf(extra,sizeof(extra),"Content-Type: application/octet-stream\r\nX-AM1-To: %s\r\n"
         "X-AM1-Recording: %d\r\nIdempotency-Key: %s\r\n",to,recording,key);
   }
   if (op==Operation::Ack) snprintf(path,sizeof(path),"%s/%s/ack",base,key);
+  else if (op==Operation::Send && *membership) strcpy(path,"/api/device/box/groups/send");
   else snprintf(path,sizeof(path),"%s%s",base,op==Operation::Poll ? "/next" : "");
   int n=snprintf(out,capacity,"%s %s HTTP/1.1\r\nHost: %s\r\nX-AM1-Device: %s\r\n"
       "Authorization: Bearer %s\r\n%sContent-Length: %lu\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n",
