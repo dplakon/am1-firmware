@@ -9,7 +9,7 @@ class MessageUploader {
   File file;
   DeviceTransport transport;
   uint8_t chunk[2048];
-  char header[768]{},response[4096]{},recipient[65]{};
+  char header[768]{},response[4096]{},recipient[65]{},membership[37]{};
   am1message::Key key{};
   am1message::Response reply;
   const char *secret="",*deviceId="";
@@ -34,7 +34,7 @@ class MessageUploader {
     sent=offset=buffered=replySize=bodyStart=0; reply={}; status=0;
     started=progress=now;
     if (!file.seek(0)) { fail("SD read failed"); return; }
-    headerSize=am1message::buildRequest(header,sizeof(header),Operation::Send,deviceId,secret,key,recipient,message.id,total);
+    headerSize=am1message::buildRequest(header,sizeof(header),Operation::Send,deviceId,secret,key,recipient,message.id,total,membership);
     if (!headerSize) { fail("Send header error"); return; }
     if (!transport.begin(am1app::host,am1app::port)) { retry(now); return; }
     stage=Connect;
@@ -88,7 +88,7 @@ public:
   void reset(){ close(); stage=Idle; }
   void cancel(){ if (busy()) fail("Canceled; draft kept"); }
   bool begin(const am1::Message& draft,const char* device,const char* token,const char* to,uint32_t now) {
-    reset(); status=0;
+    reset(); status=0; membership[0]=0;
     if (now-waitStart<waitMs) { fail(failure[0] ? failure : "Try again later"); return false; }
     if (!validUUID(device) || !am1app::validSecret(token)) { fail("Check app link"); return false; }
     if (!am1app::validMessageUserId(to,strlen(to))) { fail("Could not deliver"); return false; }
@@ -102,6 +102,13 @@ public:
       fail("Audio unavailable"); return false;
     }
     stage=Hash; return true;
+  }
+  bool beginGroup(const am1::Message& draft,const char* device,const char* token,const char* groupId,
+                  const char* membershipId,uint32_t now) {
+    if (!validUUID(groupId) || !validUUID(membershipId)) { fail("Check group"); return false; }
+    if (!begin(draft,device,token,groupId,now)) return false;
+    strcpy(membership,membershipId);
+    return true;
   }
   void service(uint32_t now) {
     if (!busy()) return;

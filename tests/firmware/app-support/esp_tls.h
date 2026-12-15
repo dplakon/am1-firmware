@@ -30,7 +30,7 @@ inline ssize_t esp_tls_conn_write(esp_tls_t* t,const void* data,size_t size) {
 }
 inline ssize_t esp_tls_conn_read(esp_tls_t* t,void* data,size_t size) {
   if (scripted::stall) return ESP_TLS_ERR_SSL_WANT_READ;
-  if (!scripted::earlyReply && t->request.find("POST /api/device/box/messages HTTP")==0) {
+  if (!scripted::earlyReply && (t->request.find("POST /api/device/box/messages HTTP")==0 || t->request.find("POST /api/device/box/groups/send HTTP")==0)) {
     auto headerEnd=t->request.find("\r\n\r\n");
     auto length=t->request.find("\r\nContent-Length: ");
     if (headerEnd==std::string::npos || length==std::string::npos

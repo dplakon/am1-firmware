@@ -89,6 +89,7 @@ public:
       device.contactActive[i]=ready && i<count && items[i].active;
       device.names[i]=i<count ? items[i].name : "Contact";
     }
+    if (device.inGroup())return;
     if (settings) device.selectedContact=count;
     else if (!device.isContact() || (device.view==am1::Contacts && !device.contactActive[previous])) device.selectFirst();
     if (device.selectedContact!=previous) device.stop();

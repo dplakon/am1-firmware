@@ -24,7 +24,13 @@ public:
    s.header("DISK > USB");s.title("Read-only USB");s.sub("Copy WAVs from am1-box",112);
    s.sub("Eject on computer before Done",154);s.footer("DONE","","");return;
   }
-  if(d.view==DiskMenu){
+  if(d.groupMenu()){
+   s.header(d.view==GroupSettings?"SETTINGS > GROUPS":"GROUP HISTORY");
+   s.title(d.groupName);s.sub(d.view==GroupSettings?(d.muted?"Muted":"Audible"):"Read only",112);
+   s.text(d.groupId,16,152,1,ScreenStyle::muted,38);
+   snprintf(b,sizeof(b),"Group %d",d.groupRow+1);s.text(b,16,173,2);
+   s.footer(d.view==GroupSettings?"TOGGLE":"OPEN","BACK","");
+  }else if(d.view==DiskMenu){
    s.header("SETTINGS > DISK");s.choice("Mount USB",64,d.diskItem==0);s.choice("Clear history",100,d.diskItem==1);s.choice("Erase & set up again",136,d.diskItem==2);s.choice("Back",172,d.diskItem==3);s.footer("SEL","BACK","");
   }else if(d.confirmingDeletion()){
    s.title(d.view==ClearConfirm?"Clear history?":"Delete message?");
@@ -32,11 +38,11 @@ public:
    s.text("Unsent drafts are kept",16,176,2,ScreenStyle::muted);
    s.footer("SEL","BACK","");
   }else if(d.view==SettingsMenu){
-   const char* names[]={"Volume","Wi-Fi","Disk","Contacts","AM-1 app","Back"};s.title(names[d.settingsItem]);
+   const char* names[]={"Volume","Wi-Fi","Disk","Contacts","AM-1 app"};s.title(d.settingsItem<5?names[d.settingsItem]:d.settingsItem==d.lastSetting()?"Back":d.muteSetting()?"Groups":"Group history");
    if(d.settingsItem==0){snprintf(b,sizeof(b),"%d%%",d.volumePercent);s.sub(b);}
    if(d.settingsItem==1)s.sub(network);
    if(d.settingsItem==3)s.sub("Managed in AM-1 app");
-   if(d.settingsItem==2){snprintf(b,sizeof(b),"%d messages",d.count);s.sub(b);snprintf(b,sizeof(b),"%llu MB free",(unsigned long long)(d.diskFree/1048576));s.text(b,16,148,2,ScreenStyle::muted);}
+   if(d.settingsItem==2){snprintf(b,sizeof(b),"%d messages",d.count+(d.groups?d.groups->total:0));s.sub(b);snprintf(b,sizeof(b),"%llu MB free",(unsigned long long)(d.diskFree/1048576));s.text(b,16,148,2,ScreenStyle::muted);}
    s.footer("OPEN","BACK","");
   }else if(d.view==VolumeEdit){
    s.header("SETTINGS > VOLUME");snprintf(b,sizeof(b),"%d%%",d.volumePercent);s.text(b,16,56,5);s.bar(d.volumePercent,123);s.sub("Turn to adjust",148);s.footer("DONE","BACK","");
@@ -50,6 +56,10 @@ public:
    if(item && item->eventTime){time_t epoch=item->eventTime;struct tm local;localtime_r(&epoch,&local);strftime(b,sizeof(b),"%b %d, %Y",&local);s.title(b);strftime(b,sizeof(b),"%I:%M %p",&local);s.text(b,16,86,2,ScreenStyle::muted);}
    else s.title(item?"Date unavailable":"No messages");
    if(item){snprintf(b,sizeof(b),"%d of %d  /  %s",d.historyRow+1,total,item->outgoing?"SENT":item->listened?"HEARD":"NEW");s.sub(b,110,item->listened?ScreenStyle::muted:ScreenStyle::yellow);ScreenStyle::duration(a,d.position);ScreenStyle::duration(z,item->duration);snprintf(b,sizeof(b),"%s / %s",a,z);s.sub(b,140);}
+   if(d.inGroup()){
+    snprintf(b,sizeof(b),"GROUP %.8s / %.6s",contact,d.groupId);s.header(b);
+    if(item)s.text(item->outgoing?"You":d.groupSender,16,165,2,ScreenStyle::white,24,2);
+   }
    s.footer(item?"DELETE":"BACK","BACK",d.playback==Playing?"PAUSE":"PLAY");
   }else if(!d.isContact()){
    s.title("Settings");s.sub("Device preferences");s.footer("OPEN","","");
@@ -57,6 +67,10 @@ public:
    bool recording=draft && draft->state==Recording,ready=draft && draft->state==DraftReady;
    s.header(recording?"RECORDING":ready?(d.sending?"SENDING":"DRAFT"):"CONTACTS");
    s.title(d.names[d.selectedContact]);
+   if(d.inGroup()){
+    snprintf(b,sizeof(b),"%s %.6s%s",recording?"REC GROUP":ready?"TO GROUP":"GROUP",d.groupId,d.muted?" MUTED":"");
+    s.header(b);s.text(d.groupId,16,102,1,ScreenStyle::muted,38);
+   }
    if(recording){ScreenStyle::duration(a,d.recordedMs);ScreenStyle::duration(z,am1audio::maxDurationMs);snprintf(b,sizeof(b),"%s / %s",a,z);s.sub(b);s.bar(d.micLevel,144,d.micClipped?ScreenStyle::red:ScreenStyle::green);s.text(d.micClipped?"CLIPPING":"MIC LEVEL",16,159,1,ScreenStyle::muted);s.footer("","","");s.c.fillCircle(22,222,7,ScreenStyle::red);s.text(d.saving?"SAVING":"RELEASE TO FINISH",38,215,2,ScreenStyle::white,22);}
    else if(ready){ScreenStyle::duration(a,d.playback==Idle?0:d.position);ScreenStyle::duration(z,draft->message.duration);snprintf(b,sizeof(b),"%s / %s",a,z);s.sub(b);if(d.sending){s.bar(d.sendPercent,146);s.footer("","CANCEL","");}else{s.text(d.playback==Playing?"PREVIEWING":"Ready to send",16,148,2,ScreenStyle::muted);s.footer("SEND","RETRY",d.playback==Playing?"PAUSE":"PLAY");}}
    else{int unread=d.unreadFor(d.selectedContact),heard=d.receivedFor(d.selectedContact)-unread;
@@ -64,7 +78,8 @@ public:
     if(unread){snprintf(b,sizeof(b),"%d new",unread);int width=int(strlen(b))*12+8;s.c.fillRect(16,110,width,22,ScreenStyle::yellow);s.text(b,20,113,2,ScreenStyle::bg,24,1,ScreenStyle::yellow);heardX=16+width+12;}
     snprintf(b,sizeof(b),"%d heard",heard);if(heardX+int(strlen(b))*12>304){heardX=16;heardY=140;}s.text(b,heardX,heardY,2,ScreenStyle::muted,24);
     if(m && d.playback!=Idle){ScreenStyle::duration(a,d.position);ScreenStyle::duration(z,m->duration);snprintf(b,sizeof(b),"%s / %s",a,z);s.sub(b,heardY==140?174:146);}
-    s.footer("SEL","REC",d.playback==Playing?"PAUSE":"PLAY");
+    if(d.inGroup() && m)s.text(d.groupSender,16,190,2,ScreenStyle::white,24);
+    s.footer(d.inGroup()?"OPEN":"SEL",d.inGroup() && !d.groupSend?"":"REC",d.playback==Playing?"PAUSE":"PLAY");
    }
   }
   if(!cardOK)s.notice(cardDetail[0]?cardDetail:cardStatus);else if(!encoderOK)s.notice("Check dial wiring");else s.notice(d.notice);

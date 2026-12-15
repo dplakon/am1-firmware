@@ -28,6 +28,8 @@
 #include "WiFiUI.h"
 #include "MessageUploader.h"
 #include "MessageReceiver.h"
+#include "GroupControls.h"
+#include "GroupService.h"
 #include "NotificationSound.h"
 #include "USBDrive.h"
 #include "ContactSettingsUI.h"
@@ -51,6 +53,10 @@ WiFiSettings wifi;
 WiFiUI wifiUI(canvas);
 MessageUploader uploader;
 MessageReceiver inbox;
+GroupBook groups;
+GroupHistory groupHistory;
+GroupControls groupControls(groups,groupHistory,device);
+GroupService groupService;
 ContactBook contacts,screenBook;
 ContactSettingsUI contactUI(canvas);
 int contactRow=0,screenContactRow=0;
@@ -83,6 +89,7 @@ void hushAlert(uint32_t now){
   alerts.interact(now);
 }
 bool routeContacts(char input,int delta,uint32_t now){
+  if(groupControls.route(input,delta,now))return true;
   if(device.view!=am1::ContactSettings)return false;
   bool asleep=!device.awake;device.wake(now);if(asleep)return true;
   if(input=='b')contactRow=std::clamp(contactRow+delta,0,contacts.count);
@@ -145,7 +152,7 @@ void showSaving(){
   drawScreen(millis());while(displayRow<240){drawBand();yield();}
 }
 void restoreDraft(const char* reason){
-  recorder.release();device.drafts[device.selectedContact]=previousDraft;
+  recorder.release();*device.draft()=previousDraft;
   device.finishRequested=false;device.saving=false;device.lastInteraction=millis();
   device.notify(reason,millis());Serial.println(reason);displayRow=240;
 }
@@ -157,7 +164,7 @@ void finishCapture(){
   char path[64];
   if(!recorder.finalize(path,sizeof(path))){restoreDraft(recorder.error);return;}
   if(!device.finishRecording(recorder.duration(),path,millis())){restoreDraft("Recording error");return;}
-  if(!storage.save(device)){restoreDraft("Index save failed");return;}
+  if(!storage.save(device) || (device.inGroup() && !groupHistory.saveDraft())){restoreDraft("Index save failed");return;}
   Serial.printf("Saved %s (%lu ms); peak clipping: %s\n",path,(unsigned long)recorder.duration(),recorder.clipped?"YES":"no");
   bool quiet=recorder.peakLevel==0;recorder.release();storage.space(device);
   device.notify(quiet?"Saved; check mic":"Recording saved",millis());displayRow=240;
@@ -251,7 +258,7 @@ void dialPressAction(uint32_t now){
   if(uploader.busy()){device.wake(now);return;}
   if(routeContacts('k',0,now) || routeWiFi('k',0,now))return;
   inbox.suspend(now);
-  device.click(now);
+  device.click(now);groupControls.menuLabel();
   if(device.view==am1::ResetWarning){
     device.view=am1::DiskMenu;
     if(firmwareTrial.pendingVerification() || recorder.active() || inbox.busy() || usbDrive.mounted()){
@@ -270,7 +277,9 @@ void dialPressAction(uint32_t now){
   if(device.deleteRequested){
     player.stop();
     bool all=device.view==am1::ClearConfirm;
-    const bool erased=storage.ready && appLink.operational() && storage.eraseHistory(device,all,device.deleteId,now);
+    bool erased=storage.ready && appLink.operational();
+    if(erased && (device.inGroup() || all))erased=groupHistory.erase(all,device.deleteId);
+    if(erased && !device.inGroup() && device.count)erased=storage.eraseHistory(device,all,device.deleteId,now);
     device.deleteRequested=false;
     if(erased){
       device.cancelDeletion();device.notify(storage.error[0]?storage.error:all?"History cleared":"Message deleted",millis());
@@ -285,7 +294,13 @@ void dialPressAction(uint32_t now){
     if(!storage.save(device)){device.notify("Save failed",now);return;}
     if(!device.contactActive[device.selectedContact]){device.notify("Could not deliver",now);return;}
     wifi.prepareAudio(now); // Keep scans/reconnects out of this transfer as well.
-    if(!uploader.begin(device.draft()->message,identity.uuid,appLink.messageCredential(),contacts.items[device.selectedContact].userId,millis())){
+    const auto group=device.inGroup()?groups.get(device.groupIndex):nullptr;
+    if(device.inGroup() && (!group || !groups.available || !group->active || !group->canSend ||
+       !groupHistory.matches(*group))){device.notify("Group unavailable",now);return;}
+    bool started=group?uploader.beginGroup(device.draft()->message,identity.uuid,appLink.messageCredential(),
+        group->groupId,group->membershipId,millis()):
+        uploader.begin(device.draft()->message,identity.uuid,appLink.messageCredential(),contacts.items[device.selectedContact].userId,millis());
+    if(!started){
       device.notify(uploader.error(),millis());uploader.reset();return;
     }
     device.sending=true;device.sendPercent=0;device.sendPhase=uploader.phase();device.wake(millis());
@@ -301,7 +316,7 @@ void finishControl(uint32_t now){
   if(input=='c' && released && device.recording())device.finishRequested=true;
 }
 void control(char input,int delta,uint32_t now){
-  firmwareUpdater.suspend();
+  firmwareUpdater.suspend();groupService.suspend();
   appLink.suspend(now); // Release TLS before any explicit contact/send/audio/USB action.
   finishControl(now);
   if(usbMode)return;
@@ -334,7 +349,19 @@ void serviceUpload(uint32_t now){
   if(!uploader.finished())return;
   device.sending=false;device.lastInteraction=now;
   if(uploader.delivered()){
-    int contact=uploader.contact();am1::Draft draftBefore=device.drafts[contact];
+    const int contact=uploader.contact();
+    if(contact==am1::Experience::contactCapacity){
+      if(!device.inGroup() || device.groupDraft.message.id!=uploader.id()){
+        device.notify("Queued; check draft",now);uploader.reset();return;
+      }
+      storage.stamp(device.groupDraft.message,uint32_t(time(nullptr)));
+      if(!groupHistory.sent(uploader.id(),now))device.notify("Queued; draft kept",now);
+      uploader.reset();return;
+    }
+    if(contact<0 || contact>=am1::Experience::contactCapacity || device.drafts[contact].message.id!=uploader.id()){
+      device.notify("Queued; check draft",now);uploader.reset();return;
+    }
+    am1::Draft draftBefore=device.drafts[contact];
     storage.stamp(device.drafts[contact].message,uint32_t(time(nullptr)));
     if(device.completeSend(contact,uploader.id(),now)){
       if(!storage.save(device)){device.drafts[contact]=draftBefore;device.notify("Queued; sync failed",millis());}
@@ -502,6 +529,7 @@ void openAssignedStorage(){
   if(!storage.begin(device)){device.notify(storage.error,millis());return;}
   if(!contacts.begin(identity.uuid)){device.notify("Contacts unavailable",millis());return;}
   appLink.restoreArchive();
+  if(!groups.begin(identity.uuid) || !groupHistory.begin(groups,device,storage))device.notify("Check group storage",millis());
 }
 void setup(){
   previousBootStage=bootTrace[0]==0x414d3142 && esp_reset_reason()!=ESP_RST_POWERON?bootTrace[1]:BootUnknown;
@@ -614,15 +642,15 @@ void loop(){
   bool backgroundQuiet=millis()-device.lastInteraction>=2000;
   bool networkAllowed=backgroundQuiet && WiFi.status()==WL_CONNECTED && !audioBusy && !uploader.busy()
       && device.view!=am1::WiFiSettings && !device.confirmingDeletion();
-  inbox.service(millis(),device,storage,contacts,networkAllowed && !firmwareUpdater.ownsConnection() && !appLink.busy() && contacts.ready
+  inbox.service(millis(),device,storage,contacts,networkAllowed && !groupService.busy() && !firmwareUpdater.ownsConnection() && !appLink.busy() && contacts.ready
       && appLink.messageAllowlist(),identity.uuid,appLink.messageCredential());
   if(inbox.takeCredentialCheck())appLink.checkMessageCredential();
-  bool appAllowed=networkAllowed && !recorder.active() && !inbox.busy();
+  bool appAllowed=networkAllowed && !recorder.active() && !inbox.busy() && !groupService.busy();
   const bool linkedBefore=appLink.operational();
   if (!firmwareUpdater.ownsConnection()) appLink.service(millis(),time(nullptr),appAllowed,player.cardOK,storage.ready);
   if(linkedBefore && !appLink.operational()){
     // No more input, display frames, USB export or writes against this archive.
-    player.stop();inbox.clearAssignment(millis());tft.fillScreen(ILI9341_BLACK);
+    groupService.clearAssignment();player.stop();inbox.clearAssignment(millis());tft.fillScreen(ILI9341_BLACK);
     if(storage.ready && !SD.rename("/am1-owner.bin","/am1-revoked.bin"))
       startupError("Archive locked","Remove SD card before restarting.");
     ESP.restart();
@@ -633,6 +661,20 @@ void loop(){
     contacts.attach(device);
     displayRow=240;
   }
+  if(groups.ready && storage.ready && appLink.operational()){
+    groupService.service(millis(),groups,device,groupHistory,
+        networkAllowed && !appLink.busy() && !inbox.busy() && !firmwareUpdater.ownsConnection(),
+        identity.uuid,appLink.messageCredential());
+    if(groupHistory.changed()){
+      if(!groupHistory.refresh())device.notify("Group read failed",millis());
+      groupControls.menuLabel();
+    }
+    static const char* priorError="";
+    if(strcmp(priorError,groupService.error())){
+      priorError=groupService.error();
+      if(*priorError)device.notify(priorError,millis());
+    }
+  }
   static const char* lastReceiveError="";
   if(strcmp(lastReceiveError,inbox.error())){
     lastReceiveError=inbox.error();
@@ -640,7 +682,7 @@ void loop(){
     if(!strcmp(lastReceiveError,"Messages unavailable"))device.notify(lastReceiveError,millis());
   }
   alerts.observe(device,millis());
-  if(alerts.due(device,millis(),!storage.ready || !player.cardOK || device.confirmingDeletion() || device.view==am1::ContactSettings || recorder.active() || uploader.busy() || inbox.busy() || alertSound.active())){
+  if(alerts.due(device,millis(),!storage.ready || !player.cardOK || device.confirmingDeletion() || device.view==am1::ContactSettings || recorder.active() || uploader.busy() || inbox.busy() || groupService.busy() || alertSound.active())){
     player.stop();wifi.prepareAudio(millis());inbox.suspend(millis());
     firmwareUpdater.suspend();
     appLink.suspend(millis());
@@ -648,7 +690,7 @@ void loop(){
   }
   alertSound.service(millis());
   audioBusy=device.recording() || device.playback==am1::Playing || alertSound.active() || pendingControl.input;
-  wifi.service(millis(),firmwareUpdater.ownsConnection() || appLink.busy() || (uploader.busy() && !uploader.waitingToRetry()) || inbox.busy() || audioBusy,device.view==am1::WiFiSettings);
+  wifi.service(millis(),groupService.busy() || firmwareUpdater.ownsConnection() || appLink.busy() || (uploader.busy() && !uploader.waitingToRetry()) || inbox.busy() || audioBusy,device.view==am1::WiFiSettings);
   static uint32_t lastPersist=0;
   if(!uploader.busy() && !inbox.busy() && !audioBusy && storage.ready && millis()-lastPersist>=3000){
     lastPersist=millis();if(!storage.save(device))device.notify(storage.error,millis());
@@ -656,11 +698,11 @@ void loop(){
   // Existing services have first use of the TLS slot between firmware ranges.
   const am1::BoxActivity activity{
     recorder.active() || device.recording(), device.playback==am1::Playing || alertSound.active() || bool(pendingControl.input),
-    uploader.busy() || inbox.busy(), device.saving || device.deleteRequested || inbox.savingMessage(),
+    uploader.busy() || inbox.busy() || groupService.busy(), device.saving || device.deleteRequested || inbox.savingMessage(),
     usbMode || usbDrive.mounted(), firmwareTrial.pendingVerification()
   };
   const bool online = WiFi.status()==WL_CONNECTED && time(nullptr)>=am1app::kValidClock;
-  if(firmwareTrial.updates.readable())firmwareUpdater.service(millis(),activity,online,networkAllowed && !appLink.busy(),identity.uuid,appLink.messageCredential());
+  if(firmwareTrial.updates.readable())firmwareUpdater.service(millis(),activity,online,networkAllowed && !appLink.busy() && !groupService.busy(),identity.uuid,appLink.messageCredential());
   if (firmwareUpdater.currentState()==am1firmware::InstallerState::ReadyToReboot) ESP.restart();
   static uint32_t lastFrame=0;
   if(displayRow>=240 && millis()-lastFrame>=150){drawScreen(millis());lastFrame=millis();}
