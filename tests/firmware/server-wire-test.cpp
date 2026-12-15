@@ -116,12 +116,21 @@ int main(int argc, char** argv) {
   const string pollRequest = "GET /api/device/box/messages/next";
   {
     RecipientBox box(recipientDevice);
-    // An archived direct contact owns slot zero. The wire contact field is always zero.
-    const string previous = R"({"allowlist":[{"userId":"archived-user","displayName":"Archived","phoneNumbers":[],"boxDeviceIds":[]}]})";
-    am1app::Allowlist archived;
-    assert(am1app::parseAllowlistPayload({previous.data(), previous.data() + previous.size()}, archived)
-           == am1app::AllowlistError::None);
-    assert(box.contacts.apply(&archived, box.device) == 0);
+    // Fill every slot except the last with archived owners before first delivery.
+    const auto archiveContact = [&](int index) {
+      const string previous = R"({"allowlist":[{"userId":"archived-)" + std::to_string(index) +
+          R"(","displayName":"Archived","phoneNumbers":[],"boxDeviceIds":[]}]})";
+      am1app::Allowlist archived;
+      assert(am1app::parseAllowlistPayload({previous.data(), previous.data() + previous.size()}, archived)
+             == am1app::AllowlistError::None);
+      return box.contacts.apply(&archived, box.device);
+    };
+    const int last = am1::Experience::contactCapacity - 1;
+    for (int i = 0; i < last; ++i) assert(archiveContact(i) == 0);
+    assert(box.contacts.apply(&recipientContacts, box.device) == 0);
+    assert(box.contacts.find(delivery.sender) == last);
+    assert(archiveContact(last) == 1);
+    assert(box.contacts.find("archived-0") == 0);
     assert(box.contacts.apply(&recipientContacts, box.device) == 0);
     box.exchange(poll, pollRequest);
     box.checkSaved(filename, delivery, wav);
@@ -129,7 +138,8 @@ int main(int argc, char** argv) {
   RecipientBox restarted(recipientDevice);
   assert(restarted.contacts.apply(&recipientContacts, restarted.device) == 0);
   restarted.checkSaved(filename, delivery, wav);
-  restarted.exchange(poll, pollRequest);
+  assert(restarted.contacts.find(delivery.sender) == am1::Experience::contactCapacity - 1);
+  restarted.exchange(readExample(directory / "replayed.http"), pollRequest);
   restarted.checkSaved(filename, delivery, wav);
   restarted.exchange(readExample(directory / "acknowledged.http"), "POST /api/device/box/messages/" + key + "/ack");
   std::cout << "Server direct-message wire passed: two snapshots, send receipt, " << wav.size()
