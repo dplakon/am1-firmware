@@ -471,6 +471,19 @@ int main(int argc, char** argv) {
                 "fa1d29f18d57900660ab06f514e8cafd574205a3d06d4100d610709f17fc86a6",
                 "046b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296"
                 "4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5", "test-only-range");
+  for (bool record : {false,true}) {
+    Run run(large);
+    run.until(State::Downloading);
+    assert(run.device.open);
+    run.updater.suspend();
+    run.network=false;
+    if(record)run.updater.releaseForRecording(run.now);
+    else {run.now+=5*60000;run.tick();}
+    assert(!run.device.open && run.device.aborts==1 && !run.device.switches);
+    run.failed(record?"recording_requested":"writer_timeout");
+    run.tick();
+    assert(run.device.aborts==1);
+  }
   interruptedRanges(large);
   changedEtag(large);
   replacedOffer(large);

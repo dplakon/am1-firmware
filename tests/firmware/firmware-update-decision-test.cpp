@@ -49,6 +49,8 @@ void sequenceBoundaries() {
 void failedTrialWaitsForANewerRelease() {
   auto offer = nextRelease;
   FirmwareUpdateRecord failedTrial;
+  failedTrial.lastTrialBootFailedSequence = offer.sequence + 1;
+  assert(decideFirmwareUpdate(offer,running,{},failedTrial)==Decision::WithheldAfterFailedTrialBoot);
   failedTrial.lastTrialBootFailedSequence = offer.sequence;
   assert(decideFirmwareUpdate(offer, running, {}, failedTrial) == Decision::WithheldAfterFailedTrialBoot);
   ++offer.sequence;

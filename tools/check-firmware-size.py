@@ -17,6 +17,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("image", type=Path, help="the sketch .ino.bin")
     parser.add_argument("target", help="the firmware release target")
+    parser.add_argument("--version", default="r6", help="expected firmware version (default r6)")
+    parser.add_argument("--sequence", type=int, default=1, help="expected release sequence (default 1)")
+    parser.add_argument("--test-only", action="store_true", help="require the non-shipping test profile")
     args = parser.parse_args()
     slot_bytes = application_slots().get(args.target)
     if slot_bytes is None:
@@ -28,7 +31,17 @@ def main():
     usage = f"{args.target}: {image_bytes} bytes of {slot_bytes} slot bytes ({image_bytes * 100 / slot_bytes:.2f}%)"
     if image_bytes > limit_bytes:
         sys.exit(f"{usage} exceeds the 85% limit of {limit_bytes} bytes")
-    print(usage)
+    image = args.image.read_bytes()
+    if not image.startswith(b"\xe9"):
+        sys.exit("Expected a nonempty ESP application image")
+    stamps = re.findall(rb"AM1-IMAGE-v1\|([a-z0-9_]+)\|([0-9A-Za-z._-]{1,32})\|([1-9][0-9]{0,9})\x00", image)
+    expected = (args.target.encode(), args.version.encode(), str(args.sequence).encode())
+    if stamps != [expected] or not 1 <= args.sequence <= 2147483647:
+        sys.exit(f"Missing, ambiguous or mismatched firmware identity. Expected {args.target} {args.version} sequence {args.sequence}")
+    profile = b"test-only" if args.test_only else b"family"
+    if re.findall(rb"AM1-PROFILE-v1\|([a-z-]+)\x00", image) != [profile]:
+        sys.exit(f"Missing or wrong build profile. Expected {profile.decode()}")
+    print(f"{usage}, version {args.version}, sequence {args.sequence}")
 
 
 if __name__ == "__main__":

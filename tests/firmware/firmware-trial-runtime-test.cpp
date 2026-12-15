@@ -197,12 +197,16 @@ void bootloaderRollbackAndUnreadableRecord() {
   FirmwareTrialRuntime usb;
   usb.begin(RunningImageState::Undefined, true);
   usb.service(600001, true, {TrialSyncEvidence::Succeeded, requestId}, false, false);
-  assert(usb.updates.record().updateState == UpdateState::Idle && !confirmations && !rollbacks);
+  assert(!usb.updates.readable() && !confirmations && !rollbacks);
+  assert(!usb.updates.recordDownloading(sequence+2));
   FirmwareTrialRuntime orphan;
   orphan.begin(pending, true);
-  assert(orphan.pendingVerification() && persisted().trialSequence == sequence);
+  assert(orphan.pendingVerification() && !orphan.updates.readable());
   orphan.service(100, true, {TrialSyncEvidence::Succeeded, requestId}, false, false);
-  assert(confirmations == 1 && persisted().updateState == UpdateState::Idle);
+  assert(!confirmations && !orphan.updates.readable());
+  orphan.service(trialWindowMilliseconds,true,{},false,false);
+  assert(rollbacks==1 && !confirmations);
+  assert(Preferences::namespaces["am1-ota"]["record"]=="truncated");
 }
 
 void offlineRetryBudget() {
@@ -242,8 +246,8 @@ void offlineRetryBudget() {
   auto& blob = Preferences::namespaces.at("am1-ota").at("record");
   blob[14] ^= 1;
   const auto corrupt = persisted();
-  assert(corrupt.updateState == UpdateState::Idle && !corrupt.offlineFailureSequence && !corrupt.offlineFailureCount);
-  assert(!corrupt.lastUpdateError[0] && !isReleaseSequenceBlocked(corrupt, sequence));
+  assert(corrupt.updateState == UpdateState::Failed && isReleaseSequenceBlocked(corrupt,sequence));
+  assert(!strcmp(corrupt.lastUpdateError,"update_record_unreadable"));
   blob[14] ^= 1;
   assert(offlineFailuresFor(installer.record(), sequence + 1) == 0);
   assert(installer.recordTrialAboutToStart(sequence + 1));
@@ -295,6 +299,22 @@ void permanentFailures() {
 }
 
 int main() {
+  {
+    reset();
+    FirmwareTrialRuntime trial;
+    trial.begin(pending, false);
+    assert(!trial.blocksNewCapture(599999) && trial.blocksNewCapture(600000));
+    assert(!trial.mustFinishCapture(659999) && trial.mustFinishCapture(660000));
+    FirmwareTrialRuntime normal;
+    normal.begin(valid, false);
+    assert(!normal.blocksNewCapture(UINT64_MAX) && !normal.mustFinishCapture(UINT64_MAX));
+  }
+  reset();
+  stageTrial();
+  FirmwareTrialRuntime oldImage(sequence-1);
+  oldImage.begin(valid,false,true);
+  assert(!strcmp(persisted().lastUpdateError,"selection_interrupted"));
+  assert(!isReleaseSequenceBlocked(persisted(),sequence) && oldImage.updates.recordDownloading(sequence));
   installationAndFailedWrites();
   confirmationAndReset();
   timeoutWhileExporting();

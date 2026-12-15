@@ -73,11 +73,11 @@ class Storage : public LegacyStorage, public am1::HistoryStore {
   ++generation;error="";return true;
  }
  void metadata(const am1::Experience& d){meta=d;meta.history=nullptr;meta.frozen=false;meta.count=0;}
- bool appendRecord(const am1::Message& m){
+ bool appendRecord(const am1::Message& m,const char* path=catalog){
   if(uint64_t(slots+1)*recordBytes>UINT32_MAX){error="Index file full";return false;}
   uint8_t record[recordBytes],check[recordBytes];uint8_t* p=record;am1store::encodeMessage(p,m);am1wav::put32(p,am1store::crc(record,76));
-  File f=SD.open(catalog,"r+");bool ok=f && f.seek(uint64_t(slots)*recordBytes) && f.write(record,sizeof(record))==sizeof(record);f.flush();f.close();
-  f=SD.open(catalog,FILE_READ);ok=ok && f && f.seek(uint64_t(slots)*recordBytes) && f.read(check,sizeof(check))==sizeof(check) && !memcmp(check,record,sizeof(record));f.close();
+  File f=SD.open(path,"r+");bool ok=f && f.seek(uint64_t(slots)*recordBytes) && f.write(record,sizeof(record))==sizeof(record);f.flush();f.close();
+  f=SD.open(path,FILE_READ);ok=ok && f && f.seek(uint64_t(slots)*recordBytes) && f.read(check,sizeof(check))==sizeof(check) && !memcmp(check,record,sizeof(record));f.close();
   if(!ok){error="History save failed";return false;}++slots;return true;
  }
  void attach(am1::Experience& d){d.history=this;d.frozen=false;d.count=total;d.nextId=std::max(d.nextId,maxId+1);}
@@ -89,28 +89,39 @@ public:
  void space(am1::Experience& d){d.diskTotal=SD.totalBytes();uint64_t used=SD.usedBytes();d.diskFree=d.diskTotal>used?d.diskTotal-used:0;}
  bool begin(am1::Experience& d){
   ready=false;
-  if(!SD.exists(marker)){
+  const bool marked=SD.exists(marker);
+  const bool hasRoot=SD.exists(checkpoints[0]) || SD.exists(checkpoints[1]);
+  // Never open the live catalog for truncation. A marker alone cannot
+  // distinguish first boot from damage to an already migrated card.
+  if(!marked && !hasRoot && !SD.exists(catalog)){
    // Import only the verified old manifest, never arbitrary orphan WAVs.
    if(!LegacyStorage::begin(scratch)){error=LegacyStorage::error;return false;}
-   File f=SD.open(catalog,FILE_WRITE);if(!f){error="History save failed";return false;}f.close();slots=0;
+   const char* staging="/am1-box/history.tmp";
+   File f=SD.open(staging,FILE_WRITE);if(!f){error="History save failed";return false;}f.close();slots=0;
    for(int i=scratch.count-1;i>=0;i--){
     auto& m=scratch.messages[i];char name[88];snprintf(name,sizeof(name),"%s.deleted",m.path);
     // Old delete-intent receipts may exist for messages still in the old index.
     if(SD.exists(name) && !SD.remove(name)){error="Migration failed";return false;}
-    if(!appendRecord(m))return false;
+    if(!appendRecord(m,staging))return false;
    }
+   if(!SD.rename(staging,catalog)){error="Migration failed";return false;}
    metadata(scratch);active=-1;generation=0;if(!checkpoint())return false;
-   const char* tmp="/am1-box/card-store.tmp";f=SD.open(tmp,FILE_WRITE);
-   const char* text="AM1-CARD1\n";bool ok=f && f.write(reinterpret_cast<const uint8_t*>(text),10)==10;f.flush();f.close();
-   f=SD.open(tmp,FILE_READ);char check[10];ok=ok && f && f.size()==10 && f.read(reinterpret_cast<uint8_t*>(check),10)==10 && !memcmp(check,text,10);f.close();
-   if(!ok || !SD.rename(tmp,marker)){error="Migration failed";return false;}
   }
-  File flag=SD.open(marker,FILE_READ);char check[10];bool ok=flag && flag.size()==10 && flag.read(reinterpret_cast<uint8_t*>(check),10)==10 && !memcmp(check,"AM1-CARD1\n",10);flag.close();
-  if(!ok){error="History damaged";return false;}
+  if(!SD.exists(catalog)){error="History damaged";return false;}
+  if(marked){
+   File flag=SD.open(marker,FILE_READ);char check[10];bool ok=flag && flag.size()==10 && flag.read(reinterpret_cast<uint8_t*>(check),10)==10 && !memcmp(check,"AM1-CARD1\n",10);flag.close();
+   if(!ok){error="History damaged";return false;}
+  }
   uint32_t gens[2]={},lengths[2]={};bool valid[2]={readMeta(0,scratch,gens[0],lengths[0]),readMeta(1,scratch,gens[1],lengths[1])};
   if(!valid[0] && !valid[1]){error="History damaged";return false;}
   active=valid[1] && (!valid[0] || am1store::newer(gens[1],gens[0]))?1:0;
   if(!readMeta(active,meta,generation,slots) || !scan())return false;
+  if(!marked){
+   const char* tmp="/am1-box/card-store.tmp";File f=SD.open(tmp,FILE_WRITE);
+   const char* text="AM1-CARD1\n";bool ok=f && f.write(reinterpret_cast<const uint8_t*>(text),10)==10;f.flush();f.close();
+   f=SD.open(tmp,FILE_READ);char check[10];ok=ok && f && f.size()==10 && f.read(reinterpret_cast<uint8_t*>(check),10)==10 && !memcmp(check,text,10);f.close();
+   if(!ok || !SD.rename(tmp,marker)){error="Migration failed";return false;}
+  }
   d=meta;attach(d);
   // A committed send can survive a power loss before draft clearing is saved.
   for(auto& draft:d.drafts)if(draft.state==am1::DraftReady && byId(draft.message.id))draft.state=am1::None;

@@ -38,7 +38,7 @@ class FirmwareUpdater {
   FirmwareReleaseManifest release{};
   std::optional<FirmwareImageDigestCheck<Sha256>> digest;
   FirmwareRange range;
-  uint32_t written = 0, responseOffset = 0;
+  uint32_t written = 0, responseOffset = 0, writerProgressAt = 0;
 
   void transition(State next, const char* reason) {
     state = next;
@@ -131,6 +131,7 @@ class FirmwareUpdater {
       return;
     }
     if (!store.recordDownloading(release.sequence)) { fail(now, "record_write_failed"); return; }
+    writerProgressAt = now;
     digest.emplace(release);
     if (!device.begin(release.imageLength)) { fail(now, "flash_begin_failed"); return; }
     transition(State::Downloading, "download_started");
@@ -195,6 +196,10 @@ public:
     schedule(now, true);
   }
 
+  void releaseForRecording(uint32_t now) {
+    if (digest && state != State::ReadyToReboot) fail(now, "recording_requested");
+  }
+
   void suspend() {
     if (state == State::CheckingManifest || state == State::Downloading || state == State::Verifying) {
       http.cancel();
@@ -206,6 +211,10 @@ public:
                const char* box, const char* secret) {
     if (state == State::ReadyToReboot) return;
     if ((state == State::Idle || state == State::Failed) && now - scheduledAt < delayUntilCheck) return;
+    if (digest && now - writerProgressAt >= 5 * 60000) {
+      fail(now, "writer_timeout");
+      return;
+    }
     if (!online) {
       if (http.active()) { http.cancel(); interrupted(now, "connection_lost"); }
       return;
@@ -228,8 +237,10 @@ public:
       startRequest(now, box, secret);
       return;
     }
+    const auto before = written;
     const auto result = http.poll(now, range, release.imageSha256,
                                  [this](uint8_t* bytes, size_t count) { return readBody(bytes, count); });
+    if (written != before) writerProgressAt = now;
     if (result == ExchangeResult::Complete) completeRequest(now, activity);
     if (result == ExchangeResult::Rejected) fail(now, http.error);
     if (result == ExchangeResult::Interrupted) interrupted(now, http.error);

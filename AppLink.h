@@ -57,12 +57,12 @@ inline bool rejectedHttpStatus(int status) {
   return status != 0 && (status < 200 || status >= 300);
 }
 
-inline am1::TrialSyncEvidence trialSyncEvidence(Route route, const Reply& reply, Outcome outcome) {
+inline am1::TrialSyncEvidence trialSyncEvidence(const Reply& reply, Outcome outcome, bool accepted) {
   using Evidence = am1::TrialSyncEvidence;
   if (rejectedHttpStatus(reply.status) || outcome == Outcome::Protected) return Evidence::ServerRejected;
   if (reply.transportFailed) return Evidence::NoResponse;
-  if ((route == Route::Health || route == Route::Snapshot) && reply.status >= 200 && reply.status < 300 &&
-      !*reply.failure) return Evidence::Succeeded;
+  if (accepted && (outcome == Outcome::Heartbeat || outcome == Outcome::Snapshot))
+    return Evidence::Succeeded;
   return Evidence::Inconclusive;
 }
 
@@ -78,6 +78,8 @@ class AppLink {
   const am1::FirmwareUpdateRecord& firmwareUpdate;
   using TrialObserver = void (*)(am1::TrialSyncObservation);
   TrialObserver observeTrial;
+  using ApplyContacts = bool (*)(const Allowlist&);
+  ApplyContacts applyContacts;
   Route active=Route::Code;
   const char* uuid=nullptr;
   PickupRecord pending;
@@ -102,14 +104,16 @@ class AppLink {
     return route==Route::Ack ? ackWork : healthWork;
   }
   bool credentialCheckPending=false;
-  bool allowlistApplied=false, allowlistChanged=false;
-  void publishAllowlist() {
+  bool allowlistApplied=false, contactsFailed=false;
+  bool publishAllowlist() {
+    contactsFailed=applyContacts && !applyContacts(candidate);
     appliedAllowlist=candidate;
-    allowlistApplied=allowlistChanged=true;
+    allowlistApplied=true;
+    return !contactsFailed;
   }
   void resetCheckIn() {
     credentialCheckPending=false;
-    allowlistChanged|=allowlistApplied;
+    contactsFailed=false;
     allowlistApplied=false;
     store={}; ack.clear(); heartbeat.clear(); snapshotWork={}; ackWork={}; healthWork={};
     appliedAllowlist.entryCount=appliedAllowlist.boxCount=0;
@@ -142,8 +146,8 @@ class AppLink {
     if (restorePending && store.contains(credentials.binding())) {
       if (store.needsAllowlistRefresh(credentials.binding())) snapshotFailed=true;
       else {
-        publishAllowlist();
-        prepareAck(store.version());
+        if(publishAllowlist()) prepareAck(store.version());
+        else snapshotFailed=true;
       }
     }
     restorePending=false;
@@ -232,8 +236,6 @@ class AppLink {
     if (!saved) return retry(valid ? "pickup_record_save_failed" : "invalid_link_code");
     mode=Mode::Pickup;
     codeLifetime={}; updateCodeLifetime(now,clock);
-    if (pending.challenge.code[0])
-      Serial.printf("[AM1APP bench] Link code %s  Box %s\n",pending.challenge.code,pending.challenge.box);
     return {"link_code_issued",kPickupMs};
   }
   Result acceptCredential(Slice json,uint32_t now) {
@@ -249,7 +251,7 @@ class AppLink {
   Result acceptSnapshot(Slice json,bool storageReady) {
     currentKnown=false;
     if (nullSnapshot(json)) {
-      snapshotFailed=!storageReady || !store.ready || store.needsAllowlistRefresh(credentials.binding());
+      snapshotFailed=contactsFailed || !storageReady || !store.ready || store.needsAllowlistRefresh(credentials.binding());
       return {"snapshot_empty",kSnapshotMs};
     }
     SnapshotEnvelope envelope;
@@ -257,8 +259,14 @@ class AppLink {
     strcpy(snapshotRequestId,envelope.requestId);
     if (error!=AllowlistError::None) return retry(allowlistErrorName(error));
     uint64_t version=envelope.version;
+    // Versions are scoped to one assignment. Same-version refreshes can
+    // legitimately change the set of linked Boxes.
+    if (store.contains(credentials.binding()) && version<store.version()) return retry("snapshot_stale");
     if (!storageReady || !store.persist(uuid,credentials.binding(),json,version)) return retry("snapshot_save_failed");
-    publishAllowlist();
+    if(!publishAllowlist()) {
+      ack.clear();
+      return retry("contacts_unavailable");
+    }
     snapshotFailed=false;
     if (!(rejectedAck && rejectedVersion==version)) {
       currentKnown=true;
@@ -317,8 +325,9 @@ class AppLink {
     Outcome outcome=decideResponse(active,http.reply,error,http.json());
     Schedule& work=schedule(active);
     unsigned attempt=work.attempt;
-    if (observeTrial) observeTrial({trialSyncEvidence(active,http.reply,outcome), exchangeId});
     Result result=handleResponse(outcome,now,clock,storageReady);
+    const bool accepted=!result.failed && (outcome!=Outcome::Snapshot || !snapshotFailed);
+    if (observeTrial) observeTrial({trialSyncEvidence(http.reply,outcome,accepted), exchangeId});
     uint64_t delay=result.delay;
     if (outcome==Outcome::RateLimited || outcome==Outcome::Protected || outcome==Outcome::Disabled) {
       delay=std::max(delay,uint64_t(http.reply.retryAfterSeconds)*1000);
@@ -336,8 +345,8 @@ class AppLink {
     http.clear();
   }
 public:
-  explicit AppLink(const am1::FirmwareUpdateRecord& update, TrialObserver observer = nullptr)
-    : firmwareUpdate(update), observeTrial(observer) {}
+  explicit AppLink(const am1::FirmwareUpdateRecord& update, TrialObserver observer = nullptr, ApplyContacts apply = nullptr)
+    : firmwareUpdate(update), observeTrial(observer), applyContacts(apply) {}
   void begin(const char* hardware,const char* identity,bool storageReady) {
     resetCheckIn();
     uuid=identity;
@@ -352,6 +361,10 @@ public:
       if (operational() && storageReady && validUUID(uuid)) recoverBeforeFetch(true);
     }
   }
+  const char* assignment() const { return operational() ? credentials.binding() : ""; }
+  void restoreArchive() {
+    if(operational() && validUUID(uuid) && !busy()) recoverBeforeFetch(true);
+  }
   bool operational() const { return mode==Mode::Operational; }
   // The message endpoints return a plain-text 401. Let authenticated check-in
   // distinguish a revoked credential from a deployment login page before erasing NVS.
@@ -365,11 +378,6 @@ public:
   bool hasAppliedAllowlist() const { return allowlistApplied; }
   const Allowlist* messageAllowlist() const {
     return operational() && hasAppliedAllowlist() ? &appliedAllowlist : nullptr;
-  }
-  bool takeAllowlistChange() {
-    bool changed=allowlistChanged;
-    allowlistChanged=false;
-    return changed;
   }
   const AllowlistEntry* findAllowlistedBox(const char* boxUuid) const { return appliedAllowlist.findBox(boxUuid); }
   bool busy() const { return http.busy() || http.finished(); }
@@ -426,6 +434,7 @@ public:
       if (!strcmp(notice,"app_unreachable_protected")) message="App access protected";
       else if (!strcmp(notice,"app_routes_disabled")) message="App routes disabled";
       else if (mode==Mode::Halted) message="Check saved identity";
+      else if (contactsFailed) message="Check contact slots";
       else if (snapshotFailed || (healthSeen && !healthy)) message="Check config or SD";
       else message="Check app connection";
     }

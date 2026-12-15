@@ -11,7 +11,10 @@
 
 namespace am1 {
 // The Python size gate reads these same target/slot pairs.
+#define AM1_STRINGIFY_VALUE(value) #value
+#define AM1_STRINGIFY(value) AM1_STRINGIFY_VALUE(value)
 #define AM1_APPLICATION_SLOT(target, bytes) \
+  constexpr char firmwareImageStamp[] = "AM1-IMAGE-v1|" #target "|" AM1_FIRMWARE_RELEASE_VERSION "|" AM1_STRINGIFY(AM1_FIRMWARE_RELEASE_SEQUENCE); \
   constexpr char firmwareReleaseTarget[] = #target; \
   constexpr uint32_t applicationSlotBytes = bytes;
 
@@ -29,6 +32,14 @@ AM1_APPLICATION_SLOT(adafruit_feather_esp32s3_8mb_nopsram, 3342336)
 #error "Select a supported Adafruit Feather ESP32-S3 board for the firmware release."
 #endif
 #undef AM1_APPLICATION_SLOT
+constexpr bool decimalSequence(const char* value) {
+  if (*value=='0') return false;
+  for (; *value; ++value) if (*value<'0' || *value>'9') return false;
+  return true;
+}
+static_assert(decimalSequence(AM1_STRINGIFY(AM1_FIRMWARE_RELEASE_SEQUENCE)), "Use a decimal release sequence without leading zeros");
+#undef AM1_STRINGIFY
+#undef AM1_STRINGIFY_VALUE
 
 static_assert((AM1_FIRMWARE_RELEASE_SEQUENCE) >= 1 && (AM1_FIRMWARE_RELEASE_SEQUENCE) <= 2147483647,
               "AM1_FIRMWARE_RELEASE_SEQUENCE must be an integer from 1 to 2147483647");

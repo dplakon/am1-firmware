@@ -1,10 +1,15 @@
 // AM-1 S3 FeatherWing (no PSRAM): recording, SD playback, and private box-to-box HTTPS messaging.
+#ifndef AM1_BENCH_CONTROLS
+#define AM1_BENCH_CONTROLS 0
+#endif
 #include <SPI.h>
 #include <Wire.h>
 #include <Adafruit_GFX.h>
 #include <Adafruit_ILI9341.h>
 #include <Adafruit_seesaw.h>
 #include "DeviceIdentity.h"
+#include "ArchiveBinding.h"
+#include "NvsStartup.h"
 #include <time.h>
 #include <esp_heap_caps.h>
 #include <esp_timer.h>
@@ -54,7 +59,8 @@ void serviceFirmwareTrial(am1::TrialSyncObservation observation);
 am1::FirmwareTrialRuntime firmwareTrial;
 am1firmware::FirmwareInstallDevice firmwareFlash;
 am1firmware::DeviceFirmwareUpdater firmwareUpdater(firmwareTrial.updates, firmwareFlash, am1firmware::runningFirmware());
-am1app::AppLink appLink(firmwareTrial.updates.record(),serviceFirmwareTrial);
+bool applyContacts(const am1app::Allowlist& list);
+am1app::AppLink appLink(firmwareTrial.updates.record(),serviceFirmwareTrial,applyContacts);
 am1app::AppLinkUI appLinkUI(canvas);
 am1app::Frame screenLink; bool showLink=false;
 am1::Draft previousDraft;
@@ -172,6 +178,10 @@ void recordPressAction(uint32_t now){
   if(id<0){device.notify("Audio IDs exhausted",now);return;}
   previousDraft=*device.draft();
   wifi.prepareAudio(now);
+  if(firmwareTrial.blocksNewCapture(esp_timer_get_time()/1000)){
+    device.notify("Restart pending",millis());return;
+  }
+  firmwareUpdater.releaseForRecording(millis());
   if(!recorder.begin(id)){
     device.notify(recorder.error,millis());Serial.println(recorder.error);
     Serial.printf("[MIC] free internal RAM=%u; largest block=%u bytes\n",
@@ -183,6 +193,7 @@ void recordPressAction(uint32_t now){
 }
 void mountUSB(uint32_t now){
   device.usbRequested=false;
+  if(!storage.ready || !appLink.operational()){device.notify("Archive locked",now);return;}
   if(!usbReady || !player.cardOK){device.notify("Check USB / SD",now);return;}
   if(recorder.active() || device.recording() || uploader.busy()){device.notify("Finish current task",now);return;}
   player.stop();device.stop();hushAlert(now);inbox.suspend(now);
@@ -205,7 +216,9 @@ void serviceUSB(uint32_t now){
   bool done=knobKey.pressed(encoderOK && !encoder.digitalRead(24),now);
   playKey.pressed(digitalRead(board::play)==LOW,now);
   recordKey.pressed(digitalRead(board::record)==LOW,now);
+#if AM1_BENCH_CONTROLS
   if(Serial.available()){char c=Serial.read();if(c=='k')done=true;}
+#endif
   if(done)leaveUSB();
 }
 void dialPressAction(uint32_t now){
@@ -221,7 +234,7 @@ void dialPressAction(uint32_t now){
   if(device.deleteRequested){
     player.stop();
     bool all=device.view==am1::ClearConfirm;
-    const bool erased=storage.eraseHistory(device,all,device.deleteId,now);
+    const bool erased=storage.ready && appLink.operational() && storage.eraseHistory(device,all,device.deleteId,now);
     device.deleteRequested=false;
     if(erased){
       device.cancelDeletion();device.notify(storage.error[0]?storage.error:all?"History cleared":"Message deleted",millis());
@@ -335,14 +348,17 @@ void printSDStatus(){
 }
 void help(){
   Serial.println("AM-1 S3 FeatherWing: voice recording, WAV playback, and device-server messaging.");
+#if AM1_BENCH_CONTROLS
   Serial.println("[ / ] scroll, p play/pause, c record/finish/back, k dial click, z sleep, w wake, s SD status, ? help.");
+#endif
   Serial.println("Hold Record to capture; release to finish. Limit 60 seconds. Hold again to retry.");
   Serial.println("Settings > Wi-Fi: scan, enter password with dial, Play to connect. Record changes keyboard case/group.");
   Serial.println("Unread received messages: soft bleep on arrival and every minute while idle. Volume 0 mutes it.");
   Serial.println("Settings > Contacts: history for contacts managed in the AM-1 app.");
-  Serial.println("Settings > Disk > Mount USB exports read-only SD. Eject on computer, then dial Done (serial k). Audio/messaging pause during export.");
+  Serial.println("Settings > Disk > Mount USB exports read-only SD. Eject on computer, then dial Done. Audio/messaging pause during export.");
   printReceiver();
 }
+#if AM1_BENCH_CONTROLS
 void command(char c,uint32_t now){
   switch(c){
     case '[':control('b',-1,now);break;case ']':control('b',1,now);break;
@@ -354,6 +370,7 @@ void command(char c,uint32_t now){
     case 'z':pendingControl=am1sound::Pending{};hushAlert(now);if(!uploader.busy())device.sleep();break;case 'w':hushAlert(now);device.wake(now);break;case '?':if(!device.recording())help();break;
   }
 }
+#endif
 void startupError(const char* title,const char* detail){
   // Draw directly on the TFT: this works even when no framebuffer exists.
   ScreenStyle errorScreen(tft);tft.fillScreen(ILI9341_BLACK);
@@ -404,21 +421,27 @@ void beginFirmwareTrial(){
   // the bootloader marks an interrupted pending trial ABORTED.
   const auto* otherSlot = partition ? esp_ota_get_next_update_partition(partition) : nullptr;
   esp_ota_img_states_t otherState;
-  const bool previousTrialInvalidated = otherSlot && esp_ota_get_state_partition(otherSlot, &otherState) == ESP_OK
-                                    && otherState == ESP_OTA_IMG_INVALID;
-  firmwareTrial.begin(image, previousTrialInvalidated);
+  const auto slotResult=otherSlot?esp_ota_get_state_partition(otherSlot,&otherState):ESP_FAIL;
+  const bool invalidated=slotResult==ESP_OK && otherState==ESP_OTA_IMG_INVALID;
+  const bool preparedOnly=slotResult==ESP_ERR_NOT_FOUND ||
+      (slotResult==ESP_OK && (otherState==ESP_OTA_IMG_VALID || otherState==ESP_OTA_IMG_UNDEFINED));
+  firmwareTrial.begin(image,invalidated,preparedOnly);
   if (firmwareTrial.pendingVerification())
     storage.betweenCardRecords = [] { serviceFirmwareTrial({}); };
   char line[am1::firmwareBootLineBytes];
   am1::formatFirmwareBootLine(line,am1::firmwareReleaseTarget,partition?partition->label:"UNKNOWN",
                               result == ESP_OK ? runningPartitionState(state) : "UNKNOWN");
   Serial.println(line);
+  Serial.println(am1::firmwareImageStamp);
 }
 void serviceFirmwareTrial(am1::TrialSyncObservation observation){
   if (!firmwareTrial.pendingVerification()) return;
+  // Only the main loop may finish a recording. Card callbacks must never
+  // reboot midway through draining audio or committing the draft.
+  if(recorder.active() || device.recording() || device.saving)return;
   // SD writes run on this task. Long card walks also call here between records,
   // so clearing a large history cannot hold rollback past the whole grace period.
-  const bool busy = recorder.active() || device.recording() || device.saving || device.deleteRequested
+  const bool busy = device.deleteRequested
                  || inbox.savingMessage() || uploader.delivered() || device.playback == am1::Playing || alertSound.active();
   const bool wifiConnected = WiFi.status() == WL_CONNECTED;
   if (observation.evidence == am1::TrialSyncEvidence::NoNetwork)
@@ -427,21 +450,28 @@ void serviceFirmwareTrial(am1::TrialSyncObservation observation){
                         busy, usbDrive.mounted());
   if (!firmwareTrial.pendingVerification()) storage.betweenCardRecords = nullptr;
 }
-void updateAppContacts(){
-  if(!appLink.takeAllowlistChange())return;
-  auto list=appLink.messageAllowlist();
-  if(!list)inbox.clearAssignment(millis());
-  int skipped=contacts.apply(list,device);
-  if(!contacts.ready)device.notify("Contacts unavailable",millis());
-  if(skipped)Serial.printf("[AM1APP] Skipped %d unavailable contact slots\n",skipped);
+bool applyContacts(const am1app::Allowlist& list){
+  int skipped=contacts.apply(&list,device);
+  if(!contacts.ready || skipped)device.notify("Check contacts",millis());
+  return contacts.ready && skipped==0;
+}
+void openAssignedStorage(){
+  if(!player.cardOK){device.health=am1::Missing;device.notify("SD mount failed",millis());return;}
+  if(!appLink.operational()){storage.error="Link Box first";return;}
+  if(am1::openArchive(identity.uuid,appLink.assignment())!=am1::ArchiveAccess::Ready){
+    storage.error="Use fresh SD card";
+    device.notify(storage.error,millis());
+    return;
+  }
+  if(!storage.begin(device)){device.notify(storage.error,millis());return;}
+  if(!contacts.begin(identity.uuid)){device.notify("Contacts unavailable",millis());return;}
+  appLink.restoreArchive();
 }
 void setup(){
   previousBootStage=bootTrace[0]==0x414d3142 && esp_reset_reason()!=ESP_RST_POWERON?bootTrace[1]:BootUnknown;
   Serial.begin(115200);
   bootStage(BootUSB);
   usbReady=usbDrive.begin();
-  beginFirmwareTrial();
-  firmwareUpdater.begin(millis());
   pinMode(board::play,INPUT_PULLUP);pinMode(board::record,INPUT_PULLUP);pinMode(board::led,OUTPUT);
   pinMode(board::speakerData,OUTPUT);digitalWrite(board::speakerData,LOW);
   pinMode(board::sdCS,OUTPUT);digitalWrite(board::sdCS,HIGH);
@@ -451,6 +481,21 @@ void setup(){
   bootStage(BootDisplay);
   tft.begin(16000000);tft.invertDisplay(false);tft.setRotation(board::rotation);
   tft.fillScreen(ILI9341_BLACK);
+#if AM1_BENCH_CONTROLS
+  Serial.println("AM1-PROFILE-v1|test-only");
+#else
+  Serial.println("AM1-PROFILE-v1|family");
+#endif
+  if(!nvsStarted()){
+    Serial.printf("[BOOT] NVS unavailable (%d)\n",int(am1::nvsStartupStatus));
+    const auto* running=esp_ota_get_running_partition();
+    esp_ota_img_states_t state;
+    if(running && esp_ota_get_state_partition(running,&state)==ESP_OK && state==ESP_OTA_IMG_PENDING_VERIFY)
+      esp_ota_mark_app_invalid_rollback_and_reboot();
+    startupError("Storage error","Check NVS. Service required. Do not erase flash.");
+  }
+  beginFirmwareTrial();
+  firmwareUpdater.begin(millis());
   // Show progress before SD/I2C/Wi-Fi setup, so a later stall isn't a blank TFT.
   ScreenStyle bootScreen(tft);bootScreen.text("AM-1",12,16,2,ScreenStyle::yellow);
   bootScreen.text("Starting display, card and controls...",12,52,1,ScreenStyle::white,49);
@@ -466,24 +511,21 @@ void setup(){
   device.reset(0,am1::Ready,millis());
   bootStage(BootCard);
   player.cardOK=mountCard();
+  bootStage(BootIdentity);
+  char hardwareID[13];snprintf(hardwareID,sizeof(hardwareID),"%012llx",(unsigned long long)ESP.getEfuseMac());
+  if(!identity.begin(hardwareID))startupError("Identity error","Service required. Do not erase flash.");
+  appLink.begin(hardwareID,identity.uuid,false);
   bootStage(BootHistory);
-  if(player.cardOK){if(!storage.begin(device))device.notify(storage.error,millis());}
-  else{device.health=am1::Missing;device.notify("SD mount failed",millis());}
+  openAssignedStorage();
   printSDStatus();
   Serial.printf("[BOOT] Reset reason=%d; previous boot reached: %s\n",int(esp_reset_reason()),bootLabel(previousBootStage));
   device.lastTick=device.lastInteraction=device.lightStart=millis();device.lightCount=device.unread();
   alerts.observe(device,millis());
   bootStage(BootWiFi);wifi.begin(millis());
-  bootStage(BootIdentity);
-  char hardwareID[13];snprintf(hardwareID,sizeof(hardwareID),"%012llx",(unsigned long long)ESP.getEfuseMac());
-  if(!identity.begin(hardwareID)){Serial.println(identity.error);device.notify(identity.error,millis());}
-  appLink.begin(hardwareID,identity.uuid,player.cardOK && storage.ready);
   bootStage(BootClock);
   configTzTime("CST6CDT,M3.2.0,M11.1.0","time.cloudflare.com","pool.ntp.org"); // Required for certificate validity checks.
   bootStage(BootContacts);
-  if(storage.ready && !contacts.begin(identity.uuid))device.notify("Contacts unavailable",millis());
   contacts.attach(device);
-  updateAppContacts();
   bootStage(BootReady);
   Serial.printf("Wi-Fi ready; free internal RAM: %u\n",unsigned(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)));
   help();
@@ -513,12 +555,15 @@ void loop(){
   }
   if(usbMode){delay(1);return;}
   // One command per loop prevents pasted serial input from starving audio capture.
+#if AM1_BENCH_CONTROLS
   if(Serial.available())command(Serial.read(),now);
+#endif
   if(usbMode){delay(1);return;}
   alertSound.service(millis());
   if(pendingControl.input && !alertSound.active())finishControl(millis());
   if(usbMode){delay(1);return;}
-  if(recorder.active() && (device.finishRequested || recorder.full()))finishCapture();
+  if(recorder.active() && (device.finishRequested || recorder.full() ||
+      firmwareTrial.mustFinishCapture(esp_timer_get_time()/1000)))finishCapture();
   digitalWrite(board::led,device.light(millis())?HIGH:LOW);
   if(!device.recording() && !alertSound.active() && !pendingControl.input)player.service(device);
   serviceUpload(millis());
@@ -530,8 +575,21 @@ void loop(){
       && appLink.messageAllowlist(),identity.uuid,appLink.messageCredential());
   if(inbox.takeCredentialCheck())appLink.checkMessageCredential();
   bool appAllowed=networkAllowed && !recorder.active() && !inbox.busy();
+  const bool linkedBefore=appLink.operational();
   if (!firmwareUpdater.ownsConnection()) appLink.service(millis(),time(nullptr),appAllowed,player.cardOK,storage.ready);
-  updateAppContacts();
+  if(linkedBefore && !appLink.operational()){
+    // No more input, display frames, USB export or writes against this archive.
+    player.stop();inbox.clearAssignment(millis());tft.fillScreen(ILI9341_BLACK);
+    if(storage.ready && !SD.rename("/am1-owner.bin","/am1-revoked.bin"))
+      startupError("Archive locked","Remove SD card before restarting.");
+    ESP.restart();
+    return;
+  }
+  if(!linkedBefore && appLink.operational()){
+    openAssignedStorage();
+    contacts.attach(device);
+    displayRow=240;
+  }
   static const char* lastReceiveError="";
   if(strcmp(lastReceiveError,inbox.error())){
     lastReceiveError=inbox.error();
@@ -559,7 +617,7 @@ void loop(){
     usbMode || usbDrive.mounted(), firmwareTrial.pendingVerification()
   };
   const bool online = WiFi.status()==WL_CONNECTED && time(nullptr)>=am1app::kValidClock;
-  firmwareUpdater.service(millis(),activity,online,networkAllowed && !appLink.busy(),identity.uuid,appLink.messageCredential());
+  if(firmwareTrial.updates.readable())firmwareUpdater.service(millis(),activity,online,networkAllowed && !appLink.busy(),identity.uuid,appLink.messageCredential());
   if (firmwareUpdater.currentState()==am1firmware::InstallerState::ReadyToReboot) ESP.restart();
   static uint32_t lastFrame=0;
   if(displayRow>=240 && millis()-lastFrame>=150){drawScreen(millis());lastFrame=millis();}
