@@ -84,6 +84,17 @@ class AppSnapshotStore {
     return ok && f && f.size()==1 && f.read(&byte,1)==1 && byte==1;
   }
 public:
+  // Inspect both committed copies before allowing normal recovery to repair either.
+  static bool confirmsAssignment(const char* uuid,const char* epoch,char* scratch,Allowlist& candidate) {
+    File flag=SD.open(marker,FILE_READ);
+    uint8_t value=0;
+    if (!flag || flag.size()!=1 || flag.read(&value,1)!=1 || value!=1) return false;
+    flag.close();
+    const Copy a=read(0,uuid,scratch,candidate);
+    const Copy b=read(1,uuid,scratch,candidate);
+    return a.valid && b.valid && !strcmp(a.epoch,epoch) && !strcmp(b.epoch,epoch)
+        && a.generation==b.generation && a.crc==b.crc && a.size==b.size && a.withAllowlist==b.withAllowlist;
+  }
   bool ready=false;
   bool contains(const char* epoch) const { return ready && mirrored && latest.valid && !strcmp(epoch,latest.epoch); }
   bool needsAllowlistRefresh(const char* epoch) const { return contains(epoch) && !latest.withAllowlist; }

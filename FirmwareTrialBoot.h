@@ -1,5 +1,6 @@
 #pragma once
 #include "FirmwareUpdateRecord.h"
+#include <algorithm>
 
 namespace am1 {
 constexpr uint64_t trialWindowMilliseconds = 10 * 60 * 1000;
@@ -64,14 +65,19 @@ inline FirmwareUpdateRecord timedOutTrial(const FirmwareUpdateRecord& previous, 
     next.offlineFailureSequence = sequence;
     if (next.offlineFailureCount < maximumOfflineAttempts) ++next.offlineFailureCount;
   }
-  if (!offline || next.offlineFailureCount == maximumOfflineAttempts) next.lastTrialBootFailedSequence = sequence;
+  if (!offline || next.offlineFailureCount == maximumOfflineAttempts) next.lastTrialBootFailedSequence = std::max(previous.lastTrialBootFailedSequence,sequence);
   strcpy(next.lastUpdateError, offline ? offlineSelfTestError : "self_test_timeout");
   return next;
 }
 
 inline FirmwareUpdateRecord reconcileTrialBoot(const FirmwareUpdateRecord& saved, uint32_t runningSequence,
-                                              RunningImageState state, bool previousTrialInvalidated) {
+                                              RunningImageState state, bool previousTrialInvalidated, bool preparedOnly=false) {
   if (saved.trialSequence && saved.trialSequence != runningSequence) {
+    if(preparedOnly && !saved.lastUpdateError[0]){
+      auto interrupted=updateInState(saved,UpdateState::Failed);
+      strcpy(interrupted.lastUpdateError,"selection_interrupted");
+      return interrupted;
+    }
     auto next = updateInState(saved, UpdateState::RolledBack);
     const bool markedOffline = offlineFailuresFor(saved, saved.trialSequence) && !strcmp(saved.lastUpdateError, offlineSelfTestError);
     if (markedOffline && previousTrialInvalidated) {
@@ -82,7 +88,7 @@ inline FirmwareUpdateRecord reconcileTrialBoot(const FirmwareUpdateRecord& saved
         --next.offlineFailureCount;
         if (!next.offlineFailureCount) next.offlineFailureSequence = 0;
       }
-      next.lastTrialBootFailedSequence = saved.trialSequence;
+      next.lastTrialBootFailedSequence = std::max(saved.lastTrialBootFailedSequence,saved.trialSequence);
       const bool timedOut = saved.lastTrialBootFailedSequence == saved.trialSequence
                          && strcmp(saved.lastUpdateError, "self_test_timeout") == 0;
       strcpy(next.lastUpdateError, timedOut ? "self_test_timeout" : "trial_boot_failed");

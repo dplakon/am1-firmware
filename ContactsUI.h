@@ -25,7 +25,7 @@ public:
    s.sub("Eject on computer before Done",154);s.footer("DONE","","");return;
   }
   if(d.view==DiskMenu){
-   s.header("SETTINGS > DISK");s.choice("Mount USB",64,d.diskItem==0);s.choice("Clear history",100,d.diskItem==1);s.choice("Back",136,d.diskItem==2);s.footer("SEL","BACK","");
+   s.header("SETTINGS > DISK");s.choice("Mount USB",64,d.diskItem==0);s.choice("Clear history",100,d.diskItem==1);s.choice("Erase & set up again",136,d.diskItem==2);s.choice("Back",172,d.diskItem==3);s.footer("SEL","BACK","");
   }else if(d.confirmingDeletion()){
    s.title(d.view==ClearConfirm?"Clear history?":"Delete message?");
    s.choice("Cancel",110,d.confirmChoice==0);s.choice(d.view==ClearConfirm?"Clear history":"Delete message",138,d.confirmChoice==1);

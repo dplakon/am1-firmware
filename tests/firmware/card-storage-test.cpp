@@ -1,4 +1,5 @@
 #include "../../Storage.h"
+#include "../../ArchiveBinding.h"
 #include <cassert>
 #include <iostream>
 void append(am1::Experience& d,int id,bool outgoing=false){
@@ -7,11 +8,31 @@ void append(am1::Experience& d,int id,bool outgoing=false){
  d.nextId=id+1;assert(d.append(m));
 }
 int main(){
+ const char* box="11111111-1111-4111-8111-111111111111";
+ const char* epoch="22222222-2222-4222-8222-222222222222";
+ auto openArchive=[](const char* box,const char* epoch){
+   return am1::openArchive(box,epoch,[]{ return false; });
+ };
+ using am1::ArchiveAccess;
+ writeBudget=5;
+ assert(openArchive(box,epoch)==ArchiveAccess::Locked && !SD.exists("/am1-owner.bin"));
+ writeBudget=-1;
+ SD.failRename=true;
+ assert(openArchive(box,epoch)==ArchiveAccess::Locked);
+ SD.failRename=false;
+ assert(openArchive(box,epoch)==ArchiveAccess::Ready);
+ assert(SD.rename("/am1-owner.bin","/am1-revoked.bin"));
+ assert(openArchive(box,epoch)==ArchiveAccess::Locked);
+ assert(SD.rename("/am1-revoked.bin","/am1-owner.bin"));
+ SD.files.at("/am1-owner.bin")->bytes[3]^=1;
+ assert(openArchive(box,epoch)==ArchiveAccess::Locked);
+ SD.files.clear();
  // Migration retains old audio/index, current draft, volume, listened flags and dates.
  am1::Experience old;old.reset(0,am1::Ready,0);LegacyStorage legacy;assert(legacy.begin(old));
  for(int id=100;id<124;id++)append(old,id);
  old.volumePercent=75;old.record(0);char draft[64];am1store::pathFor(old.draft()->message.id,draft,sizeof(draft));assert(old.finishRecording(1000,draft,1000));assert(legacy.save(old));
  auto original0=SD.files["/am1-box/state0.bin"]->bytes,original1=SD.files["/am1-box/state1.bin"]->bytes;
+ assert(openArchive(box,epoch)==ArchiveAccess::Legacy && !SD.exists("/am1-owner.bin"));
  Storage interrupted;am1::Experience partial;writeBudget=0;assert(!interrupted.begin(partial) && !SD.exists("/am1-box/card-store.ready"));writeBudget=-1;
  Storage store;am1::Experience d;assert(store.begin(d));assert(d.count==24 && d.volumePercent==75 && d.draft()->state==am1::DraftReady);
  assert(SD.files["/am1-box/state0.bin"]->bytes==original0 && SD.files["/am1-box/state1.bin"]->bytes==original1);
@@ -22,7 +43,11 @@ int main(){
  for(int row=d.count-1;row>=0;row--){auto m=d.historyAt(0,row);assert(m && m->id==(row<2000?2124-row:123-(row-2000)));}
  writeBudget=2;assert(!store.heard(2124) && d.unread()==2024);writeBudget=-1;
  assert(store.heard(2124));assert(d.unread()==2023);
+ // A missing marker must not replay the stale 24-message legacy index.
+ const auto catalog=SD.files["/am1-box/history.bin"]->bytes;
+ assert(SD.remove("/am1-box/card-store.ready"));
  Storage reboot;am1::Experience r;assert(reboot.begin(r));assert(r.count==2024 && r.unread()==2023 && r.historyAt(0,0)->listened);
+ assert(SD.exists("/am1-box/card-store.ready") && SD.files["/am1-box/history.bin"]->bytes==catalog);
  assert(r.draft()->state==am1::DraftReady && r.volumePercent==75);
  assert(sizeof(Storage)<40000 && sizeof(am1::Experience)<5000); // No growth with history length.
  // Physical capacity, not history count, is the admission limit.
@@ -51,5 +76,10 @@ int main(){
  SD.files["/am1-box/card0.bin"]->bytes=checkpoint0;SD.files["/am1-box/card1.bin"]->bytes=checkpoint1;
  // Catalog corruption cannot silently reset or truncate history.
  SD.files["/am1-box/history.bin"]->bytes[4]^=1;Storage broken;am1::Experience b;assert(!broken.begin(b));
+ auto damaged=SD.files["/am1-box/history.bin"]->bytes;
+ assert(SD.remove("/am1-box/card-store.ready"));
+ Storage unreadable;assert(!unreadable.begin(b) && !SD.exists("/am1-box/card-store.ready"));
+ assert(SD.remove("/am1-box/card0.bin") && SD.remove("/am1-box/card1.bin"));
+ Storage orphan;assert(!orphan.begin(b) && SD.files["/am1-box/history.bin"]->bytes==damaged);
  std::cout<<"SD history: legacy migration, 2026 messages, paging, reboot, free-space limit and torn-write recovery passed\n";
 }

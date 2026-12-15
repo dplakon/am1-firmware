@@ -21,6 +21,7 @@ inline void logRollback(const char* event, const FirmwareUpdateRecord& record, u
 // Main task only. One NVS put commits the entire record.
 class FirmwareUpdateStore {
   FirmwareUpdateRecord current;
+  bool recordReadable=true;
   const bool logStagingWrites;
   static constexpr const char* storageNamespace = "am1-ota";
   static constexpr const char* recordKey = "record";
@@ -39,6 +40,7 @@ class FirmwareUpdateStore {
   }
 
   bool saveStep(const FirmwareUpdateRecord& next, uint32_t sequence, const char* reason) {
+    if(!recordReadable)return false;
     // A manifest request can fail before the server identifies a sequence.
     if ((!sequence && next.updateState != UpdateState::Failed) || sequence > INT32_MAX) return false;
     if (isReleaseSequenceBlocked(current, sequence) && next.updateState != UpdateState::Failed) return false;
@@ -62,20 +64,33 @@ public:
   explicit FirmwareUpdateStore(bool logStagingWrites = true) : logStagingWrites(logStagingWrites) {}
   const FirmwareUpdateRecord& record() const { return current; }
 
+  bool readable() const {return recordReadable;}
   void load() {
     current = {};
     Preferences storage;
-    if (!storage.begin(storageNamespace, true)) return;
-    UpdateRecordBlob bytes;
-    if (storage.getBytesLength(recordKey) == sizeof(bytes))
-      current = decodeUpdateRecord(bytes, storage.getBytes(recordKey, bytes, sizeof(bytes)));
+    // Opening read/write creates the namespace on a genuinely fresh Box.
+    // Preserve a malformed record for service instead of losing suppression.
+    recordReadable=storage.begin(storageNamespace,false);
+    if(recordReadable && storage.isKey(recordKey)) {
+      UpdateRecordBlob bytes{}, canonical{};
+      const auto length=storage.getBytes(recordKey,bytes,sizeof(bytes));
+      current=decodeUpdateRecord(bytes,length);
+      recordReadable=length==sizeof(bytes) && encodeUpdateRecord(current,canonical)
+                     && !memcmp(bytes,canonical,sizeof(bytes));
+    }
     storage.end();
+    if(!recordReadable){
+      current.updateState=UpdateState::Failed;
+      current.lastTrialBootFailedSequence=INT32_MAX;
+      strcpy(current.lastUpdateError,"update_record_unreadable");
+    }
   }
 
   // A bootloader transition is already fact. Publish it to health and F2 even
   // if NVS is unavailable; the previous trial marker permits recovery on boot.
   void applyBootRecord(const FirmwareUpdateRecord& next, uint32_t sequence, const char* reason,
                        const char* requestId = "") {
+    if(!recordReadable)return;
     current = next;
     if (save(next)) return;
     if (!current.lastUpdateError[0]) strcpy(current.lastUpdateError, "record_write_failed");

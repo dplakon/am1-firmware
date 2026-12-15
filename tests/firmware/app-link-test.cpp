@@ -5,10 +5,12 @@
 #include <map>
 #include <set>
 #include <string>
+#include <vector>
 
 #include <CapturedSerial.h>
 
 #include "../../AppLinkUI.h"
+#include "../../ArchiveBinding.h"
 #include "../../DisplayCanvas.h"
 
 using namespace am1app;
@@ -48,9 +50,11 @@ void observeOperationalSync(am1::TrialSyncObservation observation) {
   syncResults[observation.requestId] = observation.evidence;
 }
 
+bool contactsUsable=true;
+bool applyTestContacts(const Allowlist&){return contactsUsable;}
 struct Box {
   am1::FirmwareUpdateRecord update;
-  AppLink client{update, observeOperationalSync};
+  AppLink client{update, observeOperationalSync, applyTestContacts};
   uint32_t now=0;
   time_t epoch=0;
   bool mounted=true,storageReady=true,allowed=true;
@@ -387,6 +391,80 @@ void withholdAckAndKeepPreviousAllowlist() {
   Box recoveredEmpty(false);
   assert(recoveredEmpty.client.messageAllowlist() && !recoveredEmpty.client.findAllowlistedBox(bensBox));
   assertHealth(b.exchange(Route::Health,response(204)),13,"ok","ok");
+  b.now+=kSnapshotMs;
+  b.exchange(Route::Health,response(204));
+  const auto committed=SD.files.at(snapshotFiles[0])->bytes;
+  b.exchange(Route::Snapshot,response(200,snapshot));
+  assert(b.frame().state==LinkState::attention && !b.client.findAllowlistedBox(bensBox));
+  for (auto path:snapshotFiles) assert(committed==SD.files.at(path)->bytes);
+  Box afterStale(false);
+  assert(afterStale.client.messageAllowlist() && !afterStale.client.findAllowlistedBox(bensBox));
+}
+
+// The previous release already stored these two assignment snapshots, but had
+// no archive owner marker. Boot with storage closed just as setup() does.
+void installedCardUpgrade() {
+  using am1::ArchiveAccess;
+  Box old;
+  old.link();
+  Storage original;
+  am1::Experience state;
+  assert(original.begin(state));
+  state.record(20);
+  char path[64];
+  am1store::pathFor(state.draft()->message.id,path,sizeof(path));
+  std::vector<uint8_t> audio(44+2*7200,0x43);
+  am1wav::header(audio.data(),8000,7200);
+  File f=SD.open(path,FILE_WRITE);
+  assert(f.write(audio.data(),audio.size())==audio.size());
+  f.close();
+  assert(state.finishRecording(900,path,930) && original.save(state));
+  old.exchange(Route::Snapshot,response(200,snapshot));
+  assert(!SD.exists("/am1-owner.bin"));
+  const auto savedPairing=appNvs.at("operational");
+  AppLink upgrade(old.update);
+  upgrade.begin(chip,device,false);
+  auto& mirror=SD.files.at(snapshotFiles[1])->bytes;
+  const auto saved=mirror;
+  mirror.back()^=1;
+  assert(upgrade.openAssignedArchive()==ArchiveAccess::Legacy && mirror!=saved);
+  mirror=saved;
+  memcpy(mirror.data()+48,bensBox,36);
+  am1wav::put32(mirror.data()+88,am1store::crc(mirror.data(),88));
+  assert(upgrade.openAssignedArchive()==ArchiveAccess::Legacy);
+  mirror=saved;
+  AppLink otherBox(old.update);
+  otherBox.begin(chip,bensBox,false);
+  assert(otherBox.openAssignedArchive()==ArchiveAccess::Legacy);
+  assert(!SD.exists("/am1-owner.bin"));
+  SD.mkdir("/am1-v2");
+  assert(upgrade.openAssignedArchive()==ArchiveAccess::Legacy);
+  SD.remove("/am1-v2");
+  SD.failRename=true;
+  assert(upgrade.openAssignedArchive()==ArchiveAccess::Locked && !SD.exists("/am1-owner.bin"));
+  SD.failRename=false;
+  assert(upgrade.openAssignedArchive()==ArchiveAccess::Ready);
+  Storage restored;
+  am1::Experience next;
+  assert(restored.begin(next) && next.draft()->state==am1::DraftReady);
+  assert(!strcmp(next.draft()->message.path,path));
+  std::vector<uint8_t> readback(audio.size());
+  assert(SD.open(path,FILE_READ).read(readback.data(),readback.size())==readback.size());
+  am1wav::Info info;
+  assert(readback==audio && am1wav::parse(readback.data(),44,readback.size(),info));
+  next.play(1000);
+  assert(next.playback==am1::Playing);
+  next.stop();
+  next.record(2000);
+  char newPath[64];
+  am1store::pathFor(next.draft()->message.id,newPath,sizeof(newPath));
+  assert(strcmp(newPath,path));
+  f=SD.open(newPath,FILE_WRITE);
+  assert(f.write(audio.data(),audio.size())==audio.size());
+  f.close();
+  assert(next.finishRecording(900,newPath,2900) && restored.save(next));
+  assert(upgrade.openAssignedArchive()==ArchiveAccess::Ready && appNvs.at("operational")==savedPairing);
+  assert(SD.exists(path));
 }
 
 void durableConfigAndCheckIn() {
@@ -417,9 +495,22 @@ void durableConfigAndCheckIn() {
   assertHealth(reboot.exchange(Route::Health,response(204)),0,"ok","ok");
   reboot.exchange(Route::Snapshot,response(200,snapshot));
   reboot.exchange(Route::Ack,response(204));
+  using am1::ArchiveAccess;
+  const string firstEpoch=reboot.client.assignment();
+  SD.mkdir("/am1-box");
+  assert(reboot.client.openAssignedArchive()==ArchiveAccess::Ready);
+  const auto marker=SD.files.at("/am1-owner.bin")->bytes;
+  assert(reboot.client.openAssignedArchive()==ArchiveAccess::Ready);
+  AppLink other(reboot.update);
+  other.begin(chip,bensBox,false);
+  assert(other.openAssignedArchive()==ArchiveAccess::Locked);
   reboot.exchange(Route::Health,response(401,errorBody("unauthenticated")));
+  assert(reboot.client.openAssignedArchive()==ArchiveAccess::Locked);
   assert(!appNvs.count("operational") && !reboot.client.hasAppliedAllowlist() && !reboot.client.messageAllowlist());
   reboot.link();
+  assert(firstEpoch!=reboot.client.assignment());
+  assert(reboot.client.openAssignedArchive()==ArchiveAccess::Locked);
+  assert(SD.files.at("/am1-owner.bin")->bytes==marker);
   reboot.exchange(Route::Snapshot,response(200,"null")); // prior assignment's version cannot be re-ACKed
   assert(!reboot.client.findAllowlistedBox(bensBox));
   assertHealth(reboot.exchange(Route::Health,response(204)),0,"ok","ok");
@@ -598,7 +689,20 @@ void firmwareHealthAndSyncEvidence() {
   assert(result(offline.exchange(Route::Health,response(200,"login","Content-Type: text/html\r\n")))==Evidence::ServerRejected);
   Box partial; partial.link();
   assert(result(partial.exchange(Route::Snapshot,"HTTP/1.1 200 OK\r\nContent-Length: 16\r\n\r\n{"))==Evidence::Inconclusive);
-  assert(result(partial.exchange(Route::Health,response(201)))==Evidence::Succeeded);
+  assert(result(partial.exchange(Route::Health,response(201)))==Evidence::Inconclusive);
+  contactsUsable=false;
+  Box full; full.link();
+  assert(result(full.exchange(Route::Snapshot,response(200,snapshot)))==Evidence::Inconclusive);
+  assertHealth(full.exchange(Route::Health,response(204)),0,"ok","degraded");
+  Box fullAgain(false);
+  assert(fullAgain.frame().state==LinkState::attention);
+  fullAgain.exchange(Route::Snapshot,response(200,snapshot));
+  assertHealth(fullAgain.exchange(Route::Health,response(204)),0,"ok","degraded");
+  contactsUsable=true;
+  Box repaired(false);
+  repaired.exchange(Route::Ack,response(204));
+  Box malformed; malformed.link();
+  assert(result(malformed.exchange(Route::Snapshot,response(200,"{}")))==Evidence::Inconclusive);
 
   Box interrupted; interrupted.link();
   const size_t completed = scripted::requests.size();
@@ -737,6 +841,7 @@ int main(int argc,char** argv) {
   resumePendingPickup();
   pickupFailuresAndReplacement();
   credentialPersistence();
+  installedCardUpgrade();
   durableConfigAndCheckIn();
   migrateLegacySnapshotOnBoot();
   withholdAckAndKeepPreviousAllowlist();
@@ -747,8 +852,9 @@ int main(int argc,char** argv) {
   protocolBoundaries();
   firmwareHealthAndSyncEvidence();
   for (auto& secret:{pickupToken,operational,discarded}) assert(Serial.lines.find(secret)==string::npos);
+  assert(Serial.lines.find("B-7H3A-92GF")==string::npos);
   for (auto evidence:{"server-error-id","server-echo","credential_save_failed","app_routes_disabled","health_sent",
-                      "snapshot_acked","dependency_unavailable","app_timeout","[AM1APP bench]"}) {
+                      "snapshot_acked","dependency_unavailable","app_timeout"}) {
     assert(Serial.lines.find(evidence)!=string::npos);
   }
   printf("AM-1 app link and check-in passed (%zu scripted requests checked, 8 frame states in 2 views)\n",wireIds.size());

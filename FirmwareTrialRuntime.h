@@ -50,11 +50,11 @@ public:
   explicit FirmwareTrialRuntime(uint32_t sequence = firmwareReleaseSequence) : runningSequence(sequence) {}
   FirmwareUpdateStore updates{false}; // F4 logs each staging transition with request and release IDs.
 
-  void begin(RunningImageState state, bool previousTrialInvalidated) {
+  void begin(RunningImageState state, bool previousTrialInvalidated, bool preparedOnly=false) {
     image = state;
     updates.load();
     const auto& saved = updates.record();
-    const auto next = reconcileTrialBoot(saved, runningSequence, state, previousTrialInvalidated);
+    const auto next = reconcileTrialBoot(saved, runningSequence, state, previousTrialInvalidated, preparedOnly);
     const uint32_t previousTrial = saved.trialSequence;
     if (previousTrial != next.trialSequence) {
       const char* reason = next.updateState == UpdateState::RolledBack ? next.lastUpdateError : "boot_reconciliation";
@@ -67,9 +67,19 @@ public:
 
   bool pendingVerification() const { return image == RunningImageState::PendingVerification; }
 
+  bool blocksNewCapture(uint64_t now) const {
+    return pendingVerification() && now >= trialWindowMilliseconds;
+  }
+  bool mustFinishCapture(uint64_t now) const {
+    return pendingVerification() && now >= trialWindowMilliseconds + trialBusyGraceMilliseconds;
+  }
+
   void service(uint64_t now, bool wifiConnected, TrialSyncObservation observation,
                bool audioOrCardBusy, bool usbExportMounted) {
     if (!pendingVerification()) return;
+    // A broken retry record cannot establish which trial was staged. Preserve
+    // the original bytes and use the usual bounded rollback and USB rules.
+    if (!updates.readable()) observation.evidence=TrialSyncEvidence::Inconclusive;
     if (now < trialWindowMilliseconds && (observation.evidence > syncEvidence ||
         (observation.evidence == syncEvidence && observation.requestId[0]))) {
       syncEvidence = observation.evidence;

@@ -36,7 +36,7 @@ constexpr uint8_t offlineFailuresFor(const FirmwareUpdateRecord& record, uint32_
 }
 
 constexpr bool isReleaseSequenceBlocked(const FirmwareUpdateRecord& record, uint32_t sequence) {
-  return sequence != 0 && (sequence == record.lastTrialBootFailedSequence ||
+  return sequence != 0 && (sequence <= record.lastTrialBootFailedSequence ||
                            offlineFailuresFor(record, sequence) >= maximumOfflineAttempts);
 }
 

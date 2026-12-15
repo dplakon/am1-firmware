@@ -76,7 +76,9 @@ Select the board and partition scheme to match the physical Feather:
 | 8 MB flash / no PSRAM | Adafruit Feather ESP32-S3 No PSRAM | Default (3MB APP/1.5MB SPIFFS) | 3,342,336 | Not applicable |
 | 4 MB flash / 2 MB PSRAM | Adafruit Feather ESP32-S3 2MB PSRAM | Minimal SPIFFS (1.9MB APP with OTA/128KB SPIFFS) | 1,966,080 | QSPI PSRAM |
 
-Both layouts use the stock ESP32 bootloader and two application slots (`app0` and `app1`). A linked, idle Box checks for signed Wi-Fi firmware updates 1–3 minutes after boot, then every 6 hours ± 30 minutes. The active and backup signing-key slots are empty in this build, so offers are rejected with `unknown_signing_key` in the serial log. Both Feathers use the same wiring and store recordings on the SD card.
+Both layouts use the stock ESP32 bootloader and two application slots (`app0` and `app1`). A linked, idle Box checks for signed Wi-Fi firmware updates 1–3 minutes after boot, then every 6 hours ± 30 minutes. The active and backup public keys are registered in `FirmwareSignature.h`. Verify a signed update on a test Box before relying on remote recovery. Both Feathers use the same wiring and store recordings on the SD card.
+
+A pending trial accepts a successful health response (204) or a successfully handled snapshot. An unexpected 2xx or failed snapshot save cannot confirm the image. If still unconfirmed at ten minutes, the Box blocks new recordings. A recording already underway gets up to one additional minute before the loop finishes it through the normal draft save path, then allows rollback.
 
 Shared board settings:
 
@@ -90,11 +92,19 @@ Shared board settings:
 
 The firmware implements its own SD export interface. **USB Firmware MSC On Boot** exposes a different firmware-update interface and must remain disabled.
 
+### First shipment
+
+Use the [family pilot checklist](docs/family-pilot.md) before flashing. The five family units use the existing plaintext NVS layout. The Wi-Fi password and device credentials remain readable in a flash dump. Signed Wi-Fi updates remain enabled. No eFuse provisioning is required. Do not install on units with encrypted storage.
+
 ### Link a new Box
 
 On an unlinked Box, join Wi-Fi, open **Settings → AM-1 app**, and enter the displayed link code in the app. After pickup, the Box uses its operational credential to fetch its config snapshot and to exchange recordings. Manage the Allowlist in the app.
 
-A Box without an AM-1 identity generates a new public UUID and verifies it in hardware-bound NVS. When moving from the legacy relay, it starts a fresh message catalog under `/am1-box/` so a new recipient cannot inherit an old contact’s draft. Old audio remains available for copying from `/am1-net/` on the SD card. Relay identities, contacts and server queues are not imported. The existing Wi-Fi settings can be reused.
+A new Box generates a public UUID. After linking, it binds the installed card to that UUID and the current pairing in `/am1-owner.bin`. An update reopens a matching archive in place. For cards from the preceding firmware, the Box checks both saved configuration snapshots against the Box UUID and pairing ID in NVS before writing the ownership marker. Both copies must agree and pass their integrity checks. This identifies the archive by its saved configuration. Older WAV files have no individual ownership tags.
+
+If the evidence is missing, damaged or belongs to a different assignment, the archive stays closed to playback and USB export. A recognized revocation also locks it. The recordings on the physical card remain unencrypted.
+
+To start over with the card installed, open **Settings > Disk > Erase & set up again**. Play cancels. Holding the physical Record button for three seconds confirms erasure of **all files on the card**, the saved Wi-Fi network and the local pairing. Keep the Box powered. Cards that decline the hardware erase command are overwritten sector by sector and can take substantially longer. After a successful erase the Box formats the card, restarts with a new public UUID and can be linked again. An interruption during card erasure requires fresh confirmation at startup. If only setup cleanup remains, startup finishes it. The installed firmware and OTA retry history survive a reset. Remove the old registration from the app separately.
 
 ## Using the box
 
@@ -129,7 +139,7 @@ The card is advertised as write-protected, and USB write requests are rejected. 
 
 During export, audio, message transfers, notifications, sleep, SD writes and display refresh are paused. The TFT and SD share SPI, so the screen stays static to prevent bus collisions. Eject disables further reads; the app remains paused until Done. Exit waits for any in-flight read before resuming app or display access. Clicking Done during a copy can interrupt that copy, so eject first. When battery-powered, disconnecting the cable also leaves the box paused until Done.
 
-An SD card with a damaged app index can still be exported for file recovery. See the [USB screen preview](docs/usb-drive-preview.png).
+USB export requires a linked Box with a verified archive and working storage. Use a separate reader for damaged cards. See the [USB screen preview](docs/usb-drive-preview.png).
 
 ## Storage and recovery
 
@@ -150,6 +160,8 @@ Files under `/am1-box/`:
 | `*.wav.date` | Checksummed send/receipt date; unavailable dates are not invented |
 | `*.wav.heard` | Durable heard receipt |
 | `*.wav.deleted` | Durable deletion receipt, also preventing duplicate re-download |
+
+Initial migration builds `history.tmp` before publishing the catalog. When the marker is missing, the Box validates existing checkpoints and scans committed records before restoring it. A catalog with no valid checkpoint requires manual recovery. Back up the entire card before repair.
 
 An uncommitted partial catalog tail is ignored and overwritten on retry. Receive acknowledgements follow verified storage commits. A failed checkpoint save blocks further storage changes until restart. Corrupt committed catalog data or two corrupt checkpoints produce an error instead of silently clearing history.
 
@@ -220,11 +232,15 @@ target=adafruit_feather_esp32s3_8mb_nopsram
 Compile and check the application image against the 85% slot limit.
 
 ```sh
-arduino-cli compile --fqbn "$fqbn" --build-path "build/$target" .
+arduino-cli compile --build-property 'compiler.c.elf.extra_flags=-Wl,--wrap=nvs_flash_init' --fqbn "$fqbn" --build-path "build/$target" .
 python3 tools/check-firmware-size.py "build/$target/am1-firmware.ino.bin" "$target"
 ```
 
+The linker option routes core initialization through `NvsStartup.h`. Boot stops on initialization errors without automatically formatting NVS.
+
 The default release is `r6`, sequence `1`. To stamp a build, add a compile option such as `--build-property 'compiler.cpp.extra_flags=-DAM1_FIRMWARE_RELEASE_SEQUENCE=2 -DAM1_FIRMWARE_RELEASE_VERSION="r6.1"'`. The sequence must be an integer from 1 through 2147483647. The version must be 1–32 characters from `[0-9A-Za-z._-]`.
+
+For that stamped build, also pass `--version r6.1 --sequence 2` to the checker. It checks the expected target, version and sequence against a single embedded image stamp. This detects packaging mistakes. Signature verification remains a separate step.
 
 ### One-time USB move to the OTA layout
 
@@ -256,7 +272,7 @@ The display suite also checks the empty sleep animation at several poses, its 12
 
 ### Signed firmware verification
 
-The native signature suite links OpenSSL 3 (`/opt/homebrew/opt/openssl@3` on Apple Silicon). Its TEST ONLY fixture signs the seven lines in `tests/firmware/fixtures/TEST-ONLY-firmware-release/manifest.txt`, including the final LF. The matching 8,193-byte image has byte `i % 251` at offset `i`. The Box uses the ESP32 core's mbedTLS. Its production key table in `FirmwareSignature.h` is empty, so a valid manifest currently returns `UnknownKeyId`.
+The native signature suite links OpenSSL 3 (`/opt/homebrew/opt/openssl@3` on Apple Silicon). Its TEST ONLY fixture signs the seven lines in `tests/firmware/fixtures/TEST-ONLY-firmware-release/manifest.txt`, including the final LF. The matching 8,193-byte image has byte `i % 251` at offset `i`. The Box uses the ESP32 core's mbedTLS. The production key table excludes the fixture key.
 
 For the F6 bench measurement, use the fixture bytes and inject its public point as `testKeys` for one verification on an idle Box. Capture both internal-heap readings before printing. The two measurements show how much free memory and contiguous space remain after the verifier releases its mbedTLS contexts.
 
@@ -300,13 +316,13 @@ The link screen appears on the idle home screen after eight seconds without inpu
 
 After pickup, the Box verifies its operational credential in NVS, fetches config immediately and polls again every 30 seconds. Before acknowledging a version, it parses the allowlist and verifies the complete snapshot in two checksummed files under `/am1-box/`. The response limit is 8 KiB. An allowlist fits up to 16 people and 16 Box UUIDs total. Display names fit 24 UTF-8 bytes, matching the contact name buffer, and user IDs fit 64 bytes. If parsing fails, the Box keeps its last good allowlist, reports degraded health and retries the fetch.
 
-On boot the Box rebuilds the lookup from the verified snapshot for its current assignment and re-ACKs the saved version. An older snapshot triggers a fresh fetch before the Box can ACK, even when the config version stays the same. The Box looks up message recipients and senders by the snapshot’s user ID. An applied empty list approves nobody. A linked Box sends health every ten seconds while idle, online and synchronized to UTC. Health includes the last acknowledged version and a storage band of `ok`, `low`, `full`, `missing` or `error`. Recording, playback, Wi-Fi setup, USB export and message transfers can delay check-in.
+On boot the Box rebuilds the lookup from the verified snapshot for its current assignment. It acknowledges a version only after all contacts fit and are saved. A skipped contact or failed save degrades health and withholds the ACK. A lower version for the same assignment is rejected. Same-version refreshes can change linked Boxes. A legacy snapshot without the current allowlist format triggers a fresh fetch before the Box can ACK, even when the config version stays the same. The Box looks up message recipients and senders by the snapshot’s user ID. An applied empty list approves nobody. A linked Box sends health every ten seconds while idle, online and synchronized to UTC. Health includes the last acknowledged version and a storage band of `ok`, `low`, `full`, `missing` or `error`. Recording, playback, Wi-Fi setup, USB export and message transfers can delay check-in.
 
-At 115200 baud, each app exchange prints an `[AM1APP]` line with its route, status, request IDs, attempt and retry delay. A separate USB bench line prints the issued link code and Box number. Operational credentials and pickup tokens never appear in Serial or on SD. A redirect or login page produces `app_unreachable_protected`. An empty 404 produces `app_routes_disabled`. Both pause app requests for five minutes.
+At 115200 baud, each app exchange prints an `[AM1APP]` line with its route, status, request IDs, attempt and retry delay. Read the link code on the display. Serial logs omit it in all builds. Operational credentials and pickup tokens never appear in Serial or on SD. A redirect or login page produces `app_unreachable_protected`. An empty 404 produces `app_routes_disabled`. Both pause app requests for five minutes.
 
 ### Serial controls and diagnostics
 
-Open Serial Monitor at **115200 baud**. These commands help test without the physical controls:
+Shipping builds ignore serial input. For a dedicated bench build only, add `-DAM1_BENCH_CONTROLS=1` to `compiler.cpp.extra_flags` and open Serial Monitor at **115200 baud**. Only bench builds accept these commands.
 
 | Key | Action |
 | --- | --- |
@@ -318,7 +334,7 @@ Open Serial Monitor at **115200 baud**. These commands help test without the phy
 | `s` | SD diagnostics when audio/transfers are stopped |
 | `?` | Help |
 
-During USB export, only `k` acts on serial input. Boot logs report SD mount attempts, saved-state readiness, free internal memory and the public Box UUID; do not post private configuration files with diagnostics.
+During USB export on a bench build, only `k` acts on serial input. Boot logs report SD mount attempts, saved-state readiness, free internal memory and the public Box UUID; do not post private configuration files with diagnostics.
 
 If startup restarts, capture the `[BOOT]` lines at 115200 baud. They identify Wi-Fi, identity, clock and contact initialization, along with free RAM, the largest free block and task stack low-water bytes. The reset reason and previous boot stage are printed after the SD status so a native-USB disconnect does not hide where the previous boot stopped. A successful boot ends with `[BOOT] ready`. An SD mount that succeeds at 1 MHz after a failed 4 MHz attempt uses the existing fallback; it is not a reason to format the card.
 
