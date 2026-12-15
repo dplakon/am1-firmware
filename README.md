@@ -100,7 +100,11 @@ Use the [family pilot checklist](docs/family-pilot.md) before flashing. The five
 
 On an unlinked Box, join Wi-Fi, open **Settings → AM-1 app**, and enter the displayed link code in the app. After pickup, the Box uses its operational credential to fetch its config snapshot and to exchange recordings. Manage the Allowlist in the app.
 
-A new Box generates a public UUID. Use a clean dedicated SD card. After linking, the firmware binds the card to the UUID and the current assignment in `/am1-owner.bin`. It refuses to adopt an unbound AM-1 archive or an archive belonging to another assignment. A recognized revocation restarts the Box and locks the old archive. Access control on the Box cannot protect unencrypted WAV files from someone who removes the card.
+A new Box generates a public UUID. After linking, it binds the installed card to that UUID and the current pairing in `/am1-owner.bin`. An update reopens a matching archive in place. For cards from the preceding firmware, the Box checks both saved configuration snapshots against the Box UUID and pairing ID in NVS before writing the ownership marker. Both copies must agree and pass their integrity checks. This identifies the archive by its saved configuration. Older WAV files have no individual ownership tags.
+
+If the evidence is missing, damaged or belongs to a different assignment, the archive stays closed to playback and USB export. A recognized revocation also locks it. The recordings on the physical card remain unencrypted.
+
+To start over with the card installed, open **Settings > Disk > Erase & set up again**. Play cancels. Holding the physical Record button for three seconds confirms erasure of **all files on the card**, the saved Wi-Fi network and the local pairing. Keep the Box powered. Cards that decline the hardware erase command are overwritten sector by sector and can take substantially longer. After a successful erase the Box formats the card, restarts with a new public UUID and can be linked again. An interruption during card erasure requires fresh confirmation at startup. If only setup cleanup remains, startup finishes it. The installed firmware and OTA retry history survive a reset. Remove the old registration from the app separately.
 
 ## Using the box
 

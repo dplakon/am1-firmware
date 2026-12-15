@@ -23,15 +23,15 @@ arduino-cli compile --jobs 4 --fqbn "$fqbn" \
 python3 tools/flash-test-box.py ../family4
 ```
 
-The last command checks the default release identity, application size, partition layout and attached board without writing. Only after review, add `--upload` to upload the 4 MB build. This replaces firmware and boot selection while retaining NVS. Use a fresh FAT32 SD card. Archives from earlier firmware lack the assignment marker and will be locked.
+The last command checks the default release identity, application size, partition layout and attached board without writing. Only after review, add `--upload` to upload the 4 MB build. This replaces firmware and boot selection while retaining NVS. Leave the paired FAT32 card installed. On the preceding firmware, sync contacts, save a short recording and leave a draft before the update. Record the Box UUID. Use disposable test data for the separate reset test.
 
 ## After updating
 
-1. Repeat the baseline checks. Confirm pairing, contact names and the display-only link code. Check that serial input cannot operate the controls.
+1. Repeat the baseline checks. Confirm the same UUID, saved Wi-Fi, pairing and contact names. Play the old recording and draft, record again on the same card, then reboot and verify persistence. Check that serial input cannot operate the controls.
 2. Record offline. Reboot with a draft and confirm preview still works. Reconnect and exchange audio both ways. Interrupt a send and retry. Verify one received copy, correct sender, timestamps and alerts.
 3. Eject USB and press Done. Check messaging resumes. Verify a signed update on one pilot device, then test a deliberately unconfirmed trial and rollback. Check that a late recording survives and USB export defers reboot until eject.
-4. Revoke the test pairing online. Verify that the old archive and USB export are inaccessible after reboot and relinking. Confirm a fresh card works.
-5. Remove test registrations before the final clean reset. Clearing flash changes the public UUID. Replace or sanitize the SD card separately. Check that no test network, contacts or recordings remain.
+4. Revoke the test pairing online. Verify that the old archive and USB export are inaccessible after reboot and relinking. Check that the warning leads to Settings > Disk and that canceling the reset preserves the card.
+5. On the disposable test archive choose **Settings > Disk > Erase & set up again** and hold Record for three seconds. Check for a new UUID and fresh Wi-Fi and pairing setup. Relink, test recording and USB export, and verify the old files are gone. Check interruption during card erasure prompts before retrying. Remove test registrations from the app.
 
 Stop shipment for a reproducible responsiveness regression, lost or duplicated audio, a reset, failed recovery or exposure of a previous assignment. A failed trial suppresses its sequence and lower sequences. A damaged OTA record pauses installation until serviced.
 

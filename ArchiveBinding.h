@@ -6,7 +6,8 @@
 // Publish before creating the archive. Never replace a damaged or foreign marker.
 namespace am1 {
 enum class ArchiveAccess { Locked, Legacy, Ready };
-inline ArchiveAccess openArchive(const char* box,const char* epoch) {
+template<typename CheckLegacy>
+inline ArchiveAccess openArchive(const char* box,const char* epoch,CheckLegacy checkLegacy) {
   constexpr auto marker="/am1-owner.bin";
   constexpr auto staging="/am1-owner.tmp";
   if(!validUUID(box) || !validUUID(epoch))return ArchiveAccess::Locked;
@@ -21,7 +22,10 @@ inline ArchiveAccess openArchive(const char* box,const char* epoch) {
   };
   if(SD.exists("/am1-revoked.bin"))return ArchiveAccess::Locked;
   if(SD.exists(marker))return matches(marker)?ArchiveAccess::Ready:ArchiveAccess::Locked;
-  if(SD.exists("/am1-box") || SD.exists("/am1-net") || SD.exists("/am1-v2"))return ArchiveAccess::Legacy;
+  // Older layouts have no assignment evidence. Only the paired snapshot format
+  // in /am1-box can identify a pre-marker archive.
+  if (SD.exists("/am1-net") || SD.exists("/am1-v2")) return ArchiveAccess::Legacy;
+  if (SD.exists("/am1-box") && !checkLegacy()) return ArchiveAccess::Legacy;
   File f=SD.open(staging,FILE_WRITE);
   if(!f)return ArchiveAccess::Locked;
   bool wrote=f.write(expected,sizeof(expected))==sizeof(expected);

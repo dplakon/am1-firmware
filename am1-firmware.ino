@@ -8,7 +8,7 @@
 #include <Adafruit_ILI9341.h>
 #include <Adafruit_seesaw.h>
 #include "DeviceIdentity.h"
-#include "ArchiveBinding.h"
+#include "BoxReset.h"
 #include "NvsStartup.h"
 #include <time.h>
 #include <esp_heap_caps.h>
@@ -221,12 +221,48 @@ void serviceUSB(uint32_t now){
 #endif
   if(done)leaveUSB();
 }
+bool eraseInstalledCard();
+
+void confirmBoxReset(bool interrupted){
+  ScreenStyle screen(tft);
+  screen.start("FACTORY RESET",false);
+  screen.sub(interrupted ? "Reset incomplete" : "Erase entire SD card?",48);
+  screen.sub("All files, Wi-Fi and pairing will be lost.",91);
+  screen.sub("Hold Record 3 seconds to erase.",146);
+  if(!interrupted)screen.footer("","","CANCEL");
+  am1::ResetConfirmation confirmation;
+  const uint32_t opened=millis();
+  while(!confirmation.confirmed(digitalRead(board::record)==LOW,millis())){
+    if(!interrupted && (digitalRead(board::play)==LOW || millis()-opened>=30000))return;
+    delay(10);
+  }
+  screen.start("FACTORY RESET",false);
+  screen.sub("Erasing. Keep power on.",86);
+  if(!am1::BoxReset::eraseCard(eraseInstalledCard)){
+    Serial.println("[RESET] Card reset incomplete");
+  }else if(!am1::BoxReset::finishSetup()){
+    Serial.println("[RESET] Setup cleanup incomplete");
+  }
+  ESP.restart(); // A failed or interrupted erase prompts again before any archive or network access.
+}
+
 void dialPressAction(uint32_t now){
   hushAlert(now);
   if(uploader.busy()){device.wake(now);return;}
   if(routeContacts('k',0,now) || routeWiFi('k',0,now))return;
   inbox.suspend(now);
   device.click(now);
+  if(device.view==am1::ResetWarning){
+    device.view=am1::DiskMenu;
+    if(firmwareTrial.pendingVerification() || recorder.active() || inbox.busy() || usbDrive.mounted()){
+      device.notify("Try reset when idle",now);
+      return;
+    }
+    confirmBoxReset(false);
+    device.wake(millis());
+    displayRow=240;
+    return;
+  }
   if(device.usbRequested){mountUSB(now);return;}
   if(device.view==am1::WiFiSettings)wifi.model.open();
   if(device.view==am1::ContactSettings)contactRow=0;
@@ -458,8 +494,8 @@ bool applyContacts(const am1app::Allowlist& list){
 void openAssignedStorage(){
   if(!player.cardOK){device.health=am1::Missing;device.notify("SD mount failed",millis());return;}
   if(!appLink.operational()){storage.error="Link Box first";return;}
-  if(am1::openArchive(identity.uuid,appLink.assignment())!=am1::ArchiveAccess::Ready){
-    storage.error="Use fresh SD card";
+  if(appLink.openAssignedArchive()!=am1::ArchiveAccess::Ready){
+    storage.error="SD locked. See Disk";
     device.notify(storage.error,millis());
     return;
   }
@@ -493,6 +529,13 @@ void setup(){
     if(running && esp_ota_get_state_partition(running,&state)==ESP_OK && state==ESP_OTA_IMG_PENDING_VERIFY)
       esp_ota_mark_app_invalid_rollback_and_reboot();
     startupError("Storage error","Check NVS. Service required. Do not erase flash.");
+  }
+  const auto resetStage=am1::BoxReset::stage();
+  if(resetStage==am1::ResetStage::Unavailable) startupError("Reset state error","Check internal storage.");
+  if(resetStage==am1::ResetStage::ErasingCard) confirmBoxReset(true);
+  if(resetStage==am1::ResetStage::ClearingSetup){
+    if(!am1::BoxReset::finishSetup()) startupError("Reset incomplete","Restart to retry setup cleanup.");
+    ESP.restart();
   }
   beginFirmwareTrial();
   firmwareUpdater.begin(millis());

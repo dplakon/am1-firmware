@@ -39,5 +39,10 @@ public:
     (*current)[key].assign(static_cast<const char*>(bytes),size);
     return size;
   }
+  bool clear() {
+    if (!current || !writeOK || !removeOK) return false;
+    current->clear();
+    return true;
+  }
   void end() { current=nullptr; }
 };

@@ -1,5 +1,6 @@
 #pragma once
 #include "AppCredentials.h"
+#include "ArchiveBinding.h"
 #include "AppHTTP.h"
 #include "AppSnapshotStore.h"
 #include "FirmwareTrialBoot.h"
@@ -362,6 +363,12 @@ public:
     }
   }
   const char* assignment() const { return operational() ? credentials.binding() : ""; }
+  am1::ArchiveAccess openAssignedArchive() {
+    if (!operational() || busy()) return am1::ArchiveAccess::Locked;
+    return am1::openArchive(uuid,assignment(),[&] {
+      return AppSnapshotStore::confirmsAssignment(uuid,assignment(),http.idleScratch(),candidate);
+    });
+  }
   void restoreArchive() {
     if(operational() && validUUID(uuid) && !busy()) recoverBeforeFetch(true);
   }

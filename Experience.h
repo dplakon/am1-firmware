@@ -7,7 +7,7 @@
 namespace am1 {
 enum Health { Ready, Offline, Full, Missing, Suspended };
 enum Playback { Idle, Playing, Paused };
-enum View { Contacts, History, SettingsMenu, VolumeEdit, WiFiSettings, DeleteConfirm, ClearConfirm, DiskMenu, USBExport, ContactSettings, AppLinkSettings };
+enum View { Contacts, History, SettingsMenu, VolumeEdit, WiFiSettings, DeleteConfirm, ClearConfirm, DiskMenu, USBExport, ContactSettings, AppLinkSettings, ResetWarning };
 enum DraftState { None, Recording, DraftReady };
 inline int volumeGainMillionths(int percent) {
   int p=std::max(0,std::min(100,percent));return p*p*p;
@@ -110,7 +110,7 @@ struct Experience {
     bool asleep=!awake;wake(now);if(asleep)return;
     if(recording()) {notify("Release to finish",now);return;}
     if(confirmingDeletion()){confirmChoice=std::max(0,std::min(1,confirmChoice+delta));return;}
-    if(view==DiskMenu){diskItem=std::max(0,std::min(2,diskItem+delta));return;}
+    if(view==DiskMenu){diskItem=std::max(0,std::min(3,diskItem+delta));return;}
     if(view==USBExport)return;
     if(view==VolumeEdit) {volumePercent=std::max(0,std::min(100,volumePercent+delta*5));return;}
     if(view==SettingsMenu) {settingsItem=std::max(0,std::min(5,settingsItem+delta));return;}
@@ -137,7 +137,8 @@ struct Experience {
     if(view==USBExport)return;
     if(view==DiskMenu){
       if(diskItem==0){usbRequested=true;return;}
-      if(diskItem==2){view=SettingsMenu;return;}
+      if(diskItem==2){view=ResetWarning;return;}
+      if(diskItem==3){view=SettingsMenu;return;}
       if(!count){notify("History is empty",now);return;}stop();confirmChoice=0;view=ClearConfirm;return;
     }
     if(view==VolumeEdit || view==AppLinkSettings){view=SettingsMenu;return;}

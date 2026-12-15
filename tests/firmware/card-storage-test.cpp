@@ -10,7 +10,9 @@ void append(am1::Experience& d,int id,bool outgoing=false){
 int main(){
  const char* box="11111111-1111-4111-8111-111111111111";
  const char* epoch="22222222-2222-4222-8222-222222222222";
- using am1::openArchive;
+ auto openArchive=[](const char* box,const char* epoch){
+   return am1::openArchive(box,epoch,[]{ return false; });
+ };
  using am1::ArchiveAccess;
  writeBudget=5;
  assert(openArchive(box,epoch)==ArchiveAccess::Locked && !SD.exists("/am1-owner.bin"));
