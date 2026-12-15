@@ -17,15 +17,21 @@ namespace {
 constexpr unsigned sectorsPerWrite=16;
 constexpr size_t blockBytes=sectorsPerWrite*512;
 
+bool sdOK(const char* step,esp_err_t result) {
+  if (result==ESP_OK) return true;
+  Serial.printf("[RESET] %s: %s\n",step,esp_err_to_name(result));
+  return false;
+}
+
 // Some cards decline a whole-card erase. Overwrite every addressable sector
 // on the same card before allowing its raw filesystem to be exported again.
 bool overwriteCard(sdmmc_card_t& card) {
   std::unique_ptr<uint8_t,decltype(&heap_caps_free)> zeros(
       static_cast<uint8_t*>(heap_caps_calloc(1,blockBytes,MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL)),heap_caps_free);
-  if (!zeros) return false;
+  if (!zeros) { Serial.println("[RESET] No SD overwrite buffer"); return false; }
   for (size_t first=0; first<card.csd.capacity;) {
     const size_t count=std::min<size_t>(sectorsPerWrite,card.csd.capacity-first);
-    if (sdmmc_write_sectors(&card,zeros.get(),first,count)!=ESP_OK) return false;
+    if (!sdOK("SD overwrite",sdmmc_write_sectors(&card,zeros.get(),first,count))) return false;
     first+=count;
     if (first%1024==0) delay(1);
   }
@@ -36,25 +42,38 @@ bool eraseAndFormat(sdmmc_host_t& host) {
   // FATFS can contain a 4 KiB sector cache on this core. Keep it off the
   // 8 KiB loop stack and allocate before issuing any destructive command.
   std::unique_ptr<FATFS> fs(new(std::nothrow) FATFS{});
-  if (!fs) return false;
+  if (!fs) { Serial.println("[RESET] No format workspace"); return false; }
   sdmmc_card_t card{};
-  if (sdmmc_card_init(&host,&card)!=ESP_OK || !card.csd.capacity || card.csd.sector_size!=512) return false;
+  if (!sdOK("SD init",sdmmc_card_init(&host,&card))) return false;
+  if (!card.csd.capacity || card.csd.sector_size!=512) {
+    Serial.println("[RESET] Unsupported SD geometry");
+    return false;
+  }
   const auto cid=card.cid;
   // USB export exposes raw sectors, including free space. Erase the complete
   // card before formatting it for its next assignment.
   const auto erase=sdmmc_erase_sectors(&card,0,card.csd.capacity,SDMMC_ERASE_ARG);
-  if (sdmmc_card_init(&host,&card)!=ESP_OK || memcmp(&card.cid,&cid,sizeof(cid))) return false;
-  if (erase!=ESP_OK && !overwriteCard(card)) return false;
+  if (!sdOK("SD reinit after erase",sdmmc_card_init(&host,&card))) return false;
+  if (memcmp(&card.cid,&cid,sizeof(cid))) { Serial.println("[RESET] SD identity changed"); return false; }
+  if (!sdOK("SD erase; using overwrite",erase) && !overwriteCard(card)) return false;
   BYTE drive;
-  if (ff_diskio_get_drive(&drive)!=ESP_OK) return false;
+  if (!sdOK("FatFs drive",ff_diskio_get_drive(&drive))) return false;
   ff_diskio_register_sdmmc(drive,&card);
   const char path[]={char('0'+drive),':',0};
   const MKFS_PARM options={FM_FAT | FM_FAT32,0,0,0,0};
-  BYTE work[512]; // The SD sector size was checked above.
-  bool formatted=f_mkfs(path,&options,work,sizeof(work))==FR_OK && f_mount(fs.get(),path,1)==FR_OK;
+  // FatFs clears FF_MAX_SS bytes when building the partition table, even on
+  // 512-byte media. Its unmounted filesystem already owns a window that size.
+  static_assert(sizeof(fs->win) >= FF_MAX_SS, "Format needs the full FatFs sector window");
+  const FRESULT formatResult=f_mkfs(path,&options,fs->win,sizeof(fs->win));
+  if (formatResult!=FR_OK) Serial.printf("[RESET] SD format failed (%d)\n",int(formatResult));
+  FRESULT mountResult=FR_NOT_READY;
+  if (formatResult==FR_OK) {
+    mountResult=f_mount(fs.get(),path,1);
+    if (mountResult!=FR_OK) Serial.printf("[RESET] Formatted SD mount failed (%d)\n",int(mountResult));
+  }
   f_mount(nullptr,path,0);
   ff_diskio_unregister(drive);
-  return formatted;
+  return mountResult==FR_OK;
 }
 }
 
@@ -72,14 +91,14 @@ bool eraseInstalledCard() {
   pins.max_transfer_sz=blockBytes;
   pins.quadwp_io_num=pins.quadhd_io_num=-1;
   pins.data4_io_num=pins.data5_io_num=pins.data6_io_num=pins.data7_io_num=-1;
-  if (spi_bus_initialize(bus,&pins,SPI_DMA_CH_AUTO)!=ESP_OK) return false;
+  if (!sdOK("SPI bus init",spi_bus_initialize(bus,&pins,SPI_DMA_CH_AUTO))) return false;
   sdspi_device_config_t device=SDSPI_DEVICE_CONFIG_DEFAULT();
   device.host_id=bus;
   device.gpio_cs=static_cast<gpio_num_t>(board::sdCS);
   sdspi_dev_handle_t handle;
   bool ok=false;
-  if (sdspi_host_init()==ESP_OK) {
-    if (sdspi_host_init_device(&device,&handle)==ESP_OK) {
+  if (sdOK("SD host init",sdspi_host_init())) {
+    if (sdOK("SD device init",sdspi_host_init_device(&device,&handle))) {
       host.slot=handle;
       host.max_freq_khz=4000;
       ok=eraseAndFormat(host);
