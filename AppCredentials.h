@@ -32,6 +32,18 @@ inline bool decodePickupRecord(const char* input,const char* hardware,PickupReco
   return true;
 }
 
+// Persist at most two strikes. Only a fresh check-in can confirm revocation.
+struct AuthFailures {
+  int64_t first=0;
+  uint32_t count=0;
+  uint32_t pairing=0;
+  bool confirmed(time_t clock) const { return count==2 && clock-first>=30*60; }
+  AuthFailures afterDenial(time_t clock) const {
+    if (!count || clock<first) return {clock,1,pairing};
+    return {first,2,pairing};
+  }
+};
+
 class AppCredentials {
   char hardware[13]{};
   char operational[65]{}, epoch[37]{};
@@ -90,6 +102,25 @@ public:
     if (!prefs.begin(space,false)) return false;
     bool ok=!prefs.isKey("pickup") || (prefs.remove("pickup") && !prefs.isKey("pickup"));
     prefs.end(); return ok;
+  }
+  AuthFailures loadFailures() const {
+    AuthFailures saved{};
+    Preferences prefs;
+    if (prefs.begin(space,true)) {
+      if (!prefs.isKey("auth-retry") || prefs.getBytes("auth-retry",&saved,sizeof(saved))!=sizeof(saved)) saved={};
+      prefs.end();
+    }
+    const auto pairing=am1store::crc(reinterpret_cast<const uint8_t*>(epoch),36);
+    if (saved.pairing!=pairing || saved.first<kValidClock || saved.count>2) return {0,0,pairing};
+    return saved;
+  }
+  bool saveFailures(const AuthFailures& failures) const {
+    Preferences prefs;
+    if (!prefs.begin(space,false)) return false;
+    bool ok=failures.count ? prefs.putBytes("auth-retry",&failures,sizeof(failures))==sizeof(failures)
+                          : !prefs.isKey("auth-retry") || prefs.remove("auth-retry");
+    prefs.end();
+    return ok;
   }
   const char* deviceSecret() const { return operational; }
   const char* binding() const { return epoch; }

@@ -16,6 +16,18 @@ class FirmwareSizeTest(unittest.TestCase):
                 output.truncate(image_bytes)
             return subprocess.run([sys.executable, script, image, target, *options], capture_output=True, text=True)
 
+    def test_release_flags_required(self):
+        root = Path(__file__).resolve().parents[2]
+        sequence = "-DAM1_FIRMWARE_RELEASE_SEQUENCE=4"
+        version = '-DAM1_FIRMWARE_RELEASE_VERSION="r8"'
+        for flags in ([], [sequence], [version]):
+            result = subprocess.run(
+                ["clang++", "-std=c++17", "-x", "c++", "-fsyntax-only", *flags, "-"],
+                cwd=root, input='#include "FirmwareRelease.h"\n', capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("-DAM1_FIRMWARE_RELEASE_SEQUENCE", result.stderr)
+            self.assertIn("-DAM1_FIRMWARE_RELEASE_VERSION", result.stderr)
+
     def test_pass(self):
         result = self.check_image(1_671_168, "adafruit_feather_esp32s3_8mb_nopsram")
         self.assertEqual(result.returncode, 0, result.stderr)

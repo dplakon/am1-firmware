@@ -37,7 +37,7 @@ public:
     if(!SD.rename(temp,name))return false;
     m.eventTime=readDate(m.path);return m.eventTime==epoch;
   }
-  bool begin(am1::Experience& d){
+  bool begin(am1::Experience& d,bool saveEmpty=true){
     ready=false;
     if(!SD.exists("/am1-box") && !SD.mkdir("/am1-box")){error="SD folder error";return false;}
     uint32_t gens[2]={};bool valid[2]={};
@@ -50,7 +50,7 @@ public:
     // Do not overwrite unreadable saved state with a blank database.
     if(SD.exists(slots[0]) || SD.exists(slots[1])){error="History damaged";return false;}
     d.reset(0,am1::Ready,millis());
-    ready=true;if(!save(d)){ready=false;return false;}return true;
+    ready=true;if(saveEmpty && !save(d)){ready=false;return false;}return true;
   }
   bool save(const am1::Experience& d,bool force=false){
     if(!ready){error="SD state unavailable";return false;}

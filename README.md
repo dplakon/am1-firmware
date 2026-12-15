@@ -56,7 +56,7 @@ The display is landscape at 320×240 with rotation `3`. Buttons use internal pul
 2. Install **esp32 by Espressif Systems 3.3.12** through Boards Manager.
 3. Install the libraries below through Library Manager.
 4. No private configuration header is needed. Each box creates its own identity during first-run setup.
-5. Open [`am1-firmware.ino`](am1-firmware.ino), select the board and port, and upload.
+5. Open [`am1-firmware.ino`](am1-firmware.ino), select the board and port, then use the stamped CLI build and upload instructions below.
 
 Validated library versions:
 
@@ -96,13 +96,19 @@ The firmware implements its own SD export interface. **USB Firmware MSC On Boot*
 
 Use the [family pilot checklist](docs/family-pilot.md) before flashing. The five family units use the existing plaintext NVS layout. The Wi-Fi password and device credentials remain readable in a flash dump. Signed Wi-Fi updates remain enabled. No eFuse provisioning is required. Do not install on units with encrypted storage.
 
+### Staying connected
+
+A linked Box offers **Find network?** when it has no saved Wi-Fi or stays offline for two minutes. Click the dial to scan, turn it to dismiss, or press Play for local audio. Automatic retries continue behind the prompt. After dismissal, use Settings → Wi-Fi to try again.
+
+**Checking app link** means sending is paused. Local history stays available while the Box retries. A successful authenticated check-in clears the warning. Three or more complete unauthenticated replies spanning at least 30 minutes confirm revocation. An explicit `box_not_linked` response still unlinks immediately.
+
 ### Link a new Box
 
 On an unlinked Box, join Wi-Fi, open **Settings → AM-1 app**, and enter the displayed link code in the app. After pickup, the Box uses its operational credential to fetch its config snapshot and to exchange recordings. Manage the Allowlist in the app.
 
 A new Box generates a public UUID. After linking, it binds the installed card to that UUID and the current pairing in `/am1-owner.bin`. An update reopens a matching archive in place. For cards from the preceding firmware, the Box checks both saved configuration snapshots against the Box UUID and pairing ID in NVS before writing the ownership marker. Both copies must agree and pass their integrity checks. This identifies the archive by its saved configuration. Older WAV files have no individual ownership tags.
 
-If the evidence is missing, damaged or belongs to a different assignment, the archive stays closed to playback and USB export. A recognized revocation also locks it. The recordings on the physical card remain unencrypted.
+If no snapshot files or snapshot marker exist, a linked Box adopts an unbound card unless it finds conflicting ownership evidence. This includes older /am1-net and /am1-v2 folders. Keep cards with their original Box because an unmarked card cannot prove its origin. Older folders remain available over USB. If snapshot evidence is incomplete, damaged or belongs to a different assignment, the archive stays closed to playback and USB export. A recognized revocation also locks it. The recordings on the physical card remain unencrypted.
 
 To start over with the card installed, open **Settings > Disk > Erase & set up again**. Play cancels. Holding the physical Record button for three seconds confirms erasure of **all files on the card**, the saved Wi-Fi network and the local pairing. Keep the Box powered. Cards that decline the hardware erase command are overwritten sector by sector and can take substantially longer. After a successful erase the Box formats the card, restarts with a new public UUID and can be linked again. An interruption during card erasure requires fresh confirmation at startup. If only setup cleanup remains, startup finishes it. The installed firmware and OTA retry history survive a reset. Remove the old registration from the app separately.
 
@@ -234,15 +240,20 @@ target=adafruit_feather_esp32s3_8mb_nopsram
 Compile and check the application image against the 85% slot limit.
 
 ```sh
-arduino-cli compile --build-property 'compiler.c.elf.extra_flags=-Wl,--wrap=nvs_flash_init' --fqbn "$fqbn" --build-path "build/$target" .
-python3 tools/check-firmware-size.py "build/$target/am1-firmware.ino.bin" "$target"
+arduino-cli compile --build-property 'compiler.c.elf.extra_flags=-Wl,--wrap=nvs_flash_init' \
+  --build-property 'compiler.cpp.extra_flags=-DAM1_FIRMWARE_RELEASE_SEQUENCE=4 -DAM1_FIRMWARE_RELEASE_VERSION="r8"' --fqbn "$fqbn" --build-path "build/$target" .
+python3 tools/check-firmware-size.py "build/$target/am1-firmware.ino.bin" "$target" --sequence 4 --version r8
 ```
 
 The linker option routes core initialization through `NvsStartup.h`. Boot stops on initialization errors without automatically formatting NVS.
 
-The default release is `r6`, sequence `1`. To stamp a build, add a compile option such as `--build-property 'compiler.cpp.extra_flags=-DAM1_FIRMWARE_RELEASE_SEQUENCE=2 -DAM1_FIRMWARE_RELEASE_VERSION="r6.1"'`. The sequence must be an integer from 1 through 2147483647. The version must be 1–32 characters from `[0-9A-Za-z._-]`.
+Both release flags are required. Replace the pilot example in both commands for future releases. Use a decimal sequence from 1 through 2147483647 above previous releases and a quoted version of 1–32 characters from `[0-9A-Za-z._-]`. The size check verifies one matching image stamp and the family profile.
 
-For that stamped build, also pass `--version r6.1 --sequence 2` to the checker. It checks the expected target, version and sequence against a single embedded image stamp. This detects packaging mistakes. Signature verification remains a separate step.
+With one matching Feather attached, preflight the image, partition layout and port. Substitute `8mb` for the no-PSRAM Feather. After checking the output, repeat with `--upload`. Leave flash erase disabled.
+
+```sh
+python3 tools/flash-test-box.py "build/$target" --board 4mb --sequence 4 --version r8
+```
 
 ### One-time USB move to the OTA layout
 
@@ -350,6 +361,7 @@ Shipping builds ignore serial input. For a dedicated bench build only, add `-DAM
 | `k` | Dial click; Done when in USB mode |
 | `z` / `w` | Sleep / wake |
 | `s` | SD diagnostics when audio/transfers are stopped |
+| `W` | Stall the loop to check watchdog reboot on an idle, disposable bench Box only |
 | `?` | Help |
 
 During USB export on a bench build, only `k` acts on serial input. Boot logs report SD mount attempts, saved-state readiness, free internal memory and the public Box UUID; do not post private configuration files with diagnostics.

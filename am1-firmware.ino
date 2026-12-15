@@ -24,6 +24,7 @@
 #include "Storage.h"
 #include "ContactsUI.h"
 #include "DisplayCanvas.h"
+#include "LoopWatchdog.h"
 #include "WiFiSettings.h"
 #include "WiFiUI.h"
 #include "MessageUploader.h"
@@ -73,6 +74,8 @@ am1::Draft previousDraft;
 int displayRow=240;
 am1::Experience screenDevice;
 am1wifi::Model screenWiFi;
+am1wifi::NetworkPrompt networkPrompt;
+bool showNetworkPrompt=false, findingNetwork=false;
 uint32_t screenTime=0;
 char screenNetwork[32]={};
 bool screenEncoder=false,screenCard=false;
@@ -109,7 +112,8 @@ bool routeWiFi(char input,int delta,uint32_t now){
   else if(input=='c')wifi.model.record();
   if(wifi.model.exit){
     am1wifi::wipe(wifi.model.candidate);wifi.model.exit=false;
-    device.view=am1::SettingsMenu;device.settingsItem=1;
+    device.view=findingNetwork?am1::Contacts:am1::SettingsMenu;
+    findingNetwork=false;device.settingsItem=1;
   }
   return true;
 }
@@ -132,6 +136,7 @@ void drawScreen(uint32_t now){
   if(strcmp(wifiNotice,wifi.model.notice)){wifiNotice=wifi.model.notice;wifiNoticeSince=now;}
   if(wifi.model.notice[0] && now-wifiNoticeSince>=2200){wifi.model.notice="";wifiNotice="";}
   screenDevice=device;screenDevice.freeze();screenContactRow=contactRow;screenBook=contacts;screenWiFi=wifi.model;screenTime=now;
+  showNetworkPrompt=networkPrompt.visible;
   showLink=am1app::showAppLinkFrame(screenDevice,appLink.operational(),now);
   if(showLink)screenLink=appLink.frame(now,time(nullptr),screenWiFi.connected);
   snprintf(screenNetwork,sizeof(screenNetwork),"%s",wifi.label());
@@ -141,7 +146,8 @@ void drawScreen(uint32_t now){
 }
 void drawBand(){
   canvas.beginBand(displayRow);
-  if(screenDevice.view==am1::WiFiSettings && screenDevice.awake)wifiUI.draw(screenWiFi,screenTime,displayRow,displayRow+DisplayCanvas::bandRows);
+  if(showNetworkPrompt)wifiUI.prompt(displayRow,displayRow+DisplayCanvas::bandRows);
+  else if(screenDevice.view==am1::WiFiSettings && screenDevice.awake)wifiUI.draw(screenWiFi,screenTime,displayRow,displayRow+DisplayCanvas::bandRows);
   else if(showLink)appLinkUI.draw(screenLink,screenWiFi.connected,screenDevice.view==am1::AppLinkSettings,displayRow,displayRow+DisplayCanvas::bandRows);
   else if(screenDevice.view==am1::ContactSettings && screenDevice.awake)contactUI.draw(screenContactRow,screenBook,displayRow,displayRow+DisplayCanvas::bandRows,strstr(screenNetwork,"connected") && !strstr(screenNetwork,"disconnected"));
   else ui.draw(screenDevice,screenTime,screenEncoder,screenCard,screenNetwork,screenSDStatus,screenSDDetail,displayRow,displayRow+DisplayCanvas::bandRows);
@@ -241,10 +247,12 @@ void confirmBoxReset(bool interrupted){
   const uint32_t opened=millis();
   while(!confirmation.confirmed(digitalRead(board::record)==LOW,millis())){
     if(!interrupted && (digitalRead(board::play)==LOW || millis()-opened>=30000))return;
+    am1::loopProgress();
     delay(10);
   }
   screen.start("FACTORY RESET",false);
   screen.sub("Erasing. Keep power on.",86);
+  if(!am1::allowCardFormat()){Serial.println("[RESET] watchdog extension failed");ESP.restart();return;}
   if(!am1::BoxReset::eraseCard(eraseInstalledCard)){
     Serial.println("[RESET] Card reset incomplete");
   }else if(!am1::BoxReset::finishSetup()){
@@ -290,6 +298,7 @@ void dialPressAction(uint32_t now){
     device.sendRequested=false;
     if(!player.cardOK || !storage.ready){device.notify("SD unavailable",now);return;}
     if(!contacts.ready){device.notify("Contacts unavailable",now);return;}
+    if(appLink.checkingLink()){device.notify("Checking app link",now);return;}
     if(WiFi.status()!=WL_CONNECTED){device.notify("Connect Wi-Fi first",now);return;}
     if(!storage.save(device)){device.notify("Save failed",now);return;}
     if(!device.contactActive[device.selectedContact]){device.notify("Could not deliver",now);return;}
@@ -321,6 +330,18 @@ void control(char input,int delta,uint32_t now){
   finishControl(now);
   if(usbMode)return;
   hushAlert(now);
+  if(networkPrompt.visible){
+    device.wake(now);
+    displayRow=240;
+    if(networkPrompt.control(wifi.model,input)){
+      findingNetwork=true;
+      device.view=am1::WiFiSettings;
+      Serial.println("[WIFI] prompt=scan");
+      return;
+    }
+    Serial.println("[WIFI] prompt=dismissed");
+    if(input!='p')return;
+  }
   // Never emit speaker feedback into a live microphone capture.
   if(recorder.active() || device.recording()){
     if(input=='b')browseAction(delta,now);
@@ -430,6 +451,13 @@ void command(char c,uint32_t now){
       if(device.recording() || device.playback==am1::Playing || alertSound.active() || uploader.busy() || inbox.busy())Serial.println("[SD] Stop audio/transfer, then send s again.");
       else printSDStatus();
       break;
+    case 'W':
+      if(!firmwareTrial.pendingVerification() && !recorder.active() && !uploader.busy() &&
+         !inbox.busy() && !groupService.busy() && !firmwareUpdater.ownsConnection()){
+        Serial.println("[BENCH] loop_stall_ms=65000");
+        delay(65000);
+      }
+      break;
     case 'z':pendingControl=am1sound::Pending{};hushAlert(now);if(!uploader.busy())device.sleep();break;case 'w':hushAlert(now);device.wake(now);break;case '?':if(!device.recording())help();break;
   }
 }
@@ -489,8 +517,7 @@ void beginFirmwareTrial(){
   const bool preparedOnly=slotResult==ESP_ERR_NOT_FOUND ||
       (slotResult==ESP_OK && (otherState==ESP_OTA_IMG_VALID || otherState==ESP_OTA_IMG_UNDEFINED));
   firmwareTrial.begin(image,invalidated,preparedOnly);
-  if (firmwareTrial.pendingVerification())
-    storage.betweenCardRecords = [] { serviceFirmwareTrial({}); };
+  storage.betweenCardRecords = [] { am1::loopProgress(); serviceFirmwareTrial({}); };
   char line[am1::firmwareBootLineBytes];
   am1::formatFirmwareBootLine(line,am1::firmwareReleaseTarget,partition?partition->label:"UNKNOWN",
                               result == ESP_OK ? runningPartitionState(state) : "UNKNOWN");
@@ -511,7 +538,6 @@ void serviceFirmwareTrial(am1::TrialSyncObservation observation){
     observation.evidence = am1::trialNetworkEvidence(wifiConnected, time(nullptr) >= am1app::kValidClock);
   firmwareTrial.service(esp_timer_get_time()/1000, wifiConnected, observation,
                         busy, usbDrive.mounted());
-  if (!firmwareTrial.pendingVerification()) storage.betweenCardRecords = nullptr;
 }
 bool applyContacts(const am1app::Allowlist& list){
   int skipped=contacts.apply(&list,device);
@@ -521,11 +547,14 @@ bool applyContacts(const am1app::Allowlist& list){
 void openAssignedStorage(){
   if(!player.cardOK){device.health=am1::Missing;device.notify("SD mount failed",millis());return;}
   if(!appLink.operational()){storage.error="Link Box first";return;}
+  const bool bound=SD.exists("/am1-owner.bin");
   if(appLink.openAssignedArchive()!=am1::ArchiveAccess::Ready){
+    Serial.println("[SD] archive=locked");
     storage.error="SD locked. See Disk";
     device.notify(storage.error,millis());
     return;
   }
+  Serial.printf("[SD] archive=%s\n",bound?"matched":"bound");
   if(!storage.begin(device)){device.notify(storage.error,millis());return;}
   if(!contacts.begin(identity.uuid)){device.notify("Contacts unavailable",millis());return;}
   appLink.restoreArchive();
@@ -558,6 +587,8 @@ void setup(){
       esp_ota_mark_app_invalid_rollback_and_reboot();
     startupError("Storage error","Check NVS. Service required. Do not erase flash.");
   }
+  if(!am1::startLoopWatchdog())startupError("Watchdog error","Restart Box.");
+  Serial.println("[BOOT] loop_watchdog_ms=30000");
   const auto resetStage=am1::BoxReset::stage();
   if(resetStage==am1::ResetStage::Unavailable) startupError("Reset state error","Check internal storage.");
   if(resetStage==am1::ResetStage::ErasingCard) confirmBoxReset(true);
@@ -589,7 +620,7 @@ void setup(){
   bootStage(BootHistory);
   openAssignedStorage();
   printSDStatus();
-  Serial.printf("[BOOT] Reset reason=%d; previous boot reached: %s\n",int(esp_reset_reason()),bootLabel(previousBootStage));
+  Serial.printf("[BOOT] reset_reason=%d previous_stage=%s\n",int(esp_reset_reason()),bootLabel(previousBootStage));
   device.lastTick=device.lastInteraction=device.lightStart=millis();device.lightCount=device.unread();
   alerts.observe(device,millis());
   bootStage(BootWiFi);wifi.begin(millis());
@@ -602,6 +633,7 @@ void setup(){
   help();
 }
 void loop(){
+  am1::loopProgress();
   serviceFirmwareTrial({});
   uint32_t now=millis();
   if(usbMode){serviceUSB(now);delay(1);return;}
@@ -648,6 +680,11 @@ void loop(){
   bool appAllowed=networkAllowed && !recorder.active() && !inbox.busy() && !groupService.busy();
   const bool linkedBefore=appLink.operational();
   if (!firmwareUpdater.ownsConnection()) appLink.service(millis(),time(nullptr),appAllowed,player.cardOK,storage.ready);
+  static bool checkingLink=false;
+  if(checkingLink!=appLink.checkingLink()){
+    checkingLink=appLink.checkingLink();
+    if(checkingLink)device.notify("Checking app link",millis());
+  }
   if(linkedBefore && !appLink.operational()){
     // No more input, display frames, USB export or writes against this archive.
     groupService.clearAssignment();player.stop();inbox.clearAssignment(millis());tft.fillScreen(ILI9341_BLACK);
@@ -691,6 +728,16 @@ void loop(){
   alertSound.service(millis());
   audioBusy=device.recording() || device.playback==am1::Playing || alertSound.active() || pendingControl.input;
   wifi.service(millis(),groupService.busy() || firmwareUpdater.ownsConnection() || appLink.busy() || (uploader.busy() && !uploader.waitingToRetry()) || inbox.busy() || audioBusy,device.view==am1::WiFiSettings);
+  const bool canPrompt=!audioBusy && !uploader.busy() && device.playback==am1::Idle &&
+      (device.view==am1::Contacts || (device.view==am1::SettingsMenu && !wifi.model.hasSaved));
+  if(networkPrompt.update(wifi.model,millis(),appLink.operational(),canPrompt))
+    Serial.printf("[WIFI] prompt=shown saved=%d\n",wifi.model.hasSaved);
+  if(findingNetwork && wifi.model.connected){
+    findingNetwork=false;
+    device.view=am1::Contacts;
+    device.wake(millis());
+    device.notify(wifi.model.notice,millis());
+  }
   static uint32_t lastPersist=0;
   if(!uploader.busy() && !inbox.busy() && !audioBusy && storage.ready && millis()-lastPersist>=3000){
     lastPersist=millis();if(!storage.save(device))device.notify(storage.error,millis());
@@ -702,6 +749,7 @@ void loop(){
     usbMode || usbDrive.mounted(), firmwareTrial.pendingVerification()
   };
   const bool online = WiFi.status()==WL_CONNECTED && time(nullptr)>=am1app::kValidClock;
+  am1::loopProgress(); // Audio and network work completed. OTA advances one step.
   if(firmwareTrial.updates.readable())firmwareUpdater.service(millis(),activity,online,networkAllowed && !appLink.busy() && !groupService.busy(),identity.uuid,appLink.messageCredential());
   if (firmwareUpdater.currentState()==am1firmware::InstallerState::ReadyToReboot) ESP.restart();
   static uint32_t lastFrame=0;

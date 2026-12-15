@@ -114,4 +114,25 @@ struct Model {
     else exit=true;
   }
 };
+
+// Overlay only. Keep the normal menu closed so automatic retries continue.
+struct NetworkPrompt {
+  bool visible=false, dismissed=false, offline=false;
+  uint32_t since=0;
+  bool update(const Model& wifi,uint32_t now,bool linked,bool idle) {
+    if (!linked || wifi.connected) { *this={}; return false; }
+    if (!offline) { offline=true; since=now; }
+    if (visible || dismissed || !idle || (wifi.hasSaved && now-since<120000)) return false;
+    visible=true;
+    return true;
+  }
+  bool control(Model& wifi,char input) {
+    visible=false;
+    dismissed=true;
+    if (input!='k') return false;
+    wifi.open();
+    wifi.startScan();
+    return true;
+  }
+};
 }

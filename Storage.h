@@ -93,10 +93,12 @@ public:
   const bool hasRoot=SD.exists(checkpoints[0]) || SD.exists(checkpoints[1]);
   // Never open the live catalog for truncation. A marker alone cannot
   // distinguish first boot from damage to an already migrated card.
-  if(!marked && !hasRoot && !SD.exists(catalog)){
+  const char* staging="/am1-box/history.tmp";
+  // Publish only after both checkpoints verify. A staged catalog without
+  // a published one means we can repeat the import from untouched state.
+  if(!marked && !SD.exists(catalog) && (!hasRoot || SD.exists(staging))){
    // Import only the verified old manifest, never arbitrary orphan WAVs.
-   if(!LegacyStorage::begin(scratch)){error=LegacyStorage::error;return false;}
-   const char* staging="/am1-box/history.tmp";
+   if(!LegacyStorage::begin(scratch,false)){error=LegacyStorage::error;return false;}
    File f=SD.open(staging,FILE_WRITE);if(!f){error="History save failed";return false;}f.close();slots=0;
    for(int i=scratch.count-1;i>=0;i--){
     auto& m=scratch.messages[i];char name[88];snprintf(name,sizeof(name),"%s.deleted",m.path);
@@ -104,8 +106,8 @@ public:
     if(SD.exists(name) && !SD.remove(name)){error="Migration failed";return false;}
     if(!appendRecord(m,staging))return false;
    }
-   if(!SD.rename(staging,catalog)){error="Migration failed";return false;}
    metadata(scratch);active=-1;generation=0;if(!checkpoint())return false;
+   if(!SD.rename(staging,catalog)){error="Migration failed";return false;}
   }
   if(!SD.exists(catalog)){error="History damaged";return false;}
   if(marked){

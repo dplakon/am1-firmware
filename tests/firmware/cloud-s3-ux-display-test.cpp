@@ -63,7 +63,30 @@ int main(int argc,char** argv){
   empty.wake(0);idle(0);first=output;idle(600);assert(first==output);
   am1::Message incoming;incoming.id=100;incoming.duration=1000;incoming.outgoing=false;incoming.listened=false;assert(empty.append(incoming));empty.sleep();
   idle(0);first=output;idle(600);assert(first==output);
+  compare([](Adafruit_GFX& c){WiFiUI(c).prompt();});
   am1wifi::Model m;
+  am1wifi::NetworkPrompt prompt;
+  assert(!prompt.update(m,0,false,true));
+  assert(prompt.update(m,1,true,true));
+  assert(prompt.visible && !prompt.control(m,'p') && !prompt.visible);
+  assert(!prompt.update(m,200000,true,true));
+  m.connected=m.hasSaved=true;
+  prompt.update(m,200001,true,true);
+  m.connected=false;
+  assert(!prompt.update(m,200002,true,true));
+  assert(!prompt.update(m,320001,true,true));
+  assert(!prompt.update(m,320002,true,false)); // Busy playing or browsing
+  assert(prompt.update(m,320003,true,true));
+  assert(prompt.control(m,'k') && m.page==am1wifi::Networks && m.request==am1wifi::Scan);
+  m={};
+  am1wifi::NetworkPrompt retry;
+  m.hasSaved=true;
+  assert(!retry.update(m,0,true,true));
+  assert(retry.update(m,120000,true,true));
+  m.connected=true;
+  retry.update(m,120001,true,true);
+  assert(!retry.visible);
+  m={};
   auto wifi=[&](Adafruit_GFX& c){WiFiUI ui(c);ui.draw(m,650);};
   for(auto page:{am1wifi::Home,am1wifi::Networks,am1wifi::Password,am1wifi::Joining,am1wifi::JoinError,am1wifi::ForgetConfirm}){m.page=page;compare(wifi);}
   m.page=am1wifi::Networks;m.scanning=true;compare(wifi);

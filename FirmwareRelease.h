@@ -2,11 +2,8 @@
 #include <stdint.h>
 #include <stdio.h>
 
-#ifndef AM1_FIRMWARE_RELEASE_SEQUENCE
-#define AM1_FIRMWARE_RELEASE_SEQUENCE 1
-#endif
-#ifndef AM1_FIRMWARE_RELEASE_VERSION
-#define AM1_FIRMWARE_RELEASE_VERSION "r6"
+#if !defined(AM1_FIRMWARE_RELEASE_SEQUENCE) || !defined(AM1_FIRMWARE_RELEASE_VERSION)
+#error "Stamp this build with -DAM1_FIRMWARE_RELEASE_SEQUENCE and -DAM1_FIRMWARE_RELEASE_VERSION (quoted label)"
 #endif
 
 namespace am1 {
