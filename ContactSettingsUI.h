@@ -5,7 +5,7 @@
 class ContactSettingsUI {
   ScreenStyle screen;
 public:
-  explicit ContactSettingsUI(Adafruit_GFX& canvas):screen(canvas){}
+  explicit ContactSettingsUI(Adafruit_GFX& canvas,MessageScreenColors colors={}):screen(canvas,colors){}
   void draw(int row,const ContactBook& book,int top,int bottom,bool online) {
     screen.clipTop=top; screen.clipBottom=bottom;
     screen.start("SETTINGS > CONTACTS",online);

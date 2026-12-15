@@ -6,20 +6,17 @@
 #include <time.h>
 #include <ctype.h>
 class ContactsUI {
- Adafruit_GFX& canvas;
+ ScreenStyle s;
 public:
- explicit ContactsUI(Adafruit_GFX& c):canvas(c){}
- void draw(am1::Experience& d,uint64_t timeMs,bool encoderOK,bool cardOK,const char* network="",const char* cardStatus="Check SD",const char* cardDetail="",int clipTop=0,int clipBottom=240){
-  const int sleepUnread=d.awake?0:d.unread();
-  ScreenStyle s(canvas,messageScreenColors(!d.awake,sleepUnread>0,timeMs));
+ explicit ContactsUI(Adafruit_GFX& c,MessageScreenColors colors={}):s(c,colors){}
+ void draw(am1::Experience& d,uint32_t now,bool encoderOK,bool cardOK,const char* network="",const char* cardStatus="Check SD",const char* cardDetail="",int clipTop=0,int clipBottom=240){
   s.clipTop=clipTop;s.clipBottom=clipBottom;
   using namespace am1;char b[96],a[12],z[12];auto draft=d.draft();auto m=d.current();
   bool connected=strstr(network,"connected") && !strstr(network,"disconnected");
   s.start(!d.awake?"AM-1":d.confirmingDeletion()?"CONFIRM":d.view==History?"HISTORY":d.view==Contacts && d.isContact()?"CONTACTS":"SETTINGS",connected);
   if(!d.awake){
-   const uint32_t now=uint32_t(timeMs); // Preserve the existing blink and idle animation clocks.
-   if(sleepUnread==0){IdleShapes::draw(s.c,now,clipTop,clipBottom);s.text("No new messages",70,180,2,ScreenStyle::muted,15);}
-   else{if(now%1600<1100){snprintf(b,sizeof(b),"%d",sleepUnread);s.text(b,16,52,5);}s.sub(sleepUnread==1?"New message":"New messages");}
+   if(d.unread()==0){IdleShapes::draw(s.c,now,clipTop,clipBottom);s.text("No new messages",70,180,2,ScreenStyle::muted,15);}
+   else{if(now%1600<1100){snprintf(b,sizeof(b),"%d",d.unread());s.text(b,16,52,5);}s.sub(d.unread()==1?"New message":"New messages");}
    if(!connected)s.text("WI-FI OFF",184,14,2,ScreenStyle::muted,9);
    s.footer("WAKE","","");return;
   }
