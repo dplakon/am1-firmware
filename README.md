@@ -264,6 +264,20 @@ python3 tests/firmware/run-cloud-s3-ux-tests.py \
 
 Change `--libraries` to your Arduino sketchbook’s `libraries` directory. It defaults to `~/Maker/libraries` and supports both root-level and `src/` GFX layouts. Tests build into temporary directories and do not modify a real SD card.
 
+To check the direct-message protocol across repositories, generate the examples from the `am1` app repository root with its test dependencies installed.
+
+```sh
+AM1_WIRE_CAPTURE_DIR=/tmp/am1-direct-wire npm test -- tests/box-messages/firmware-wire.test.ts
+```
+
+Then run the native suite from the firmware repository root.
+
+```sh
+python3 tests/firmware/run-cloud-s3-ux-tests.py --wire-examples /tmp/am1-direct-wire
+```
+
+The additional test reads both server-generated config snapshots and feeds the binary HTTP responses through the Box uploader and receiver. It checks the WAV and contact on the simulated card, restarts the receiver before ACK, replays the delivery and verifies one history entry and the ACK request.
+
 The native suites cover UX/playback, display-band parity, persistent state/identity, deletion/recovery, dates, USB block boundaries, USB lifecycle/read-only behavior, SD-backed history, and one-minute streaming WAV limits. Storage coverage includes 2,026 messages, migration retry, browsing both ways, restart, free-space rejection, partial writes, heard-save failures, duplicate delivery, interrupted clear, frozen frames and corrupt-index rejection.
 
 `tests/firmware/app-link-test.cpp` drives the app client through a scripted ESP-TLS adapter and the in-memory NVS and SD mocks. It covers the UI frame, credential rotation and read-back, torn/corrupt snapshots, ACK replay after reboot, health fields, storage bands, request pacing and credential isolation. It opens no sockets.
@@ -353,6 +367,8 @@ The frame check guards this regression; hardware low-water logs are still needed
 The sketch compiles for the target board, and the native tests pass. They use mocked SD, USB and other hardware interfaces; they do not establish physical USB host compatibility, microphone timing, card performance, delivery between physical Boxes or power-loss behavior.
 
 Before treating a build as ready for the boxes, test record → preview → send → receive → play, reconnect Wi-Fi, reboot with a draft and history, delete messages, and copy a WAV over USB followed by eject/Done. Verify normal messaging resumes afterward. Use a backed-up test card for migration or interrupted-power checks. The [earlier UX preview](docs/ux-r2-preview.png) illustrates the visual direction; current firmware includes later header and storage changes.
+
+For a build that adds household voice groups, record the three-Box checks separately from native test results. [Group voice bench checklist](docs/group-voice-bench.md)
 
 ## Box-to-Box voice messages
 
