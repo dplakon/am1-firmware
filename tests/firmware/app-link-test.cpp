@@ -69,7 +69,7 @@ struct Box {
     client.begin(chip,device,mounted && storageReady);
   }
   time_t clock() const { return epoch+now/1000; }
-  Frame frame() const { return client.frame(now,clock()); }
+  Frame frame(bool wifiConnected=true) const { return client.frame(now,clock(),wifiConnected); }
   void tick() { client.service(now,clock(),allowed,mounted,storageReady); }
   void quiet(uint32_t ms) {
     auto count=scripted::requests.size();
@@ -117,10 +117,35 @@ struct Box {
   }
 };
 
+void setupWhileOffline() {
+  Box b;
+  b.epoch=0;
+  b.allowed=false;
+  b.quiet(2000);
+  assert(b.frame(false).state==LinkState::needs_wifi);
+  b.allowed=true;
+  b.quiet(2000);
+  assert(b.frame().state==LinkState::waiting_for_time);
+  int64_t start;
+  assert(parseUtc("2026-12-10T00:00:00Z",start));
+  b.epoch=start;
+  assert(b.frame().state==LinkState::waiting_for_code);
+  b.tick();
+  assert(b.client.busy() && b.frame().state==LinkState::requesting_code);
+  b.allowed=false;
+  b.tick();
+  assert(!b.client.busy() && b.frame(false).state==LinkState::needs_wifi);
+  b.allowed=true;
+  b.exchange(Route::Code,response(200,code));
+  assert(b.frame().state==LinkState::showing_code && b.frame(false).state==LinkState::showing_code);
+  b.now+=10*60000;
+  assert(b.frame(false).state==LinkState::needs_wifi && b.frame().state==LinkState::waiting_for_app);
+}
+
 void enrollmentAndProtection() {
   {
     Box b;
-    assert(appNvs.empty() && b.frame().state==LinkState::requesting_code);
+    assert(appNvs.empty() && b.frame().state==LinkState::waiting_for_code);
     b.allowed=false; b.quiet(2000); b.allowed=true;
     b.epoch-=kValidClock; b.quiet(2000); b.epoch+=kValidClock;
     b.exchange(Route::Code,response(200,code));
@@ -171,7 +196,7 @@ void resumePendingPickup() {
   Box reboot(false); reboot.epoch+=480;
   assert(reboot.frame().state==LinkState::showing_code && reboot.frame().minutesLeft==2);
   assert(string(reboot.frame().challenge.code)=="B-7H3A-92GF");
-  assert(!reboot.client.frame(0,0).challenge.code[0]);
+  assert(!reboot.client.frame(0,0,true).challenge.code[0]);
   reboot.exchange(Route::Pickup,response(202,waiting));
   reboot.now+=120000;
   for (int i=0;i<2;++i) {
@@ -207,7 +232,7 @@ void pickupFailuresAndReplacement() {
   b.exchange(Route::Pickup,response(429,errorBody("rate_limited"),"Retry-After: 60\r\n"));
   b.quiet(59900); b.exchange(Route::Pickup,response(202,waiting));
   b.exchange(Route::Pickup,response(401,errorBody("unauthenticated")));
-  assert(!appNvs.count("pickup") && b.frame().state==LinkState::requesting_code);
+  assert(!appNvs.count("pickup") && b.frame().state==LinkState::waiting_for_code);
   b.quiet(950);
   string replacement=code;
   replacement.replace(replacement.find(pickupToken),64,discarded);
@@ -267,7 +292,7 @@ void credentialPersistence() {
                          string(valid).replace(valid.find(pickupToken),1,"Z"),
                          string(valid).replace(valid.find("B-7H3A"),1,"?")}) {
       appNvs["pickup"]=broken;
-      Box reboot(false); assert(reboot.frame().state==LinkState::requesting_code && !appNvs.count("pickup"));
+      Box reboot(false); assert(reboot.frame().state==LinkState::waiting_for_code && !appNvs.count("pickup"));
       reboot.exchange(Route::Code,response(200,code));
       assert(appNvs.at("pickup")==valid && appNvs.at("bootstrap")=="untouched legacy value");
     }
@@ -795,13 +820,15 @@ void appLinkScreen(const char* preview) {
   GFXcanvas16 full(320,240);
   DisplayCanvas band;
   AppLinkUI fullUI(full),bandUI(band);
-  for (LinkState state:{LinkState::requesting_code,LinkState::showing_code,LinkState::waiting_for_app,
+  for (LinkState state:{LinkState::needs_wifi,LinkState::waiting_for_time,LinkState::waiting_for_code,
+                        LinkState::requesting_code,LinkState::showing_code,LinkState::waiting_for_app,
                         LinkState::already_linked,LinkState::retired,LinkState::linked,LinkState::connected,LinkState::attention}) {
     frame.state=state; frame.notice="App access protected";
+    const bool online=state!=LinkState::needs_wifi;
     for (bool settings:{false,true}) {
-      fullUI.draw(frame,true,settings);
+      fullUI.draw(frame,online,settings);
       for (int y=0;y<240;y+=DisplayCanvas::bandRows) {
-        band.beginBand(y); bandUI.draw(frame,true,settings,y,y+DisplayCanvas::bandRows);
+        band.beginBand(y); bandUI.draw(frame,online,settings,y,y+DisplayCanvas::bandRows);
         assert(!memcmp(full.getBuffer()+320*y,band.getBuffer(),320*DisplayCanvas::bandRows*sizeof(uint16_t)));
       }
     }
@@ -837,6 +864,7 @@ void appLinkScreen(const char* preview) {
 
 int main(int argc,char** argv) {
   appLinkScreen(argc>1 ? argv[1] : nullptr);
+  setupWhileOffline();
   enrollmentAndProtection();
   resumePendingPickup();
   pickupFailuresAndReplacement();
@@ -857,5 +885,5 @@ int main(int argc,char** argv) {
                       "snapshot_acked","dependency_unavailable","app_timeout"}) {
     assert(Serial.lines.find(evidence)!=string::npos);
   }
-  printf("AM-1 app link and check-in passed (%zu scripted requests checked, 8 frame states in 2 views)\n",wireIds.size());
+  printf("AM-1 app link and check-in passed (%zu scripted requests checked, full and band rendering in both views)\n",wireIds.size());
 }

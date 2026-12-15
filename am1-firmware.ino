@@ -126,7 +126,7 @@ void drawScreen(uint32_t now){
   if(wifi.model.notice[0] && now-wifiNoticeSince>=2200){wifi.model.notice="";wifiNotice="";}
   screenDevice=device;screenDevice.freeze();screenContactRow=contactRow;screenBook=contacts;screenWiFi=wifi.model;screenTime=now;
   showLink=am1app::showAppLinkFrame(screenDevice,appLink.operational(),now);
-  if(showLink)screenLink=appLink.frame(now,time(nullptr));
+  if(showLink)screenLink=appLink.frame(now,time(nullptr),screenWiFi.connected);
   snprintf(screenNetwork,sizeof(screenNetwork),"%s",wifi.label());
   screenEncoder=encoderOK;screenCard=player.cardOK && storage.ready;displayRow=0;
   screenSDStatus=player.cardOK?"SD state error":"SD mount failed";
