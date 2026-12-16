@@ -183,10 +183,11 @@ public:
    if(!unreadOnly)return loadSlot(contactLatest[contact]);
   }
   if(newest<0 || (unreadOnly && !newCount))return nullptr;
-  // The newest received ID is monotonically allocated; common playback is cached.
-  if(!unreadOnly && newest>=0 && contact<0)return byId(newest);
-  for(int i=int(slots)-1;i>=0;i--){if(i%32==0)delay(1);am1::Message m;if(!raw(i,m))return nullptr;
-   if((contact<0 || m.contact==contact) && !m.outgoing && !wasDeleted(m.path) && (!unreadOnly || (!m.listened && !receipt(m.path,"heard","AM1-HEARD\n"))))return load(i,m);
+  if(!unreadOnly)return byId(newest);
+  // Slots are appended in receipt order, including during legacy migration.
+  for(uint32_t i=0;i<slots;++i){if(i%32==0)delay(1);am1::Message m;if(!raw(i,m))return nullptr;
+   if((contact<0 || m.contact==contact) && !m.outgoing && !m.listened &&
+      !wasDeleted(m.path) && !receipt(m.path,"heard","AM1-HEARD\n"))return load(i,m);
   }return nullptr;
  }
  bool add(const am1::Message& m) override{

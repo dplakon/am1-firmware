@@ -26,6 +26,7 @@ struct HistoryStore {
  virtual Message* at(int row)=0;
  virtual Message* byId(int id)=0;
  virtual Message* byPath(const char* path)=0;
+ // Unread-only playback uses arrival order. Unrestricted lookup returns the latest.
  virtual Message* latestReceived(bool unreadOnly=false,int contact=-1)=0;
  virtual int countFor(int contact) {int n=0;for(int i=0;i<size();i++){auto m=at(i);if(m && m->contact==contact)n++;}return n;}
  virtual int receivedFor(int contact,bool unreadOnly=false){int n=0;for(int i=0;i<size();i++){auto m=at(i);if(m && m->contact==contact && !m->outgoing && (!unreadOnly || !m->listened))n++;}return n;}
@@ -102,6 +103,15 @@ struct Experience {
     for(int i=0;i<count;i++)if(messages[i].contact==contact && row--==0)return &messages[i];return nullptr;
   }
   Message* latest(int contact) {if(inGroup() && contact==contactCapacity)return groups->latest(false);if(history)return history->latestReceived(false,contact);for(int i=0;i<count;i++)if(messages[i].contact==contact && !messages[i].outgoing)return &messages[i];return nullptr;}
+  Message* oldestUnheardForSelectedContact() {
+    if(inGroup())return groups->latest(true);
+    if(history)return history->latestReceived(true,selectedContact);
+    for(int i=count-1;i>=0;--i){
+      auto& message=messages[i];
+      if(message.contact==selectedContact && !message.outgoing && !message.listened)return &message;
+    }
+    return nullptr;
+  }
   Message* find(int id) {
     if(inGroup())return groupDraft.state==DraftReady && groupDraft.message.id==id?&groupDraft.message:groups->byId(id);
     for(auto &d:drafts)if(d.state==DraftReady && d.message.id==id)return &d.message;
@@ -215,10 +225,16 @@ struct Experience {
   void play(uint32_t now) {
     wake(now);if(view==AppLinkSettings)return;
     if(recording()){notify("Release to finish",now);return;}
-    if(inGroup() && view==Contacts && groupDraft.state==None && playback==Idle && !groups->latest(true)){notify("Open group history",now);return;}
+    const bool startingInbox=playback==Idle && view==Contacts && isContact() && draft()->state==None;
+    Message* m=nullptr;
+    if(startingInbox && inGroup()){
+      m=oldestUnheardForSelectedContact();
+      if(!m){notify("Open group history",now);return;}
+    }
     if(health==Missing){notify("Insert SD card",now);return;}
     if(confirmingDeletion())return;
-    auto m=inGroup() && view==Contacts && groupDraft.state==None && playback==Idle ? groups->latest(true):current();if(!m){notify("No messages yet",now);return;}
+    if(!m)m=startingInbox && unreadFor(selectedContact)>0 ? oldestUnheardForSelectedContact():current();
+    if(!m){notify("No messages yet",now);return;}
     if(playbackId!=m->id || position>=m->duration)position=0;
     playbackId=m->id;playback=playback==Playing?Paused:Playing;
   }
@@ -232,11 +248,9 @@ struct Experience {
       if(!m->listened && (inGroup()?groups->markHeard(m->id):!history || history->heard(m->id)))m->listened=true;
       // Only contact playback continues; history and draft previews are single-message.
       if(view==Contacts && draft() && draft()->state==None){
-        if(history || inGroup()){auto next=inGroup()?groups->latest(true):history->latestReceived(true,selectedContact);if(next && next->id!=finishedId){playbackId=next->id;position=0;lastInteraction=now;return;}}
-        else for(int i=0;i<count;i++){auto& next=messages[i];
-          if(next.contact==selectedContact && !next.outgoing && !next.listened && next.id!=m->id){
-            playbackId=next.id;position=0;lastInteraction=now;return;
-          }
+        auto next=oldestUnheardForSelectedContact();
+        if(next && next->id!=finishedId){
+          playbackId=next->id;position=0;lastInteraction=now;return;
         }
       }
       position=finishedDuration;playback=Idle;lastInteraction=now;notify("Playback finished",now);
