@@ -12,6 +12,7 @@
 #include <diskio_impl.h>
 #include <diskio_sdmmc.h>
 #include "BoardConfig.h"
+#include "LoopWatchdog.h"
 
 namespace {
 constexpr unsigned sectorsPerWrite=16;
@@ -32,6 +33,7 @@ bool overwriteCard(sdmmc_card_t& card) {
   for (size_t first=0; first<card.csd.capacity;) {
     const size_t count=std::min<size_t>(sectorsPerWrite,card.csd.capacity-first);
     if (!sdOK("SD overwrite",sdmmc_write_sectors(&card,zeros.get(),first,count))) return false;
+    am1::loopProgress();
     first+=count;
     if (first%1024==0) delay(1);
   }
@@ -53,6 +55,7 @@ bool eraseAndFormat(sdmmc_host_t& host) {
   // USB export exposes raw sectors, including free space. Erase the complete
   // card before formatting it for its next assignment.
   const auto erase=sdmmc_erase_sectors(&card,0,card.csd.capacity,SDMMC_ERASE_ARG);
+  am1::loopProgress();
   if (!sdOK("SD reinit after erase",sdmmc_card_init(&host,&card))) return false;
   if (memcmp(&card.cid,&cid,sizeof(cid))) { Serial.println("[RESET] SD identity changed"); return false; }
   if (!sdOK("SD erase; using overwrite",erase) && !overwriteCard(card)) return false;
@@ -64,6 +67,7 @@ bool eraseAndFormat(sdmmc_host_t& host) {
   // FatFs clears FF_MAX_SS bytes when building the partition table, even on
   // 512-byte media. Its unmounted filesystem already owns a window that size.
   static_assert(sizeof(fs->win) >= FF_MAX_SS, "Format needs the full FatFs sector window");
+  am1::loopProgress();
   const FRESULT formatResult=f_mkfs(path,&options,fs->win,sizeof(fs->win));
   if (formatResult!=FR_OK) Serial.printf("[RESET] SD format failed (%d)\n",int(formatResult));
   FRESULT mountResult=FR_NOT_READY;

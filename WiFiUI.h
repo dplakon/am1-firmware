@@ -6,6 +6,14 @@ class WiFiUI {
  void ssid(const char* p,int y=112){char b[33];am1wifi::copy(b,p);for(char* c=b;*c;c++)if(uint8_t(*c)<32 || uint8_t(*c)>126)*c='?';s.sub(b,y);}
 public:
  explicit WiFiUI(Adafruit_GFX& c):s(c){}
+ void prompt(int top=0,int bottom=240){
+  s.clipTop=top;s.clipBottom=bottom;
+  s.start("WI-FI OFFLINE",false);
+  s.title("Find network?");
+  s.sub("Click dial for Wi-Fi.",102);
+  s.sub("Turn dial to skip.",136);
+  s.footer("FIND","","PLAY");
+ }
  void draw(const am1wifi::Model& m,uint32_t now,int clipTop=0,int clipBottom=240){
   s.clipTop=clipTop;s.clipBottom=clipBottom;
   using namespace am1wifi;char b[96];s.start("SETTINGS > WI-FI",m.connected);

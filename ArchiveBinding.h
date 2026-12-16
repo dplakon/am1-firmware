@@ -22,10 +22,18 @@ inline ArchiveAccess openArchive(const char* box,const char* epoch,CheckLegacy c
   };
   if(SD.exists("/am1-revoked.bin"))return ArchiveAccess::Locked;
   if(SD.exists(marker))return matches(marker)?ArchiveAccess::Ready:ArchiveAccess::Locked;
-  // Older layouts have no assignment evidence. Only the paired snapshot format
-  // in /am1-box can identify a pre-marker archive.
-  if (SD.exists("/am1-net") || SD.exists("/am1-v2")) return ArchiveAccess::Legacy;
-  if (SD.exists("/am1-box") && !checkLegacy()) return ArchiveAccess::Legacy;
+  // A directory name alone says nothing about ownership. Never replace
+  // another pairing's complete staged binding, even before publication.
+  if (!checkLegacy()) return ArchiveAccess::Legacy;
+  if (SD.exists(staging)) {
+    File pending=SD.open(staging,FILE_READ);
+    if (!pending || pending.size()>sizeof(expected)) return ArchiveAccess::Locked;
+    size_t size=pending.size();
+    if (size && (pending.read(actual,size)!=size || memcmp(expected,actual,size))) return ArchiveAccess::Locked;
+    pending.close();
+    if (size==sizeof(expected))
+      return SD.rename(staging,marker) && matches(marker) ? ArchiveAccess::Ready : ArchiveAccess::Locked;
+  }
   File f=SD.open(staging,FILE_WRITE);
   if(!f)return ArchiveAccess::Locked;
   bool wrote=f.write(expected,sizeof(expected))==sizeof(expected);

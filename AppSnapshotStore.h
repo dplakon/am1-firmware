@@ -86,6 +86,19 @@ class AppSnapshotStore {
 public:
   // Inspect both committed copies before allowing normal recovery to repair either.
   static bool confirmsAssignment(const char* uuid,const char* epoch,char* scratch,Allowlist& candidate) {
+    // Pre-snapshot cards have no pairing evidence. Reject conflicting
+    // UUIDs in any later indexes before publishing the first owner marker.
+    if (!SD.exists(marker) && !SD.exists(fileName(0)) && !SD.exists(fileName(1))) {
+      auto compatible=[&](const char* path,size_t offset) {
+        if (!SD.exists(path)) return true;
+        File file=SD.open(path,FILE_READ);
+        uint8_t owner[36];
+        return file && file.seek(offset) && file.read(owner,sizeof(owner))==sizeof(owner)
+            && !memcmp(owner,uuid,sizeof(owner));
+      };
+      return compatible("/am1-box/users0.bin",12) && compatible("/am1-box/users1.bin",12)
+          && compatible("/am1-box/groups0.idx",4) && compatible("/am1-box/groups1.idx",4);
+    }
     File flag=SD.open(marker,FILE_READ);
     uint8_t value=0;
     if (!flag || flag.size()!=1 || flag.read(&value,1)!=1 || value!=1) return false;

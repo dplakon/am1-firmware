@@ -119,6 +119,7 @@ class GroupHistory : public am1::GroupInbox {
     if(draft.message.id){
       char path[96];
       for(int i=focus.length-1;i>=0;i--){
+        if(card->betweenCardRecords)card->betweenCardRecords();
         Record r;name(path,e.groupId,i);if(!read(path,r))return false;
         if(r.message.id==draft.message.id)return true;
       }
@@ -132,6 +133,7 @@ class GroupHistory : public am1::GroupInbox {
     auto entry=book->get(home->groupIndex);if(!entry)return nullptr;
     int visible=0;
     for(int i=focus.length-1;i>=0;--i){
+      if(card->betweenCardRecords)card->betweenCardRecords();
       char path[96];name(path,entry->groupId,i);
       Record r;if(!read(path,r))return nullptr;
       if(deleted(r.message))continue;
@@ -255,6 +257,7 @@ public:
         const auto entry=book->get(home->groupIndex);
         if(!entry)return nullptr;
         for(int i=focus.length-1;i>=0;--i){
+          if(card->betweenCardRecords)card->betweenCardRecords();
           char path[96];name(path,entry->groupId,i);Record r;
           if(!read(path,r))return nullptr;
           if(!deleted(r.message) && eligibleForPlayback(*entry,r)){focus.last=r.message.id;break;}

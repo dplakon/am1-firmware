@@ -12,13 +12,15 @@ gfx=args.libraries/'Adafruit_GFX_Library'
 if not (gfx/'Adafruit_GFX.cpp').exists():gfx=gfx/'src'
 if not (gfx/'Adafruit_GFX.cpp').exists():parser.error('Adafruit GFX source not found; pass --libraries pointing to your Arduino libraries directory')
 with tempfile.TemporaryDirectory() as tmp:
- suites=['group-history-test','group-sync-test','box-reset-test', 'nvs-startup-test', 'firmware-manifest-test', 'firmware-signature-test', 'firmware-updater-test', 'firmware-update-decision-test', 'firmware-release-test', 'app-allowlist-test', 'box-message-test', 'app-link-test', 'cloud-s3-ux-test', 'cloud-s3-ux-display-test', 'cloud-state-test', 'cloud-delete-test', 'cloud-s3-dates-test', 'usb-blocks-test', 'usb-drive-test', 'card-storage-test', 'history-performance-test', 'long-audio-test', 'contact-storage-test', 'contact-display-test', 'control-sound-test', 'mic-filter-test', 'mic-recorder-test', 'playback-filter-test', 'firmware-trial-boot-test', 'firmware-trial-runtime-test']
+ suites=['loop-watchdog-test','group-history-test','group-sync-test','box-reset-test', 'nvs-startup-test', 'firmware-manifest-test', 'firmware-signature-test', 'firmware-updater-test', 'firmware-update-decision-test', 'firmware-release-test', 'app-allowlist-test', 'box-message-test', 'app-link-test', 'cloud-s3-ux-test', 'cloud-s3-ux-display-test', 'cloud-state-test', 'cloud-delete-test', 'cloud-s3-dates-test', 'usb-blocks-test', 'usb-drive-test', 'card-storage-test', 'history-performance-test', 'long-audio-test', 'contact-storage-test', 'contact-display-test', 'control-sound-test', 'mic-filter-test', 'mic-recorder-test', 'playback-filter-test', 'firmware-trial-boot-test', 'firmware-trial-runtime-test']
  if args.wire_examples:suites.extend(['server-wire-test','group-wire-test'])
  for name in suites:
   source=Path(tmp)/(name+'.cpp')
   source.write_text((tests/(name+'.cpp')).read_text().replace('#include "../../', '#include "'+str(fw)+'/'))
   binary=Path(tmp)/name
   cmd=['clang++','-std=c++17','-fsanitize=undefined','-DARDUINO=10819']
+  if name!='firmware-trial-runtime-test':cmd+=['-DAM1_FIRMWARE_RELEASE_SEQUENCE=1']
+  if name!='app-link-test':cmd+=['-DAM1_FIRMWARE_RELEASE_VERSION="r6"']
   if name in ('box-reset-test','nvs-startup-test'):cmd+=['-I',str(tests/'nvs-support')]
   if name in ('firmware-trial-runtime-test','firmware-updater-test'):cmd+=['-I',str(tests/'ota-support'),'-I',str(tests/'app-support')]
   if name=='firmware-release-test':cmd+=['-DARDUINO_ADAFRUIT_FEATHER_ESP32S3']

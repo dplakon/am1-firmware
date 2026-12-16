@@ -462,9 +462,7 @@ void installedCardUpgrade() {
   otherBox.begin(chip,bensBox,false);
   assert(otherBox.openAssignedArchive()==ArchiveAccess::Legacy);
   assert(!SD.exists("/am1-owner.bin"));
-  SD.mkdir("/am1-v2");
-  assert(upgrade.openAssignedArchive()==ArchiveAccess::Legacy);
-  SD.remove("/am1-v2");
+  SD.mkdir("/am1-v2"); // A stale directory cannot override matching evidence.
   SD.failRename=true;
   assert(upgrade.openAssignedArchive()==ArchiveAccess::Locked && !SD.exists("/am1-owner.bin"));
   SD.failRename=false;
@@ -490,6 +488,37 @@ void installedCardUpgrade() {
   assert(next.finishRecording(900,newPath,2900) && restored.save(next));
   assert(upgrade.openAssignedArchive()==ArchiveAccess::Ready && appNvs.at("operational")==savedPairing);
   assert(SD.exists(path));
+}
+
+void adoptUnboundCards() {
+  for(auto layout:{"/am1-net","/am1-v2","/am1-box"}) {
+    Box b;
+    SD.mkdir(layout);
+    assert(b.client.openAssignedArchive()==am1::ArchiveAccess::Locked);
+    b.link();
+    auto saved=appNvs;
+    if (!strcmp(layout,"/am1-box")) {
+      auto foreign=std::make_shared<FakeFileData>();
+      foreign->bytes.resize(48);
+      memcpy(foreign->bytes.data()+12,bensBox,36);
+      SD.files["/am1-box/users0.bin"]=foreign;
+      assert(b.client.openAssignedArchive()==am1::ArchiveAccess::Legacy);
+      assert(!SD.exists("/am1-owner.bin"));
+      SD.remove("/am1-box/users0.bin");
+    }
+    writeBudget=12;
+    assert(b.client.openAssignedArchive()==am1::ArchiveAccess::Locked);
+    assert(!SD.exists("/am1-owner.bin"));
+    writeBudget=-1;
+    SD.failRename=true;
+    Box retry(false);
+    assert(retry.client.openAssignedArchive()==am1::ArchiveAccess::Locked);
+    SD.failRename=false;
+    Box reboot(false);
+    assert(reboot.client.openAssignedArchive()==am1::ArchiveAccess::Ready);
+    assert(SD.exists(layout) && SD.exists("/am1-owner.bin") && saved==appNvs);
+    assert(reboot.client.openAssignedArchive()==am1::ArchiveAccess::Ready);
+  }
 }
 
 void durableConfigAndCheckIn() {
@@ -529,7 +558,7 @@ void durableConfigAndCheckIn() {
   AppLink other(reboot.update);
   other.begin(chip,bensBox,false);
   assert(other.openAssignedArchive()==ArchiveAccess::Locked);
-  reboot.exchange(Route::Health,response(401,errorBody("unauthenticated")));
+  reboot.exchange(Route::Health,response(409,errorBody("box_not_linked")));
   assert(reboot.client.openAssignedArchive()==ArchiveAccess::Locked);
   assert(!appNvs.count("operational") && !reboot.client.hasAppliedAllowlist() && !reboot.client.messageAllowlist());
   reboot.link();
@@ -581,9 +610,9 @@ void recoveryAndTerminalResponses() {
     reboot.exchange(Route::Ack,response(204));
     assert(SD.files.at("/am1-box/app-snapshot0.bin")->bytes==SD.files.at("/am1-box/app-snapshot1.bin")->bytes);
   }
-  for (auto reason:{401,409}) {
+  {
     Box b; b.link();
-    b.exchange(Route::Snapshot,response(reason,errorBody(reason==401 ? "unauthenticated" : "box_not_linked")));
+    b.exchange(Route::Snapshot,response(409,errorBody("box_not_linked")));
     assert(!appNvs.count("operational"));
     b.exchange(Route::Code,response(200,code));
   }
@@ -660,9 +689,55 @@ void verifyMessagingCredential() {
   assert(string(b.client.messageCredential())==operational);
   b.client.checkMessageCredential();
   assert(!*b.client.messageCredential() && appNvs.count("operational"));
-  b.exchange(Route::Snapshot,response(401,errorBody("unauthenticated")));
-  assert(!b.client.operational() && !appNvs.count("operational"));
-  b.exchange(Route::Code,response(200,code));
+  const auto denied=response(401,errorBody("unauthenticated"));
+  const auto saved=appNvs.at("operational");
+  b.exchange(Route::Snapshot,denied);
+  assert(b.client.operational() && !*b.client.messageCredential());
+  assert(appNvs.at("operational")==saved && string(b.frame().notice)=="Checking app link");
+  b.exchange(Route::Health,response(204));
+  assert(string(b.client.messageCredential())==operational && !appNvs.count("auth-retry"));
+
+  // Three separate requests in a burst, across restart. No erase until a
+  // fresh rejection after the window, even when the first two are durable.
+  Box first(false);
+  first.exchange(Route::Snapshot,denied);
+  first.exchange(Route::Health,denied);
+  Box burst(false);
+  assert(!*burst.client.messageCredential());
+  burst.exchange(Route::Snapshot,denied);
+  assert(appNvs.at("operational")==saved);
+  Box late(false);
+  late.now=1801000;
+  late.exchange(Route::Snapshot,denied);
+  assert(!late.client.operational() && !appNvs.count("operational"));
+  late.exchange(Route::Code,response(200,code));
+
+  Box failedWrite;
+  failedWrite.link();
+  Preferences::writeOK=false;
+  failedWrite.exchange(Route::Snapshot,denied);
+  failedWrite.exchange(Route::Health,denied);
+  failedWrite.now+=1801000;
+  failedWrite.exchange(Route::Health,denied);
+  assert(failedWrite.client.operational());
+  Preferences::writeOK=true;
+  failedWrite.now+=10001;
+  failedWrite.exchange(Route::Health,response(204));
+  assert(string(failedWrite.client.messageCredential())==operational);
+
+  Box spread;
+  spread.link();
+  spread.exchange(Route::Snapshot,denied);
+  spread.now+=900000;
+  spread.exchange(Route::Health,denied);
+  assert(spread.client.operational());
+  spread.now+=900000;
+  spread.exchange(Route::Health,denied);
+  assert(!spread.client.operational());
+  AuthFailures strikes{1800000000,2,123};
+  assert(!strikes.confirmed(1800001799) && strikes.confirmed(1800001800));
+  auto rewind=strikes.afterDenial(1799999999);
+  assert(rewind.count==1 && rewind.first==1799999999);
 }
 
 void firmwareHealthAndSyncEvidence() {
@@ -870,6 +945,7 @@ int main(int argc,char** argv) {
   pickupFailuresAndReplacement();
   credentialPersistence();
   installedCardUpgrade();
+  adoptUnboundCards();
   durableConfigAndCheckIn();
   migrateLegacySnapshotOnBoot();
   withholdAckAndKeepPreviousAllowlist();

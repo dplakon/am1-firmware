@@ -19,11 +19,12 @@ For the 4 MB Feather with PSRAM, run from the sketch directory. Use the README s
 fqbn=esp32:esp32:adafruit_feather_esp32s3:PartitionScheme=min_spiffs,PSRAM=enabled
 arduino-cli compile --jobs 4 --fqbn "$fqbn" \
   --build-property 'compiler.c.elf.extra_flags=-Wl,--wrap=nvs_flash_init' \
+  --build-property 'compiler.cpp.extra_flags=-DAM1_FIRMWARE_RELEASE_SEQUENCE=4 -DAM1_FIRMWARE_RELEASE_VERSION="r8"' \
   --build-path ../family4 .
-python3 tools/flash-test-box.py ../family4
+python3 tools/flash-test-box.py ../family4 --board 4mb --sequence 4 --version r8
 ```
 
-The last command checks the default release identity, application size, partition layout and attached board without writing. Only after review, add `--upload` to upload the 4 MB build. This replaces firmware and boot selection while retaining NVS. Leave the paired FAT32 card installed. On the preceding firmware, sync contacts, save a short recording and leave a draft before the update. Record the Box UUID. Use disposable test data for the separate reset test.
+The last command checks the specified release identity, application size, partition layout and attached board without writing. Only after review, add `--upload` to upload the checked build (use --board 8mb for the larger Feather). This replaces firmware and boot selection while retaining NVS. Leave the paired FAT32 card installed. On the preceding firmware, sync contacts, save a short recording and leave a draft before the update. Record the Box UUID. Use disposable test data for the separate reset test.
 
 ## After updating
 

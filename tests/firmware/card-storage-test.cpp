@@ -11,7 +11,7 @@ int main(){
  const char* box="11111111-1111-4111-8111-111111111111";
  const char* epoch="22222222-2222-4222-8222-222222222222";
  auto openArchive=[](const char* box,const char* epoch){
-   return am1::openArchive(box,epoch,[]{ return false; });
+   return am1::openArchive(box,epoch,[]{ return !SD.exists("/am1-box"); });
  };
  using am1::ArchiveAccess;
  writeBudget=5;
@@ -20,6 +20,7 @@ int main(){
  SD.failRename=true;
  assert(openArchive(box,epoch)==ArchiveAccess::Locked);
  SD.failRename=false;
+ assert(openArchive(epoch,box)==ArchiveAccess::Locked); // A complete foreign staging file is evidence.
  assert(openArchive(box,epoch)==ArchiveAccess::Ready);
  assert(SD.rename("/am1-owner.bin","/am1-revoked.bin"));
  assert(openArchive(box,epoch)==ArchiveAccess::Locked);
@@ -34,6 +35,10 @@ int main(){
  auto original0=SD.files["/am1-box/state0.bin"]->bytes,original1=SD.files["/am1-box/state1.bin"]->bytes;
  assert(openArchive(box,epoch)==ArchiveAccess::Legacy && !SD.exists("/am1-owner.bin"));
  Storage interrupted;am1::Experience partial;writeBudget=0;assert(!interrupted.begin(partial) && !SD.exists("/am1-box/card-store.ready"));writeBudget=-1;
+ // Power loss inside the first checkpoint must leave a retryable import.
+ writeBudget=24*80+5;
+ Storage tornRoot;assert(!tornRoot.begin(partial));writeBudget=-1;
+ assert(!SD.exists("/am1-box/history.bin"));
  Storage store;am1::Experience d;assert(store.begin(d));assert(d.count==24 && d.volumePercent==75 && d.draft()->state==am1::DraftReady);
  assert(SD.files["/am1-box/state0.bin"]->bytes==original0 && SD.files["/am1-box/state1.bin"]->bytes==original1);
  for(int id=125;id<2125;id++)append(d,id);
