@@ -250,22 +250,23 @@ public:
   am1::Message* row(int n)override{return n>=0 && n<rows?lookup(n,-1):nullptr;}
   am1::Message* byId(int id)override{return lookup(-1,id);}
   am1::Message* latest(bool eligible)override{
-    if(eligible){
-      if(!focus.eligible)return nullptr;
-      // Find the next audible unread item after playback ends, never mid-stream.
-      if(focus.last<0){
-        const auto entry=book->get(home->groupIndex);
-        if(!entry)return nullptr;
-        for(int i=focus.length-1;i>=0;--i){
-          if(card->betweenCardRecords)card->betweenCardRecords();
-          char path[96];name(path,entry->groupId,i);Record r;
-          if(!read(path,r))return nullptr;
-          if(!deleted(r.message) && eligibleForPlayback(*entry,r)){focus.last=r.message.id;break;}
-        }
+    if(!eligible)return incoming?byId(focus.latestId):nullptr;
+    if(!focus.eligible)return nullptr;
+    const auto entry=book->get(home->groupIndex);
+    if(!entry)return nullptr;
+    // Records are oldest first on card, but visible history rows are newest first.
+    int row=rows-1;
+    for(int i=0;i<focus.length;++i){
+      if(card->betweenCardRecords)card->betweenCardRecords();
+      char path[96];name(path,entry->groupId,i);Record r;
+      if(!read(path,r))return nullptr;
+      if(deleted(r.message))continue;
+      if(eligibleForPlayback(*entry,r)){
+        cached=r;cachedRow=row;return &cached.message;
       }
-      return focus.last>=0?byId(focus.last):nullptr;
+      --row;
     }
-    return incoming?byId(focus.latestId):nullptr;
+    return nullptr;
   }
   bool markHeard(int id)override{
     auto m=byId(id);
@@ -278,7 +279,6 @@ public:
     if(!entry)return false;
     if(eligibleForPlayback(*entry,record)){
       --ambient;--focus.eligible;
-      if(focus.last==id)focus.last=-1;
     }
     m->listened=true;--unread;--focus.fresh;home->lightCount=home->unread();
     return true;

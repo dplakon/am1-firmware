@@ -13,7 +13,7 @@ This repository contains the **ESP32-S3 Feather + 2.4-inch TFT FeatherWing firmw
 - One contact or history item per screen, smooth antialiased monospaced text, and status messages limited to 20 characters on one header line.
 - When asleep with no unread messages, a blue ring, red ball and white triangular pyramid gently animate, matching the dial, record and play controls in the marketing film's style. New messages restore the large unread count; the dial wakes the box as before.
 - Message history with send/receipt dates, heard/unheard counts, individual deletion and clear history.
-- Automatic playback of remaining unheard messages after the latest received message.
+- Play starts with the selected contact’s oldest unheard message and continues through the newest unheard message.
 - On-device Wi-Fi selection and password entry, saved credentials, reconnect, and volume control.
 - Soft dial ticks and distinct short bleeps for dial click, Record and Play; generated locally and controlled by the volume setting.
 - SD-capacity-based history with bounded RAM use; no fixed 24-message limit.
@@ -116,7 +116,7 @@ To start over with the card installed, open **Settings > Disk > Erase & set up a
 
 | Screen | Turn dial | Click dial | Record | Play |
 | --- | --- | --- | --- | --- |
-| Contact | Choose contact or Settings | Open history | Hold to record; release to finish | Latest received message, then remaining unheard messages |
+| Contact | Choose contact or Settings | Open history | Hold to record; release to finish | Play unheard messages oldest first. If all are heard, replay the latest received message. |
 | Draft | Navigate when idle | Send | Hold to replace draft | Preview / pause |
 | Sending | Locked | Locked | Cancel send, keep draft | Locked |
 | History | Choose message | Open delete confirmation | Back to contacts | Play / pause selected message |
