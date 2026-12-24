@@ -5,6 +5,7 @@
 #include <freertos/stream_buffer.h>
 #include <freertos/portmacro.h>
 #include <esp_attr.h>
+#include <esp_heap_caps.h>
 #include <cmath>
 #include "BoardConfig.h"
 #include "MicFilter.h"
@@ -97,35 +98,68 @@ public:
     running=false;
     pinMode(board::speakerData,OUTPUT);digitalWrite(board::speakerData,LOW);
   }
-  void release(){stop();if(queue){vStreamBufferDelete(queue);queue=nullptr;}wav.abort();}
-  bool begin(int id){
-    release();error="";captured=0;level=peakLevel=workerLevel=workerPeak=0;clipped=workerClipped=false;
-    stopRequested=overflow=false;workerError="";workerDone=true;
-    if(!wav.begin(id)){error=wav.error;return false;}
-    // Maintain a large SD-stall buffer when possible; a fragmented heap may
-    // only have a smaller contiguous allocation available on a no-PSRAM S3.
-    for(size_t capacity:{32768u,24576u,16384u}){
-      queue=xStreamBufferCreate(capacity,1);
-      if(queue)break;
-    }
-    if(!queue){error="Audio memory low";release();return false;}
+private:
+  struct Buffers {size_t queueBytes,descriptors;};
+  static constexpr size_t dmaFrames=256,taskBytes=6144;
+  static constexpr uint32_t dmaCaps=MALLOC_CAP_INTERNAL|MALLOC_CAP_DMA;
+  void releaseCapture(){
+    stop();
+    if(queue){vStreamBufferDelete(queue);queue=nullptr;}
+  }
+  esp_err_t startCapture(Buffers buffers){
+    stopRequested=overflow=false;
+    queue=xStreamBufferCreate(buffers.queueBytes,1);
+    if(!queue){error="Audio memory low";return ESP_ERR_NO_MEM;}
     i2s_chan_config_t config=I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0,I2S_ROLE_MASTER);
-    config.dma_desc_num=12;config.dma_frame_num=256;
-    if(i2s_new_channel(&config,nullptr,&rx)!=ESP_OK){error="Mic memory low";release();return false;}
+    config.dma_desc_num=buffers.descriptors;config.dma_frame_num=dmaFrames;
+    esp_err_t result=i2s_new_channel(&config,nullptr,&rx);
+    if(result!=ESP_OK){error="Mic channel failed";return result;}
     i2s_std_config_t standard={};standard.clk_cfg=I2S_STD_CLK_DEFAULT_CONFIG(board::captureRate);
     standard.slot_cfg=I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_32BIT,I2S_SLOT_MODE_STEREO);
     standard.gpio_cfg.mclk=I2S_GPIO_UNUSED;standard.gpio_cfg.bclk=gpio_num_t(board::bclk);
     standard.gpio_cfg.ws=gpio_num_t(board::lrclk);standard.gpio_cfg.dout=I2S_GPIO_UNUSED;standard.gpio_cfg.din=gpio_num_t(board::micData);
-    if(i2s_channel_init_std_mode(rx,&standard)!=ESP_OK){error="Mic setup failed";release();return false;}
+    result=i2s_channel_init_std_mode(rx,&standard);
+    if(result!=ESP_OK){error="Mic setup failed";return result;}
     i2s_event_callbacks_t callbacks={};callbacks.on_recv_q_ovf=overrun;
-    if(i2s_channel_register_event_callback(rx,&callbacks,this)!=ESP_OK){error="Mic callback failed";release();return false;}
+    result=i2s_channel_register_event_callback(rx,&callbacks,this);
+    if(result!=ESP_OK){error="Mic callback failed";return result;}
     acceptOverrun=true;
-    if(i2s_channel_enable(rx)!=ESP_OK){error="Mic start failed";release();return false;}
+    result=i2s_channel_enable(rx);
+    if(result!=ESP_OK){error="Mic start failed";return result;}
     running=true;workerDone=false;
-    if(xTaskCreatePinnedToCore(captureTask,"am1-mic",6144,this,3,nullptr,0)!=pdPASS){
-      workerDone=true;error="Mic task failed";release();return false;
+    if(xTaskCreatePinnedToCore(captureTask,"am1-mic",taskBytes,this,3,nullptr,0)!=pdPASS){
+      workerDone=true;error="Mic task failed";return ESP_ERR_NO_MEM;
     }
-    return true;
+    return ESP_OK;
+  }
+public:
+  void release(){releaseCapture();wav.abort();}
+  bool begin(int id){
+    release();error="";captured=0;level=peakLevel=workerLevel=workerPeak=0;clipped=workerClipped=false;
+    workerError="";workerDone=true;
+    if(!wav.begin(id)){error=wav.error;return false;}
+    // Budget the contiguous SD queue together with the stereo 32-bit DMA
+    // buffers and worker stack. Keep headroom for driver overhead and Wi-Fi.
+    constexpr Buffers profiles[]={{32768,12},{24576,8},{16384,6}};
+    constexpr size_t reserve=taskBytes+24*1024;
+    for(auto buffers:profiles){
+      const size_t dmaBytes=buffers.descriptors*dmaFrames*2*sizeof(int32_t);
+      if(buffers.queueBytes>16384 && (heap_caps_get_free_size(dmaCaps)<buffers.queueBytes+dmaBytes+reserve ||
+         heap_caps_get_largest_free_block(dmaCaps)<buffers.queueBytes))continue;
+      const esp_err_t result=startCapture(buffers);
+      if(result==ESP_OK){
+        error="";
+        Serial.printf("[MIC] started queue=%u DMA=%u bytes\n",unsigned(buffers.queueBytes),unsigned(dmaBytes));
+        return true;
+      }
+      Serial.printf("[MIC] %s: %s (0x%x) queue=%u DMA=%u free DMA=%u largest=%u bytes\n",
+        error,esp_err_to_name(result),unsigned(result),unsigned(buffers.queueBytes),unsigned(dmaBytes),
+        unsigned(heap_caps_get_free_size(dmaCaps)),unsigned(heap_caps_get_largest_free_block(dmaCaps)));
+      // Keep the same open WAV across attempts. No worker started on failure.
+      releaseCapture();
+      if(result!=ESP_ERR_NO_MEM)break;
+    }
+    wav.abort();return false;
   }
   bool service(){
     if(!running)return true;

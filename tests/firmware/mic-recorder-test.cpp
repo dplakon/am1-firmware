@@ -6,6 +6,13 @@
 
 namespace {
 size_t largestQueue=32768, selectedQueue=0;
+size_t maxDescriptors=12,initAttempts=0;
+esp_err_t initFixture(i2s_chan_handle_t rx,const i2s_std_config_t* standard){
+  ++initAttempts;
+  assert(allocated==selectedQueue && rx->config.dma_frame_num==256);
+  if(rx->config.dma_desc_num>maxDescriptors)return ESP_ERR_NO_MEM;
+  return i2s_channel_init_std_mode(rx,standard);
+}
 uint32_t inputLimit=0;
 constexpr uint32_t warmup=am1audio::sampleRate/10;
 
@@ -40,7 +47,9 @@ esp_err_t readFixture(i2s_chan_handle_t rx,void* data,size_t bytes,size_t* read,
 // Exercise the production recorder with deterministic I2S input and heap limits.
 #define xStreamBufferCreate allocateQueue
 #define i2s_channel_read readFixture
+#define i2s_channel_init_std_mode initFixture
 #include "../../MicRecorder.h"
+#undef i2s_channel_init_std_mode
 #undef i2s_channel_read
 #undef xStreamBufferCreate
 
@@ -56,11 +65,12 @@ void drainTo(MicRecorder& mic,uint32_t frames){
   while(mic.frames()<frames){assert(mic.service());delay(1);assert(millis()-started<5000);}
 }
 
-void checkRecording(MicRecorder& mic,int id,size_t budget){
+void checkRecording(MicRecorder& mic,int id,size_t budget,size_t limit=0){
   const uint32_t capture=am1audio::sampleRate+StreamingWav::trimFrames;
   inputLimit=warmup+capture;
-  largestQueue=budget;selectedQueue=0;
-  assert(mic.begin(id) && selectedQueue==budget);
+  largestQueue=limit?limit:budget;selectedQueue=initAttempts=0;
+  assert(mic.begin(id) && selectedQueue==budget && !mic.error[0]);
+  assert(currentChannel->config.dma_desc_num==(budget==32768?12u:budget==24576?8u:6u));
   drainTo(mic,capture);
   char path[64];
   assert(mic.finalize(path,sizeof(path)) && !mic.clipped && mic.duration()==1000);
@@ -90,6 +100,23 @@ int main(){
   checkRecording(mic,100,32768);
   checkRecording(mic,101,24576);
   checkRecording(mic,102,16384);
+
+  // A 24 KiB queue alone fits the reported Feather heap, but leaves little
+  // room for DMA and the worker. Start small without a failed driver call.
+  freeDma=66780;largestDma=27636;
+  checkRecording(mic,121,16384,largestDma);
+  assert(initAttempts==1);
+  freeDma=128*1024;largestDma=64*1024;
+  // Fragmentation can still prevent DMA setup despite the up-front estimate.
+  maxDescriptors=6;
+  checkRecording(mic,122,16384,32768);
+  assert(initAttempts==3);
+  maxDescriptors=4;initAttempts=0;
+  assert(!mic.begin(123) && initAttempts==3 && !strcmp(mic.error,"Mic setup failed"));
+  cleanup(mic);maxDescriptors=12;
+  failStage=2;initAttempts=0;
+  assert(!mic.begin(124) && initAttempts==1 && !strcmp(mic.error,"Mic setup failed"));
+  cleanup(mic);failStage=0;
 
   largestQueue=8192;
   assert(!mic.begin(103) && !strcmp(mic.error,"Audio memory low"));

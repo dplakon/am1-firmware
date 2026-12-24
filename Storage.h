@@ -13,8 +13,7 @@ class Storage : public LegacyStorage, public am1::HistoryStore {
  int contactTotal[am1::Experience::contactCapacity]={},contactReceived[am1::Experience::contactCapacity]={},contactNew[am1::Experience::contactCapacity]={};
  int contactTail[am1::Experience::contactCapacity],contactLatest[am1::Experience::contactCapacity];
  int filteredContact=-1,filteredRow=-1,filteredSlot=-1;
- am1::Experience meta,scratch;
- uint8_t bytes[am1store::bufferSize+16],verify[am1store::bufferSize+16];
+ am1::Experience meta;
  struct Cache {int slot=-1;am1::Message message;};Cache cache[4];int nextCache=0,cursorRow=-1,cursorSlot=-1;
  bool raw(uint32_t slot,am1::Message& m){
   if(betweenCardRecords)betweenCardRecords();
@@ -89,6 +88,7 @@ public:
  void space(am1::Experience& d){d.diskTotal=SD.totalBytes();uint64_t used=SD.usedBytes();d.diskFree=d.diskTotal>used?d.diskTotal-used:0;}
  bool begin(am1::Experience& d){
   ready=false;
+  auto& scratch=recovered; // Import first, then reuse for checkpoint validation.
   const bool marked=SD.exists(marker);
   const bool hasRoot=SD.exists(checkpoints[0]) || SD.exists(checkpoints[1]);
   // Never open the live catalog for truncation. A marker alone cannot

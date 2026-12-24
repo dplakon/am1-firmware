@@ -52,8 +52,9 @@ bool usbReady=false,usbMode=false;
 ContactsUI ui(canvas);
 WiFiSettings wifi;
 WiFiUI wifiUI(canvas);
-MessageUploader uploader;
-MessageReceiver inbox;
+am1message::TransferBuffers messageBuffers;
+MessageUploader uploader(messageBuffers);
+MessageReceiver inbox(messageBuffers);
 GroupBook groups;
 GroupHistory groupHistory;
 GroupControls groupControls(groups,groupHistory,device);
@@ -125,11 +126,16 @@ void browseAction(int delta,uint32_t now){
 }
 void playPressAction(uint32_t now){
   hushAlert(now);
-  if(uploader.busy()){device.wake(now);return;}
-  if(routeContacts('p',0,now) || routeWiFi('p',0,now))return;
+  if(uploader.busy()){device.wake(now);Serial.println("[PLAY] upload busy");return;}
+  if(routeContacts('p',0,now)){Serial.println("[PLAY] contact menu");return;}
+  if(routeWiFi('p',0,now)){Serial.println("[PLAY] Wi-Fi menu");return;}
   inbox.suspend(now);
   if(device.current() && !device.recording())wifi.prepareAudio(now);
+  const auto before=device.playback;
   device.play(now);
+  const char* result=device.notice[0]?device.notice:
+    device.playback==before?"no action here":device.playback==am1::Paused?"paused":"play requested";
+  Serial.printf("[PLAY] %s\n",result);
 }
 void drawScreen(uint32_t now){
   static const char* wifiNotice="";static uint32_t wifiNoticeSince=0;
@@ -226,9 +232,9 @@ void leaveUSB(){
 void serviceUSB(uint32_t now){
   // No network polling, SD writes, TFT drawing, audio, notifications or sleep here.
   // Eject alone leaves the box paused, so stale host requests cannot race app writes.
-  bool done=knobKey.pressed(encoderOK && !encoder.digitalRead(24),now);
-  playKey.pressed(digitalRead(board::play)==LOW,now);
-  recordKey.pressed(digitalRead(board::record)==LOW,now);
+  bool done=knobKey.poll(encoderOK && !encoder.digitalRead(24),now,"DIAL",Serial);
+  if(playKey.poll(digitalRead(board::play)==LOW,now,"PLAY",Serial))Serial.println("[PLAY] USB export active");
+  recordKey.poll(digitalRead(board::record)==LOW,now,"REC",Serial);
 #if AM1_BENCH_CONTROLS
   if(Serial.available()){char c=Serial.read();if(c=='k')done=true;}
 #endif
@@ -300,12 +306,14 @@ void dialPressAction(uint32_t now){
     if(!contacts.ready){device.notify("Contacts unavailable",now);return;}
     if(appLink.checkingLink()){device.notify("Checking app link",now);return;}
     if(WiFi.status()!=WL_CONNECTED){device.notify("Connect Wi-Fi first",now);return;}
+    if(time(nullptr)<am1app::kValidClock){device.notify("Syncing clock",now);return;}
     if(!storage.save(device)){device.notify("Save failed",now);return;}
     if(!device.contactActive[device.selectedContact]){device.notify("Could not deliver",now);return;}
     wifi.prepareAudio(now); // Keep scans/reconnects out of this transfer as well.
     const auto group=device.inGroup()?groups.get(device.groupIndex):nullptr;
     if(device.inGroup() && (!group || !groups.available || !group->active || !group->canSend ||
        !groupHistory.matches(*group))){device.notify("Group unavailable",now);return;}
+    inbox.suspend(now); // Hand off the shared message buffers until the send finishes.
     bool started=group?uploader.beginGroup(device.draft()->message,identity.uuid,appLink.messageCredential(),
         group->groupId,group->membershipId,millis()):
         uploader.begin(device.draft()->message,identity.uuid,appLink.messageCredential(),contacts.items[device.selectedContact].userId,millis());
@@ -629,6 +637,9 @@ void setup(){
   bootStage(BootContacts);
   contacts.attach(device);
   bootStage(BootReady);
+  Serial.printf("[BTN] PLAY GPIO%d=%s REC GPIO%d=%s DIAL=%s\n",
+    board::play,digitalRead(board::play)?"HIGH":"LOW",board::record,digitalRead(board::record)?"HIGH":"LOW",
+    !encoderOK?"missing":encoder.digitalRead(24)?"HIGH":"LOW");
   Serial.printf("Wi-Fi ready; free internal RAM: %u\n",unsigned(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)));
   help();
 }
@@ -642,9 +653,9 @@ void loop(){
     else{device.recordedMs=recorder.duration();device.micLevel=recorder.level;device.micClipped=recorder.clipped;}
   }
   player.progress(device);device.tick(now);
-  if(playKey.pressed(digitalRead(board::play)==LOW,now))control('p',0,now);
+  if(playKey.poll(digitalRead(board::play)==LOW,now,"PLAY",Serial))control('p',0,now);
   bool wasRecordDown=recordKey.down;
-  if(recordKey.pressed(digitalRead(board::record)==LOW,now))control('c',0,now);
+  if(recordKey.poll(digitalRead(board::record)==LOW,now,"REC",Serial))control('c',0,now);
   if(wasRecordDown && !recordKey.down){
     pendingControl.recordReleased();
     if(device.recording())device.finishRequested=true;
@@ -654,7 +665,7 @@ void loop(){
     lastEncoder=now;int32_t next=encoder.getEncoderPosition();
     // Clockwise advances down the list; counterclockwise moves up.
     if(next!=encoderPosition){int64_t delta=int64_t(next)-encoderPosition;control('b',int(std::max(int64_t(-24),std::min(int64_t(24),delta))),now);encoderPosition=next;}
-    if(knobKey.pressed(!encoder.digitalRead(24),now))control('k',0,now);
+    if(knobKey.poll(!encoder.digitalRead(24),now,"DIAL",Serial))control('k',0,now);
   }
   if(usbMode){delay(1);return;}
   // One command per loop prevents pasted serial input from starving audio capture.
@@ -672,14 +683,21 @@ void loop(){
   serviceUpload(millis());
   bool audioBusy=device.recording() || device.playback==am1::Playing || alertSound.active() || pendingControl.input;
   bool backgroundQuiet=millis()-device.lastInteraction>=2000;
-  bool networkAllowed=backgroundQuiet && WiFi.status()==WL_CONNECTED && !audioBusy && !uploader.busy()
+  const time_t wallTime=time(nullptr);
+  const bool connected=WiFi.status()==WL_CONNECTED;
+  const bool online=am1app::networkReady(connected,wallTime);
+  static bool waitingForClock=false;
+  if(connected && !online && !waitingForClock)Serial.println("[NET] waiting for clock");
+  if(online && waitingForClock)Serial.println("[NET] clock ready");
+  waitingForClock=connected && !online;
+  bool networkAllowed=backgroundQuiet && online && !audioBusy && !uploader.busy()
       && device.view!=am1::WiFiSettings && !device.confirmingDeletion();
   inbox.service(millis(),device,storage,contacts,networkAllowed && !groupService.busy() && !firmwareUpdater.ownsConnection() && !appLink.busy() && contacts.ready
       && appLink.messageAllowlist(),identity.uuid,appLink.messageCredential());
   if(inbox.takeCredentialCheck())appLink.checkMessageCredential();
   bool appAllowed=networkAllowed && !recorder.active() && !inbox.busy() && !groupService.busy();
   const bool linkedBefore=appLink.operational();
-  if (!firmwareUpdater.ownsConnection()) appLink.service(millis(),time(nullptr),appAllowed,player.cardOK,storage.ready);
+  if (!firmwareUpdater.ownsConnection()) appLink.service(millis(),wallTime,appAllowed,player.cardOK,storage.ready);
   static bool checkingLink=false;
   if(checkingLink!=appLink.checkingLink()){
     checkingLink=appLink.checkingLink();
@@ -748,7 +766,6 @@ void loop(){
     uploader.busy() || inbox.busy() || groupService.busy(), device.saving || device.deleteRequested || inbox.savingMessage(),
     usbMode || usbDrive.mounted(), firmwareTrial.pendingVerification()
   };
-  const bool online = WiFi.status()==WL_CONNECTED && time(nullptr)>=am1app::kValidClock;
   am1::loopProgress(); // Audio and network work completed. OTA advances one step.
   if(firmwareTrial.updates.readable())firmwareUpdater.service(millis(),activity,online,networkAllowed && !appLink.busy() && !groupService.busy(),identity.uuid,appLink.messageCredential());
   if (firmwareUpdater.currentState()==am1firmware::InstallerState::ReadyToReboot) ESP.restart();

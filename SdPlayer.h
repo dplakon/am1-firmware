@@ -50,7 +50,7 @@ class SdPlayer {
     readFrames+=real;pendingOffset=0;pendingBytes=frames*4;return true;
   }
   void fail(am1::Experience& d,const char* reason) {
-    stop();d.playback=am1::Paused;d.notify(reason,millis());Serial.println(reason);
+    stop();d.playback=am1::Paused;d.notify(reason,millis());Serial.printf("[PLAY] failed: %s\n",reason);
   }
 public:
   bool cardOK=false;
@@ -120,6 +120,7 @@ public:
       pendingBytes=pendingOffset=0;messageId=m->id;
       if(i2s_channel_enable(tx)!=ESP_OK) {fail(d,"Audio start failed");return;}
       running=true;
+      Serial.printf("[PLAY] audio started volume=%d%%\n",volumePercent);
     }
     if(pendingOffset==pendingBytes && !fill(256)) {fail(d,"SD read failed");return;}
     size_t accepted=0;

@@ -15,7 +15,11 @@ namespace scripted {
 inline int open=0;
 inline std::vector<std::string> requests,hosts;
 inline std::string response;
-inline bool stall=false,earlyReply=false;
+inline bool stall=false,earlyReply=false,failConnect=false;
+inline bool limitUploads=false;
+inline std::vector<int> at6144;
+inline const void* pendingWrite=nullptr;
+inline size_t pendingLength=0;
 }
 inline esp_tls_t* esp_tls_init() {
   assert(++scripted::open==1);
@@ -23,9 +27,30 @@ inline esp_tls_t* esp_tls_init() {
 }
 inline int esp_tls_conn_new_async(const char* host,int,int port,const esp_tls_cfg_t* cfg,esp_tls_t* t) {
   assert(port==443 && cfg->non_block && cfg->crt_bundle_attach);
-  t->host=host; return 1;
+  t->host=host; return scripted::failConnect?-1:1;
 }
 inline ssize_t esp_tls_conn_write(esp_tls_t* t,const void* data,size_t size) {
+  if (scripted::limitUploads) {
+    const size_t end=t->request.find("\r\n\r\n");
+    if (end!=std::string::npos) {
+      assert(size<=1024);
+      if (scripted::pendingWrite) {
+        assert(data==scripted::pendingWrite && size==scripted::pendingLength);
+        scripted::pendingWrite=nullptr;
+      }
+      if (t->request.size()-end-4==6144 && !scripted::at6144.empty()) {
+        int result=scripted::at6144.back();
+        scripted::at6144.pop_back();
+        if (result==ESP_TLS_ERR_SSL_WANT_WRITE || result==ESP_TLS_ERR_SSL_WANT_READ) {
+          scripted::pendingWrite=data;
+          scripted::pendingLength=size;
+        }
+        return result;
+      }
+      t->request.append(static_cast<const char*>(data),size);
+      return size;
+    }
+  }
   size=std::min(size,size_t(71)); t->request.append(static_cast<const char*>(data),size); return size;
 }
 inline ssize_t esp_tls_conn_read(esp_tls_t* t,void* data,size_t size) {

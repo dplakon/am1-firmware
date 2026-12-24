@@ -209,7 +209,7 @@ Date labels show local queue acceptance time for sent messages and local receipt
 | `tests/firmware/` | Native C++ regression tests and hardware/filesystem mocks |
 | `BUILD.txt` | Last recorded board build size and validation results |
 
-Normal audio, SD and display work runs through the main loop. A microphone worker drains I²S into a 32 KiB PCM queue (24 or 16 KiB if contiguous RAM is limited); it does not access the filesystem. The queue retains the final 75 ms for trimming, and the WAV writer holds just the 10 ms fade. USB callbacks access SD only in the dedicated export mode. Screen snapshots prevent incoming state changes from tearing the band-rendered UI.
+Normal audio, SD and display work runs through the main loop. A microphone worker drains I²S into a PCM queue without accessing the filesystem. At recording start the firmware budgets for the queue, DMA buffers and task stack together. It tries smaller queue and DMA pairs when RAM is tight (32/24, 24/16 or 16/12 KiB). Smaller buffers tolerate shorter stalls but preserve the same sample rate and recording length. The queue retains the final 75 ms for trimming, and the WAV writer holds just the 10 ms fade. USB callbacks access SD only in the dedicated export mode. Screen snapshots prevent incoming state changes from tearing the band-rendered UI.
 
 ### Build and upload with Arduino CLI
 
@@ -351,6 +351,19 @@ At 115200 baud, each app exchange prints an `[AM1APP]` line with its route, stat
 
 ### Serial controls and diagnostics
 
+Open Serial Monitor at **115200 baud**. The `[BTN]` boot line shows the starting levels of Play (GPIO 39), Record (GPIO 38) and the dial switch. Each should be HIGH when released. In normal use, each switch logs its raw changes and the presses and releases that survive the 30 ms debounce interval. Times are milliseconds since startup. A typical tap on Play with a draft selected looks like this.
+
+```text
+[BTN] 1000 PLAY raw=LOW
+[BTN] 1030 PLAY PRESS
+[PLAY] play requested
+[PLAY] audio started volume=50%
+[BTN] 1200 PLAY raw=HIGH
+[BTN] 1230 PLAY RELEASE
+```
+
+If another switch logs normally but holding Play for half a second produces no raw change, check the Play switch and its connections to GPIO 39 and GND. Repeated short pulses without a PRESS can indicate an unstable contact. After PRESS, check `[PLAY]` for a menu action, missing recording, pause or playback error. An audio start confirms the digital output started. It cannot confirm audible sound from the speaker.
+
 Shipping builds ignore serial input. For a dedicated bench build only, add `-DAM1_BENCH_CONTROLS=1` to `compiler.cpp.extra_flags` and open Serial Monitor at **115200 baud**. Only bench builds accept these commands.
 
 | Key | Action |
@@ -367,6 +380,8 @@ Shipping builds ignore serial input. For a dedicated bench build only, add `-DAM
 During USB export on a bench build, only `k` acts on serial input. Boot logs report SD mount attempts, saved-state readiness, free internal memory and the public Box UUID; do not post private configuration files with diagnostics.
 
 If startup restarts, capture the `[BOOT]` lines at 115200 baud. They identify Wi-Fi, identity, clock and contact initialization, along with free RAM, the largest free block and task stack low-water bytes. The reset reason and previous boot stage are printed after the SD status so a native-USB disconnect does not hide where the previous boot stopped. A successful boot ends with `[BOOT] ready`. An SD mount that succeeds at 1 MHz after a failed 4 MHz attempt uses the existing fallback; it is not a reason to format the card.
+
+If the Box shows `Mic setup failed`, capture the `[MIC]` lines at 115200 baud. This failure occurs during I²S initialization, before the first sample. The log gives the driver result and available DMA memory before cleanup. An `ESP_ERR_NO_MEM` line followed by `[MIC] started` means a smaller buffer pair worked. The separate free internal RAM line is measured after cleanup.
 
 Contact persistence shares a single bounded I/O workspace on the main task and verifies each saved copy in 64-byte chunks. It must not be called concurrently from a worker or USB callback. This avoids nesting two large local buffers beneath the contact-book copy on the default 8 KiB task stack. After compiling, check the actual ESP32 frames with:
 
@@ -392,6 +407,10 @@ Send, poll and delivery ACK use the same device hostname, Box UUID and operation
 
 The Box sends a canonical 32 kHz mono 16-bit PCM WAV lasting 0.5–60 seconds. Its upload key includes the Box UUID, recording number and CRC32 of the whole file. A 201 with a matching receipt confirms queueing. On network loss or 503, the Box retries the same file and key up to three times with increasing delays and jitter. Record cancels a pending send. A failed send keeps the draft. Admission failures display **Could not deliver**. A disabled route displays **Messages unavailable** and pauses further attempts for at least five minutes. The client honors the server’s Retry-After delay.
 
+The uploader and direct inbox take turns using 6 KiB of shared buffers. After checking the WAV, the uploader closes it during the TLS handshake, reopens it before writing the request and verifies the size and checksum before completing the upload. A changed file stops the transfer. The uploader reads 2 KiB from SD at a time and sends up to 1 KiB per write. It schedules the next write after 5 ms, or retries the same bytes after 10 ms if the connection is temporarily busy. This leaves the controls responsive. A fatal write error restarts the request after backoff. The 20-second inactivity timeout and 180-second attempt limit still apply.
+
+For upload trouble, capture the `[SEND]` lines at 115200 baud. Each retry reports the failure reason, HTTP status (0 if no status was parsed), audio bytes accepted by the local connection, elapsed milliseconds, ESP and TLS errors, free internal RAM and largest free block in bytes. The final fields give the transfer stage, last transport result (`io`), number of body writes without progress (`waits`) and milliseconds since progress (`idle`). Only `[SEND] queued` confirms a matching server receipt. A health check can succeed independently of a message upload. If the receipt is missing, retry the existing draft to reuse its upload key.
+
 A direct poll returning 204 leaves the history untouched. On a 200 the Box matches the sender’s user ID, streams the WAV to a temporary file, checks its length, format and CRC32, and verifies the bytes again from SD. It commits the file and history before sending the delivery ACK. The card filename encodes the entire server key. A replay after a lost ACK reuses the saved file and history entry, even when space is too low for a second WAV. A 404 on an ACK clears that pending ACK.
 
 ### Household groups
@@ -408,4 +427,6 @@ Group audio streams to a temporary file. After SD verification, the Box checks t
 
 `history-performance-test.cpp` counts SD opens rather than relying on desktop timing. With 2,002 mixed/archived messages, 100 empty-contact lookups require zero opens, 100 repeated latest-message lookups require three total, 100 repeated history frames require four total, and 100 sleeping snapshots require zero. The previous implementation required 200,200 opens for the empty-contact case. Tests also cover cache invalidation after arrival, heard state, deletion and reboot. The player test prevents idle/paused audio service from querying history.
 
-Inbox polling waits until two seconds after the last control interaction and pauses for recording, playback, Wi-Fi setup and USB export. Physical frame times depend on SD, DNS/TLS and Wi-Fi timings.
+Direct and group polling wait for Wi-Fi and a clock valid for secure connections. At startup, `[NET] waiting for clock` followed by `[NET] clock ready` is normal. Waiting does not start a retry timer. If you try to send during that interval, the Box shows **Syncing clock** and keeps your draft. Press the dial again once the clock is ready.
+
+If polling still fails, capture the `[INBOX]` and `[GROUP]` lines. They report the failed stage, clock readiness, transport errors, free internal RAM and largest free block before connection cleanup. Inbox polling waits until two seconds after the last control interaction and pauses for recording, playback, Wi-Fi setup and USB export. Physical frame times depend on SD, DNS/TLS and Wi-Fi timings.

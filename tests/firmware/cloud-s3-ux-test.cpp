@@ -1,8 +1,27 @@
 #include "../../Experience.h"
 #include "../../ButtonInput.h"
+#include "../../tests/firmware/app-support/CapturedSerial.h"
 #include <cassert>
 #include <iostream>
+void buttonTrace(){
+ Button play;
+ assert(!play.poll(false,0,"PLAY",Serial));
+ assert(!play.poll(true,10,"PLAY",Serial));
+ assert(!play.poll(false,25,"PLAY",Serial));
+ assert(!play.poll(false,70,"PLAY",Serial));
+ assert(!play.poll(true,100,"PLAY",Serial));
+ assert(!play.poll(true,129,"PLAY",Serial));
+ assert(play.poll(true,130,"PLAY",Serial));
+ assert(!play.poll(true,700,"PLAY",Serial));
+ assert(!play.poll(false,720,"PLAY",Serial));
+ assert(!play.poll(false,750,"PLAY",Serial));
+ assert(!play.down);
+ assert(Serial.lines=="[BTN] 10 PLAY raw=LOW\n[BTN] 25 PLAY raw=HIGH\n"
+                     "[BTN] 100 PLAY raw=LOW\n[BTN] 130 PLAY PRESS\n"
+                     "[BTN] 720 PLAY raw=HIGH\n[BTN] 750 PLAY RELEASE\n");
+}
 int main(){
+ buttonTrace();
  Button button;assert(!button.pressed(true,0));assert(!button.pressed(false,10));assert(!button.pressed(true,20));assert(button.pressed(true,50));assert(button.down);
  assert(!button.pressed(false,100));assert(button.down);assert(!button.pressed(false,130));assert(!button.down);
  am1::Experience d;d.reset(0,am1::Ready,0);

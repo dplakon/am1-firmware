@@ -5,12 +5,16 @@
 class LegacyStorage {
   int active=-1;
   uint32_t generation=0,lastPayloadCRC=0;
-  uint8_t bytes[am1store::bufferSize],verify[am1store::bufferSize];
+protected:
+  // Legacy import and card checkpoints run sequentially on the main loop.
+  // Share their scratch space, allowing for the 16-byte card header.
+  uint8_t bytes[am1store::bufferSize+16],verify[am1store::bufferSize+16];
   am1::Experience recovered;
+private:
   const char* slots[2]={"/am1-box/state0.bin","/am1-box/state1.bin"};
   bool readSlot(int slot,uint32_t& gen){
     File f=SD.open(slots[slot],FILE_READ);if(!f)return false;
-    size_t n=f.size();if(n>sizeof(bytes)){f.close();return false;}
+    size_t n=f.size();if(n>am1store::bufferSize){f.close();return false;}
     size_t got=f.read(bytes,n);f.close();return got==n && am1store::decode(bytes,n,recovered,gen);
   }
 public:

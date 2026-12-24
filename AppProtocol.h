@@ -13,7 +13,6 @@ constexpr uint64_t kMaxVersion = 9007199254740991ULL;
 constexpr uint32_t kPickupMs=5000, kHealthMs=10000, kSnapshotMs=30000;
 constexpr uint32_t kDisabledMs=300000, kEnrollmentMs=600000;
 constexpr unsigned kLowStorageRecordingsThreshold=10;
-constexpr time_t kValidClock=1735689600;
 
 enum class Route { Code, Pickup, Snapshot, Ack, Health };
 inline const char* path(Route route) {

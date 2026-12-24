@@ -3,6 +3,12 @@
 #include <strings.h>
 
 namespace am1message {
+// The main loop suspends polling throughout an upload, including retries.
+// Keep one set of scratch buffers and leave more internal RAM for TLS.
+struct TransferBuffers {
+  uint8_t chunk[2048];
+  char response[4096];
+};
 enum class Operation { Send, Poll, Ack };
 constexpr const char* base="/api/device/box/messages";
 constexpr uint32_t pollInterval=15000;

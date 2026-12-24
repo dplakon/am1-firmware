@@ -54,7 +54,8 @@ int main(){
  Storage reboot;am1::Experience r;assert(reboot.begin(r));assert(r.count==2024 && r.unread()==2023 && r.historyAt(0,0)->listened);
  assert(SD.exists("/am1-box/card-store.ready") && SD.files["/am1-box/history.bin"]->bytes==catalog);
  assert(r.draft()->state==am1::DraftReady && r.volumePercent==75);
- assert(sizeof(Storage)<40000 && sizeof(am1::Experience)<5000); // No growth with history length.
+ static_assert(sizeof(Storage)<20000 && sizeof(am1::Experience)<5000,
+               "Keep duplicate manifest buffers out of the Wi-Fi heap budget");
  // Physical capacity, not history count, is the admission limit.
  SD.capacity=SD.usedBytes()+Storage::reserveBytes+100;assert(!reboot.canFit(1000));
  am1::Message extra={r.nextId++,0,1000,true,true,0,true};am1store::pathFor(extra.id,extra.path,sizeof(extra.path));assert(!r.append(extra) && r.count==2024);

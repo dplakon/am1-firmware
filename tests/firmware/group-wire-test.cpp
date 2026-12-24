@@ -61,7 +61,8 @@ void checkUpload(const path& dir,const string& wav) {
   auto file=SD.open(draft.path,FILE_WRITE);
   assert(file.write(reinterpret_cast<const uint8_t*>(wav.data()),wav.size())==wav.size());
   file.close();
-  MessageUploader uploader;
+  am1message::TransferBuffers buffers{};
+  MessageUploader uploader{buffers};
   scripted::response=readWire(dir/"group-accepted.http");
   assert(uploader.beginGroup(draft,uuid.c_str(),secret.c_str(),entry->groupId,entry->membershipId,0));
   for (uint32_t i=1;i<60000 && !uploader.finished();++i) uploader.service(i);

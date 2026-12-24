@@ -39,7 +39,8 @@ void checkSend(const string& accepted, const string& wav, const string& key,
   assert(file.write(reinterpret_cast<const uint8_t*>(wav.data()), wav.size()) == wav.size());
   file.close();
 
-  MessageUploader uploader;
+  am1message::TransferBuffers buffers{};
+  MessageUploader uploader{buffers};
   scripted::response = accepted;
   assert(uploader.begin(draft, senderDevice, testCredential.c_str(), recipientOwner, 0));
   for (uint32_t now = 1; now <= am1audio::transferTimeoutMs && !uploader.finished(); ++now)
@@ -58,7 +59,8 @@ struct RecipientBox {
   am1::Experience device;
   ContactBook contacts;
   Storage storage;
-  MessageReceiver receiver;
+  am1message::TransferBuffers buffers{};
+  MessageReceiver receiver{buffers};
   uint32_t now = 0;
 
   explicit RecipientBox(const char* uuid) : deviceId(uuid) {

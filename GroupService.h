@@ -44,9 +44,13 @@ class GroupService {
       delayMs=am1message::errorDelay(failures,minimum,0);
     } else { failures=0; delayMs=minimum; }
   }
+  void linkFailure(uint32_t now,const char* step,const char* reason) {
+    socket.logFailure(Serial,"GROUP",step);
+    finish(now,reason);
+  }
   void start(GroupBook& groups,uint32_t now,const char* uuid,const char* secret) {
     if (!buffer) buffer.reset(new(std::nothrow) char[8193]);
-    if (!buffer) { finish(now,"Group memory full"); return; }
+    if (!buffer) { linkFailure(now,"buffer","Group memory full"); return; }
     const char* names[]={"config","mute","next","confirm","ack"};
     char fields[320]{};
     if (action==Config && snapshot.offset) {
@@ -70,7 +74,8 @@ class GroupService {
         "Content-Length: 0\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n",
         action==Poll || action==Config ? "GET" : "POST",names[action],am1app::host,uuid,secret,fields);
     filled=0; sent=received=0; started=progress=now;
-    if (n<=0 || n>=1024 || !socket.begin(am1app::host,am1app::port)) { finish(now,"Group link failed"); return; }
+    if (n<=0 || n>=1024) { finish(now,"Group request error"); return; }
+    if (!socket.begin(am1app::host,am1app::port)) { linkFailure(now,"setup","Group link failed"); return; }
     filled=n; phase=Connect;
   }
   void afterConfig(GroupBook& groups,uint32_t now) {
@@ -179,23 +184,23 @@ public:
       groups.discard(); finish(now,"",0); return;
     }
     if (phase==Start) { start(groups,now,uuid,secret); return; }
-    if (now-started>am1audio::transferTimeoutMs || now-progress>20000) { finish(now,"Group timeout"); return; }
+    if (now-started>am1audio::transferTimeoutMs || now-progress>20000) { linkFailure(now,"timeout","Group timeout"); return; }
     if (phase==Connect) {
       int result=socket.connect();
-      if (result<0) finish(now,"Group link failed");
+      if (result<0) linkFailure(now,"connect","Group link failed");
       if (result>0) { phase=Write; progress=now; }
       return;
     }
     if (phase==Write) {
       int n=socket.write(buffer.get()+sent,filled-sent);
-      if (n<0 && !DeviceTransport::waiting()) { finish(now,"Group link lost"); return; }
+      if (n<0 && !DeviceTransport::waiting()) { linkFailure(now,"write","Group link lost"); return; }
       if (n>0) { sent+=n; progress=now; }
       if (sent==filled) { memset(buffer.get(),0,filled); filled=0; phase=Header; }
       return;
     }
     if (phase==Verify) { verify(now); return; }
     int n=socket.read(bytes,sizeof(bytes));
-    if (n<=0) { if (!n || !DeviceTransport::waiting()) finish(now,"Group link lost"); return; }
+    if (n<=0) { if (!n || !DeviceTransport::waiting()) linkFailure(now,"read","Group link lost"); return; }
     progress=now;
     size_t pos=0;
     while (phase==Header && pos<size_t(n)) {

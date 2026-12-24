@@ -1,6 +1,8 @@
 #include <CapturedSerial.h>
 #include "../../MessageReceiver.h"
 #include "../../MessageUploader.h"
+#include "../../GroupService.h"
+#include "../../GroupHistory.h"
 #include <cassert>
 #include <iostream>
 
@@ -72,7 +74,8 @@ void protocol() {
 struct Sending {
   uint32_t now=100;
   am1::Message draft;
-  MessageUploader uploader;
+  am1message::TransferBuffers buffers{};
+  MessageUploader uploader{buffers};
   Sending() {
     SD.files.clear(); scripted::requests.clear();
     draft.id=100; strcpy(draft.path,"/am1-box/rec-00000100.wav");
@@ -94,6 +97,77 @@ struct Sending {
     assert(wire.substr(wire.find("\r\n\r\n")+4)==wav());
   }
 };
+void uploadRecovery() {
+  scripted::limitUploads=true;
+  {
+    Sending b;
+    scripted::at6144={0,ESP_TLS_ERR_SSL_WANT_READ,ESP_TLS_ERR_SSL_WANT_WRITE};
+    b.exchange(queued());
+    assert(b.uploader.delivered() && scripted::at6144.empty() && !scripted::pendingWrite);
+    assert(b.now>=100+31*5+3*10 && Serial.lines.find("waits=3")!=string::npos);
+  }
+  {
+    Sending b;
+    // A fatal body write cannot be repaired by waiting for a receipt.
+    scripted::at6144={-1};
+    for(int i=0;i<150 && !b.uploader.waitingToRetry();++i)b.uploader.service(++b.now);
+    assert(b.uploader.waitingToRetry() && !scripted::open && SD.exists(b.draft.path));
+    assert(Serial.lines.find("reason=Upload interrupted status=0 sent=6144/32044")!=string::npos);
+    b.now+=30000;
+    b.exchange(queued());
+    assert(b.uploader.delivered() && scripted::requests[1].find(scripted::requests[0])==0);
+  }
+  {
+    Sending b;
+    scripted::at6144={ESP_TLS_ERR_SSL_WANT_WRITE};
+    for(int i=0;i<150 && !scripted::pendingWrite;++i)b.uploader.service(++b.now);
+    assert(scripted::pendingWrite);
+    b.now+=20001; b.uploader.service(b.now);
+    assert(b.uploader.waitingToRetry() && !scripted::open && SD.exists(b.draft.path));
+    assert(Serial.lines.find("reason=Send timed out status=0 sent=6144/32044")!=string::npos);
+    assert(Serial.lines.find("stage=body io=-26752 waits=1")!=string::npos);
+    scripted::pendingWrite=nullptr;
+    b.now+=30000; b.exchange(queued()); assert(b.uploader.delivered());
+  }
+  scripted::limitUploads=false;
+  {
+    Sending b;
+    scripted::failConnect=true;
+    for(int attempt=1;attempt<=4;++attempt) {
+      for(int i=0;i<100 && !scripted::open;++i)b.uploader.service(++b.now);
+      assert(scripted::open==1 && SD.files.at(b.draft.path).use_count()==1);
+      b.uploader.service(++b.now);
+      assert(!scripted::open && scripted::requests.back().empty());
+      assert(b.uploader.waitingToRetry()==(attempt<4));
+      b.now+=30000;
+    }
+    scripted::failConnect=false;
+    assert(b.uploader.finished() && !b.uploader.delivered() && SD.exists(b.draft.path));
+    assert(string(b.uploader.error())=="Secure link failed");
+    assert(Serial.lines.find("[SEND] attempt=4 reason=Secure link failed status=0 sent=0/32044")!=string::npos);
+    assert(b.uploader.begin(b.draft,deviceId,secret.c_str(),owner.c_str(),b.now));
+    b.exchange(queued());
+    assert(b.uploader.delivered());
+  }
+  for(bool missing:{false,true}) {
+    Sending b;
+    for(int i=0;i<100 && !scripted::open;++i)b.uploader.service(++b.now);
+    assert(scripted::open && SD.files.at(b.draft.path).use_count()==1);
+    if(missing) SD.remove(b.draft.path);
+    else SD.files.at(b.draft.path)->bytes.back()^=1;
+    // The transport splits each SD block into 71-byte writes, now paced at 5 ms.
+    for(int i=0;i<2500 && b.uploader.busy();++i)b.uploader.service(++b.now);
+    assert(!scripted::open && b.uploader.finished() && !b.uploader.delivered());
+    assert(string(b.uploader.error())==(missing?"SD read failed":"Recording changed"));
+    assert(scripted::requests.back().size()<wav().size());
+  }
+  {
+    Sending b;
+    for(int i=0;i<4;++i){ b.exchange(response(503)); b.now+=30000; }
+    assert(b.uploader.finished() && string(b.uploader.error())=="Server unavailable");
+    assert(Serial.lines.find("reason=Server unavailable status=503 sent=32044/32044")!=string::npos);
+  }
+}
 void sendResults() {
   for (int status:{401,403,404,409,410,413,422,429,507}) {
     Sending b; b.exchange(response(status,"server detail"));
@@ -133,7 +207,8 @@ struct Receiving {
   am1::Experience device;
   ContactBook contacts;
   Storage storage;
-  MessageReceiver inbox;
+  am1message::TransferBuffers buffers{};
+  MessageReceiver inbox{buffers};
   uint32_t now=1000;
   char path[64];
   Receiving() {
@@ -165,7 +240,7 @@ void saveAndAck() {
   b.exchange(""); assertRequest(scripted::requests.back(),"POST","/"+key+"/ack");
   // Power loss after the server received the ACK request but before its reply.
   assert(b.storage.begin(b.device)); b.contacts.attach(b.device);
-  MessageReceiver restarted;
+  MessageReceiver restarted{b.buffers};
   SD.capacity=SD.usedBytes()+10;
   scripted::response=audio();
   for (int i=0;i<2500;++i) {
@@ -208,6 +283,41 @@ void rejectBeforeAck() {
     assertRequest(scripted::requests.back(),"GET","/next");
   }
 }
+void startupPolling() {
+  Receiving b;
+  GroupBook groups;
+  GroupHistory history;
+  GroupService service;
+  assert(groups.begin(deviceId) && history.begin(groups,b.device,b.storage));
+  auto tick=[&](bool connected,time_t clock){
+    const bool ready=am1app::networkReady(connected,clock);
+    ++b.now;
+    b.inbox.service(b.now,b.device,b.storage,b.contacts,ready && !service.busy(),deviceId,secret.c_str());
+    service.service(b.now,groups,b.device,history,ready && !b.inbox.busy(),deviceId,secret.c_str());
+  };
+  tick(false,am1app::kValidClock);
+  for(int i=0;i<100;++i)tick(true,am1app::kValidClock-1);
+  assert(!b.inbox.busy() && !service.busy() && !scripted::open && scripted::requests.empty());
+  assert(!*b.inbox.error() && !*service.error());
+  // Neither poll should inherit a retry delay from the initial clock wait.
+  scripted::response=response(204);
+  tick(true,am1app::kValidClock);
+  assert(b.inbox.busy() && !service.busy());
+  for(int i=0;i<100 && b.inbox.busy();++i)tick(true,am1app::kValidClock);
+  assert(!*b.inbox.error() && service.busy());
+  scripted::response=response(200,R"({"revision":1,"offset":0,"more":false,"groups":[]})");
+  for(int i=0;i<100 && service.busy();++i)tick(true,am1app::kValidClock);
+  assert(!*service.error() && !service.busy() && groups.revision==1);
+  assert(scripted::requests.size()==2 && !scripted::open);
+  // Real handshake failures after time sync still report both endpoints.
+  b.now+=30000;
+  scripted::failConnect=true;
+  for(int i=0;i<5;++i)tick(true,am1app::kValidClock);
+  scripted::failConnect=false;
+  assert(Serial.lines.find("[INBOX] stage=connect")!=string::npos);
+  assert(Serial.lines.find("[GROUP] stage=connect")!=string::npos);
+  assert(!scripted::open);
+}
 void pollErrors() {
   Receiving b; b.exchange(response(404));
   assert(string(b.inbox.error())=="Messages unavailable");
@@ -217,7 +327,8 @@ void pollErrors() {
   b.now+=10001; b.exchange(response(401)); assert(b.inbox.takeCredentialCheck());
 }
 int main() {
-  protocol(); sendResults(); saveAndAck(); deletedReplay(); rejectBeforeAck(); pollErrors();
-  assert(Serial.lines.find(secret)==string::npos);
+  protocol(); uploadRecovery(); sendResults(); saveAndAck(); deletedReplay(); rejectBeforeAck(); startupPolling(); pollErrors();
+  assert(Serial.lines.find(secret)==string::npos && Serial.lines.find(deviceId)==string::npos
+      && Serial.lines.find(owner)==string::npos);
   std::cout<<"Device message requests, receipts, errors, retry pacing, SD faults and reboot replay passed\n";
 }

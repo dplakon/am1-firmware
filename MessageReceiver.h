@@ -10,9 +10,11 @@ class MessageReceiver {
   Operation operation=Operation::Poll;
   DeviceTransport transport;
   File file;
-  char request[512]{},header[4096]{},path[64]{},temp[72]{};
+  char (&header)[4096];
+  char request[512]{},path[64]{},temp[72]{};
   am1message::Key ackKey{};
-  uint8_t chunk[2048],wav[44];
+  uint8_t (&chunk)[2048];
+  uint8_t wav[44];
   size_t requestSize=0,sent=0,headerSize=0,received=0;
   uint32_t started=0,progress=0,lastPoll=0,delayMs=0,crc=0;
   unsigned failures=0;
@@ -37,12 +39,17 @@ class MessageReceiver {
   void finish(uint32_t now) {
     close(); failure=""; failures=0; lastPoll=now; delayMs=am1message::pollInterval;
   }
+  void linkFailure(uint32_t now,const char* step,const char* reason) {
+    transport.logFailure(Serial,"INBOX",step);
+    fail(reason,now);
+  }
   void start(uint32_t now,const char* device,const char* secret) {
     close(); metadata={};
     operation=*ackKey ? Operation::Ack : Operation::Poll;
     requestSize=am1message::buildRequest(request,sizeof(request),operation,device,secret,ackKey);
     sent=headerSize=received=0; header[0]=0; started=progress=now;
-    if (!requestSize || !transport.begin(am1app::host,am1app::port)) { fail("Receive link failed",now); return; }
+    if (!requestSize) { fail("Inbox request error",now); return; }
+    if (!transport.begin(am1app::host,am1app::port)) { linkFailure(now,"setup","Receive link failed"); return; }
     stage=Connect;
   }
   void queueAck(uint32_t now) {
@@ -140,6 +147,7 @@ class MessageReceiver {
     queueAck(now);
   }
 public:
+  explicit MessageReceiver(am1message::TransferBuffers& buffers):header(buffers.response),chunk(buffers.chunk){}
   ~MessageReceiver() { close(); }
   bool savingMessage() const { return ownsTemp || stage==Verify; }
   bool busy() const { return stage!=Idle; }
@@ -153,16 +161,16 @@ public:
                bool allowed,const char* uuid,const char* secret) {
     if (!allowed || !storage.ready || !*secret) { suspend(now); return; }
     if (stage==Idle) { if (now-lastPoll>=delayMs) start(now,uuid,secret); return; }
-    if (now-started>am1audio::transferTimeoutMs || now-progress>20000) { fail("Receive timed out",now); return; }
+    if (now-started>am1audio::transferTimeoutMs || now-progress>20000) { linkFailure(now,"timeout","Receive timed out"); return; }
     if (stage==Connect) {
       int ready=transport.connect();
-      if (ready<0) fail("Secure link failed",now);
+      if (ready<0) linkFailure(now,"connect","Secure link failed");
       if (ready>0) { stage=Request; progress=now; }
       return;
     }
     if (stage==Request) {
       int n=transport.write(request+sent,requestSize-sent);
-      if (n<0 && !DeviceTransport::waiting()) { fail("Receive link lost",now); return; }
+      if (n<0 && !DeviceTransport::waiting()) { linkFailure(now,"write","Receive link lost"); return; }
       if (n>0) { sent+=n; progress=now; }
       if (sent==requestSize) { am1app::clearSensitiveBuffer(request); stage=Header; }
       return;
@@ -175,7 +183,7 @@ public:
     }
     int n=transport.read(chunk,sizeof(chunk));
     if (!n && stage==Body && operation==Operation::Ack && !metadata.hasLength) { checkAck(now,true); return; }
-    if (n<=0) { if (!n || !DeviceTransport::waiting()) fail("Incomplete response",now); return; }
+    if (n<=0) { if (!n || !DeviceTransport::waiting()) linkFailure(now,"read","Incomplete response"); return; }
     progress=now; size_t pos=0;
     while (stage==Header && pos<size_t(n)) {
       if (!chunk[pos] || headerSize==sizeof(header)-1) { fail("Invalid server reply",now); return; }
