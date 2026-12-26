@@ -169,7 +169,7 @@ Files under `/am1-box/`:
 
 Initial migration builds `history.tmp` before publishing the catalog. When the marker is missing, the Box validates existing checkpoints and scans committed records before restoring it. A catalog with no valid checkpoint requires manual recovery. Back up the entire card before repair.
 
-An uncommitted partial catalog tail is ignored and overwritten on retry. Receive acknowledgements follow verified storage commits. A failed checkpoint save blocks further storage changes until restart. Corrupt committed catalog data or two corrupt checkpoints produce an error instead of silently clearing history.
+An uncommitted partial catalog tail is ignored and overwritten on retry. Receive acknowledgements follow verified storage commits. A failed checkpoint save blocks further storage changes until restart. The Box skips individual direct catalog entries that fail checksum or field validation and occupied group `.msg` files it cannot read. Their slots stay reserved and their audio stays on the card. Serial reports the first affected direct slot and group filename per boot. A short or inaccessible direct catalog or two invalid checkpoints still stop storage. An interrupted group delivery can reuse an existing WAV only when its bytes match the verified download.
 
 Deletion writes and verifies its receipt before removing audio. Clear history operates message by message: an interrupted clear leaves completed deletions intact and remaining messages available for a retry. Small catalog entries and receipts remain after deleting audio and still consume real SD space. Natural filesystem/file-size and identifier limits apply.
 
@@ -293,7 +293,7 @@ The direct test reads both server-generated config snapshots and feeds the binar
 
 The group wire test uses server-generated Sibs snapshots, upload receipt, poll and confirmation. It checks the outgoing address, replays a delivery across reboot, rejects a corrupt WAV and a stale confirmation, checks Jeanne’s label and retries an offline mute. The scripted transport checks the ACK request. No hardware or live credentials are involved.
 
-The native suites cover UX/playback, display-band parity, persistent state/identity, deletion/recovery, dates, USB block boundaries, USB lifecycle/read-only behavior, SD-backed history, and one-minute streaming WAV limits. Storage coverage includes 2,026 messages, migration retry, browsing both ways, restart, free-space rejection, partial writes, heard-save failures, duplicate delivery, interrupted clear, frozen frames and corrupt-index rejection.
+The native suites cover UX/playback, display-band parity, persistent state/identity, deletion/recovery, dates, USB block boundaries, USB lifecycle/read-only behavior, SD-backed history, and one-minute streaming WAV limits. Storage coverage includes 2,026 messages, migration retry, browsing both ways, restart, free-space rejection, partial writes, heard-save failures, duplicate delivery, interrupted clear, frozen frames, damaged record isolation and truncated catalog rejection.
 
 `tests/firmware/app-link-test.cpp` drives the app client through a scripted ESP-TLS adapter and the in-memory NVS and SD mocks. It covers the UI frame, credential rotation and read-back, torn/corrupt snapshots, ACK replay after reboot, health fields, storage bands, request pacing and credential isolation. It opens no sockets.
 

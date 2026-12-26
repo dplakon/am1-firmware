@@ -32,12 +32,78 @@ struct Box {
   }
   bool arrival(int number,const char* period=membership){
     char id[37];snprintf(id,sizeof(id),"ffffffff-1234-4123-8123-%012d",number);
-    File file=SD.open("/am1-box/group.part",FILE_WRITE);assert(file);file.close();
+    File file=SD.open("/am1-box/group.part",FILE_WRITE);
+    uint8_t sample=uint8_t(number);
+    assert(file && file.write(&sample,1)==1);file.close();
     return history.receive(0,id,period,"Aunt Jeanne",1100,"/am1-box/group.part");
   }
 };
 
+void damagedHistory(bool unreadable){
+  Box box;
+  box.config(1,membership);
+  assert(box.arrival(1) && box.arrival(2) && box.arrival(3));
+  const std::string dir=std::string("/am1-box/")+group+"/";
+  if(unreadable)SD.unreadablePath=dir+"1.msg";
+  else SD.files.at(dir+"1.msg")->bytes[10]^=1;
+  std::map<std::string,std::vector<uint8_t>> original;
+  for(const auto& item:SD.files)original[item.first]=item.second->bytes;
+  Serial.lines.clear();
+  box.book.available=false;
+  assert(box.history.changed() && box.history.refresh() && !box.history.changed());
+  assert(box.history.select(0) && box.history.rows==2 && box.history.unread==2);
+  assert(box.history.row(0)->id==102 && box.history.row(1)->id==100);
+  assert(!box.history.byId(101) && box.history.byId(100));
+  assert(box.history.latest(true)->id==100);
+  assert(SD.files.at(box.history.row(1)->path)->bytes.at(0)==1);
+  assert(SD.files.at(box.history.row(0)->path)->bytes.at(0)==3);
+  SD.opens.clear();
+  for(int i=0;i<100;++i)assert(!box.history.changed() && box.history.refresh());
+  assert(SD.opens.empty() && SD.files.size()==original.size());
+  for(const auto& item:original)assert(SD.files.at(item.first)->bytes==item.second);
+  assert(box.arrival(4) && box.arrival(4) && box.history.rows==3);
+  assert(SD.files.count(dir+"3.msg") && !SD.files.count(dir+"4.msg"));
+  assert(Serial.lines.find("1.msg")!=std::string::npos && std::count(Serial.lines.begin(),Serial.lines.end(),'\n')==1);
+  for(const auto& item:original)
+    if(item.first.find(dir)==0 || item.first.find(".wav")!=std::string::npos)
+      assert(SD.files.at(item.first)->bytes==item.second);
+  Box reboot;
+  assert(reboot.history.select(0) && reboot.history.rows==3 && reboot.history.row(2)->id==100);
+  SD.unreadablePath.clear();
+  if(unreadable)assert(reboot.history.refresh(true) && reboot.history.rows==4);
+  SD.files.clear();
+}
+
+void interruptedGroupPublish(){
+  Box box;
+  box.config(1,membership);
+  const char* delivery="ffffffff-1234-4123-8123-000000000001";
+  const std::string path=std::string("/am1-box/g-")+delivery+".wav";
+  const char* staged="/am1-box/group.part";
+  const std::vector<uint8_t> original(513,42);
+  auto write=[](const char* name,const std::vector<uint8_t>& bytes){
+    File file=SD.open(name,FILE_WRITE);
+    assert(file && file.write(bytes.data(),bytes.size())==bytes.size());
+    file.close();
+  };
+  write(path.c_str(),original);
+  auto existing=SD.files.at(path);
+  auto different=original;
+  different.back()^=1;
+  write(staged,different);
+  assert(!box.history.receive(0,delivery,membership,"Alex",1100,staged));
+  assert(box.history.total==0 && SD.files.at(path)==existing && existing->bytes==original);
+  write(staged,original);
+  assert(box.history.receive(0,delivery,membership,"Alex",1100,staged));
+  assert(box.history.total==1 && SD.files.at(path)==existing && existing->bytes==original);
+  assert(!SD.exists(staged));
+  SD.files.clear();
+}
+
 int main(){
+  damagedHistory(false);
+  damagedHistory(true);
+  interruptedGroupPublish();
   Box box;auto& d=box.home;
   assert(d.lastSetting()==5);
   box.config(1,membership);

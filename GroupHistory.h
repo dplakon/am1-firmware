@@ -22,6 +22,7 @@ class GroupHistory : public am1::GroupInbox {
   int cachedRow=-1;
   char period[37]{};
   int previousDraftId=0;
+  bool reportedBadRecord=false;
   static constexpr int bytes=260;
   static void name(char (&out)[96],const char* group,int index) {
     snprintf(out,sizeof(out),"/am1-box/%s/%d.msg",group,index);
@@ -60,7 +61,10 @@ class GroupHistory : public am1::GroupInbox {
     f.flush();f.close();f=SD.open(temp,FILE_READ);
     ok=ok && f && f.size()==bytes && f.read(check,bytes)==bytes && !memcmp(data,check,bytes);
     f.close();
-    if(!ok || (SD.exists(path) && (!replace || !SD.remove(path))))return false;
+    if(!ok)return false;
+    const auto state=am1store::messagePathState(path);
+    if(state==am1store::PathState::Unknown)return false;
+    if(state==am1store::PathState::Present && (!replace || !SD.remove(path)))return false;
     return SD.rename(temp,path);
   }
   static bool deleted(const am1::Message& m) {
@@ -79,14 +83,50 @@ class GroupHistory : public am1::GroupInbox {
     char path[64];snprintf(path,sizeof(path),"/am1-box/%s",e.groupId);
     return SD.exists(path) || SD.mkdir(path);
   }
+  bool readHistory(const char* path,int index,Record& record) {
+    if(card->betweenCardRecords)card->betweenCardRecords();
+    if(index%32==31)delay(1);
+    if(read(path,record))return true;
+    if(!reportedBadRecord){
+      Serial.printf("[GROUP] Skipping unreadable record %s (first occurrence)\n",path);
+      reportedBadRecord=true;
+    }
+    return false;
+  }
+  // After an interrupted publish the delivery WAV may already be in place.
+  // Only reuse it if it matches the verified download, byte for byte.
+  bool saveAudio(const char* staged,const char* destination) {
+    const auto state=am1store::messagePathState(destination);
+    if(state==am1store::PathState::Unknown)return false;
+    if(state==am1store::PathState::Missing)return SD.rename(staged,destination);
+    File existing=SD.open(destination,FILE_READ),incoming=SD.open(staged,FILE_READ);
+    if(!existing || !incoming || existing.size()!=incoming.size())return false;
+    uint8_t a[256],b[256];
+    size_t remaining=existing.size();
+    while(remaining){
+      if(card->betweenCardRecords)card->betweenCardRecords();
+      size_t n=std::min(remaining,sizeof(a));
+      if(existing.read(a,n)!=n || incoming.read(b,n)!=n || memcmp(a,b,n))return false;
+      remaining-=n;
+    }
+    incoming.close();
+    SD.remove(staged);
+    return true;
+  }
   bool scan(const GroupEntry& e,Summary& s,const char* delivery=nullptr,bool* duplicate=nullptr,
             int erase=-1) {
     s={};
     for(;;++s.length){
-      if(card->betweenCardRecords)card->betweenCardRecords();
       char path[96];name(path,e.groupId,s.length);
-      if(!SD.exists(path))return true;
-      Record r;if(!read(path,r))return false;
+      const auto state=am1store::messagePathState(path);
+      if(state==am1store::PathState::Unknown)return false;
+      if(state==am1store::PathState::Missing)return true;
+      // Count occupied filenames even when their metadata cannot be used.
+      Record r;
+      if(!readHistory(path,s.length,r)){
+        if(erase>=0)return false;
+        continue;
+      }
       const auto& m=r.message;
       if(delivery && duplicate && !strcmp(delivery,r.delivery))*duplicate=true;
       if(deleted(m))continue;
@@ -100,7 +140,6 @@ class GroupHistory : public am1::GroupInbox {
         if(!m.listened)++s.fresh;
         if(eligibleForPlayback(e,r)){++s.eligible;s.last=m.id;}
       }
-      if((s.length%32)==31)delay(1);
     }
   }
   void counts(const Summary& s){
@@ -117,10 +156,9 @@ class GroupHistory : public am1::GroupInbox {
       if(r.message.id>draft.message.id)draft.message=r.message;
     }
     if(draft.message.id){
-      char path[96];
       for(int i=focus.length-1;i>=0;i--){
-        if(card->betweenCardRecords)card->betweenCardRecords();
-        Record r;name(path,e.groupId,i);if(!read(path,r))return false;
+        char path[96];name(path,e.groupId,i);
+        Record r;if(!readHistory(path,i,r))continue;
         if(r.message.id==draft.message.id)return true;
       }
       draft.state=am1::DraftReady;
@@ -133,9 +171,8 @@ class GroupHistory : public am1::GroupInbox {
     auto entry=book->get(home->groupIndex);if(!entry)return nullptr;
     int visible=0;
     for(int i=focus.length-1;i>=0;--i){
-      if(card->betweenCardRecords)card->betweenCardRecords();
       char path[96];name(path,entry->groupId,i);
-      Record r;if(!read(path,r))return nullptr;
+      Record r;if(!readHistory(path,i,r))continue;
       if(deleted(r.message))continue;
       if(position==visible || id==r.message.id){
         cachedRow=visible;cached=r;return &cached.message;
@@ -226,10 +263,7 @@ public:
     snprintf(m.path,sizeof(m.path),"/am1-box/g-%s.wav",deliveryId);
     if(!card->save(*home) || (e.muted && !book->suppress(index,m.id)))return false;
     if(!SD.exists(stagedPath))return false;
-    // A previous interruption after the audio rename left a verified but
-    // unindexed file. Replace only this delivery's orphan with the new bytes.
-    if(SD.exists(m.path) && !SD.remove(m.path))return false;
-    if(!SD.rename(stagedPath,m.path))return false;
+    if(!saveAudio(stagedPath,m.path))return false;
     char path[96];name(path,e.groupId,s.length);
     if(!publish(path,r))return false;
     if(eligibleForPlayback(e,r))home->lightStart=millis();
@@ -257,9 +291,8 @@ public:
     // Records are oldest first on card, but visible history rows are newest first.
     int row=rows-1;
     for(int i=0;i<focus.length;++i){
-      if(card->betweenCardRecords)card->betweenCardRecords();
-      char path[96];name(path,entry->groupId,i);Record r;
-      if(!read(path,r))return nullptr;
+      char path[96];name(path,entry->groupId,i);
+      Record r;if(!readHistory(path,i,r))continue;
       if(deleted(r.message))continue;
       if(eligibleForPlayback(*entry,r)){
         cached=r;cachedRow=row;return &cached.message;

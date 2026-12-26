@@ -1,6 +1,32 @@
 #pragma once
 #include "LegacyStorage.h"
 #include <limits.h>
+#ifdef ARDUINO_ARCH_ESP32
+#include <cerrno>
+#include <sys/stat.h>
+#endif
+
+namespace am1store {
+enum class PathState { Missing, Present, Unknown };
+
+// ESP32 SD.exists() opens the file. An occupied but unreadable slot must
+// never look like the end of history or a free destination for a rename.
+inline PathState messagePathState(const char* path) {
+#ifdef ARDUINO_ARCH_ESP32
+  const char* mount=SD.mountpoint();
+  if(!mount)return PathState::Unknown;
+  char full[112];
+  int n=snprintf(full,sizeof(full),"%s%s",mount,path);
+  if(n<0 || size_t(n)>=sizeof(full))return PathState::Unknown;
+  struct stat entry;
+  if(stat(full,&entry)==0)return PathState::Present;
+  return errno==ENOENT ? PathState::Missing : PathState::Unknown;
+#else
+  return SD.exists(path) ? PathState::Present : PathState::Missing;
+#endif
+}
+}
+
 // Card-backed, append-only catalog. Two verified checkpoints commit its length;
 // an interrupted append beyond that length is ignored and overwritten on retry.
 // Message data stays immutable. Small durable receipts track heard/deleted state.
@@ -15,12 +41,33 @@ class Storage : public LegacyStorage, public am1::HistoryStore {
  int filteredContact=-1,filteredRow=-1,filteredSlot=-1;
  am1::Experience meta;
  struct Cache {int slot=-1;am1::Message message;};Cache cache[4];int nextCache=0,cursorRow=-1,cursorSlot=-1;
- bool raw(uint32_t slot,am1::Message& m){
+ enum class RecordStatus { Valid, Damaged, Unavailable };
+ bool reportedBadRecord=false;
+ static bool decodeRecord(const uint8_t (&record)[recordBytes],am1::Message& m){
+  const uint8_t* p=record;
+  return am1wav::u32(record+76)==am1store::crc(record,76) && am1store::decodeMessage(p,m);
+ }
+ RecordStatus raw(uint32_t slot,am1::Message& m){
   if(betweenCardRecords)betweenCardRecords();
   File f=SD.open(catalog,FILE_READ);uint8_t record[recordBytes];
   bool ok=f && f.seek(uint64_t(slot)*recordBytes) && f.read(record,sizeof(record))==sizeof(record);f.close();
-  if(!ok || am1wav::u32(record+76)!=am1store::crc(record,76)){ready=false;error="History read failed";return false;}
-  const uint8_t* p=record;if(!am1store::decodeMessage(p,m)){ready=false;error="History damaged";return false;}return true;
+  if(!ok){ready=false;error="History read failed";return RecordStatus::Unavailable;}
+  if(decodeRecord(record,m))return RecordStatus::Valid;
+  if(!reportedBadRecord && reportDamagedSlot){
+    reportDamagedSlot(slot);
+    reportedBadRecord=true;
+  }
+  return RecordStatus::Damaged;
+ }
+ // Skip only complete, invalid slots. A failed catalog read cannot establish
+ // a safe append boundary and must still stop the operation.
+ bool findReadableSlot(int& slot,int step,am1::Message& m){
+  for(;slot>=0 && slot<int(slots);slot+=step){
+   if(slot%32==0)delay(1);
+   const auto status=raw(slot,m);
+   if(status!=RecordStatus::Damaged)return status==RecordStatus::Valid;
+  }
+  return false;
  }
  bool receipt(const char* path,const char* suffix,const char* value){
   char name[88],b[16];snprintf(name,sizeof(name),"%s.%s",path,suffix);File f=SD.open(name,FILE_READ);size_t n=strlen(value);
@@ -39,15 +86,19 @@ class Storage : public LegacyStorage, public am1::HistoryStore {
  }
  am1::Message* loadSlot(int slot){
   for(auto& c:cache)if(c.slot==slot)return &c.message;
-  am1::Message m;if(!raw(slot,m))return nullptr;return load(slot,m);
+  am1::Message m;if(raw(slot,m)!=RecordStatus::Valid)return nullptr;return load(slot,m);
  }
  bool scan(){
   std::fill(contactTail,contactTail+am1::Experience::contactCapacity,-1);std::fill(contactLatest,contactLatest+am1::Experience::contactCapacity,-1);
   std::fill(contactTotal,contactTotal+am1::Experience::contactCapacity,0);std::fill(contactReceived,contactReceived+am1::Experience::contactCapacity,0);std::fill(contactNew,contactNew+am1::Experience::contactCapacity,0);total=newCount=received=0;newest=-1;maxId=99;invalidate();
   for(uint32_t i=0;i<slots;i++){
-   am1::Message m;if(!raw(i,m))return false;maxId=std::max(maxId,m.id);
-   if(!wasDeleted(m.path)){contactTail[m.contact]=int(i);++total;++contactTotal[m.contact];if(!m.outgoing){contactLatest[m.contact]=int(i);++received;++contactReceived[m.contact];newest=std::max(newest,m.id);if(!m.listened && !receipt(m.path,"heard","AM1-HEARD\n")){++newCount;++contactNew[m.contact];}}}
    if(i%32==0)delay(1);
+   am1::Message m;
+   const auto status=raw(i,m);
+   if(status==RecordStatus::Unavailable)return false;
+   if(status==RecordStatus::Damaged)continue;
+   maxId=std::max(maxId,m.id);
+   if(!wasDeleted(m.path)){contactTail[m.contact]=int(i);++total;++contactTotal[m.contact];if(!m.outgoing){contactLatest[m.contact]=int(i);++received;++contactReceived[m.contact];newest=std::max(newest,m.id);if(!m.listened && !receipt(m.path,"heard","AM1-HEARD\n")){++newCount;++contactNew[m.contact];}}}
   }
   return true;
  }
@@ -81,6 +132,7 @@ class Storage : public LegacyStorage, public am1::HistoryStore {
  }
  void attach(am1::Experience& d){d.history=this;d.frozen=false;d.count=total;d.nextId=std::max(d.nextId,maxId+1);}
 public:
+ void (*reportDamagedSlot)(uint32_t)=nullptr;
  bool ready=false;const char* error="";
  static constexpr uint64_t reserveBytes=65536;
  static constexpr uint64_t recordingAdmissionBytes=am1audio::maxWavBytes+8192;
@@ -152,7 +204,8 @@ public:
    if(row>filteredRow){slot=filteredSlot-1;ordinal=filteredRow+1;}
    else if(filteredRow-row<row){slot=filteredSlot+1;ordinal=filteredRow-1;step=1;}
   }
-  for(;slot>=0 && slot<int(slots);slot+=step){if(slot%32==0)delay(1);am1::Message m;if(!raw(slot,m))return nullptr;
+  am1::Message m;
+  for(;findReadableSlot(slot,step,m);slot+=step){
    if(m.contact!=contact || wasDeleted(m.path))continue;
    if(ordinal==row){filteredContact=contact;filteredRow=row;filteredSlot=slot;return load(slot,m);}ordinal+=step<0?1:-1;
   }return nullptr;
@@ -163,18 +216,28 @@ public:
   int slot=int(slots)-1,ordinal=0,step=-1;
   if(cursorRow>=0 && row>cursorRow){slot=cursorSlot-1;ordinal=cursorRow+1;}
   else if(cursorRow>=0 && row<cursorRow && cursorRow-row<row){slot=cursorSlot+1;ordinal=cursorRow-1;step=1;}
-  for(;slot>=0 && slot<int(slots);slot+=step){if(slot%32==0)delay(1);am1::Message m;if(!raw(slot,m))return nullptr;if(wasDeleted(m.path))continue;
+  am1::Message m;
+  for(;findReadableSlot(slot,step,m);slot+=step){
+   if(wasDeleted(m.path))continue;
    if(ordinal==row){cursorRow=row;cursorSlot=slot;return load(slot,m);}ordinal+=step<0?1:-1;
   }return nullptr;
  }
  am1::Message* byId(int id) override{
   if(id>maxId || id<0)return nullptr;
   for(auto& c:cache)if(c.slot>=0 && c.message.id==id)return &c.message;
-  for(int i=int(slots)-1;i>=0;i--){if(i%32==0)delay(1);am1::Message m;if(!raw(i,m))return nullptr;if(m.id==id && !wasDeleted(m.path))return load(i,m);}return nullptr;
+  am1::Message m;
+  for(int i=int(slots)-1;findReadableSlot(i,-1,m);i--){
+   if(m.id==id && !wasDeleted(m.path))return load(i,m);
+  }
+  return nullptr;
  }
  am1::Message* byPath(const char* path) override{
   for(auto& c:cache)if(c.slot>=0 && !strcmp(c.message.path,path))return &c.message;
-  for(int i=int(slots)-1;i>=0;i--){if(i%32==0)delay(1);am1::Message m;if(!raw(i,m))return nullptr;if(!strcmp(m.path,path) && !wasDeleted(m.path))return load(i,m);}return nullptr;
+  am1::Message m;
+  for(int i=int(slots)-1;findReadableSlot(i,-1,m);i--){
+   if(!strcmp(m.path,path) && !wasDeleted(m.path))return load(i,m);
+  }
+  return nullptr;
  }
  am1::Message* latestReceived(bool unreadOnly=false,int contact=-1) override{
   if(contact>=am1::Experience::contactCapacity)return nullptr;
@@ -185,7 +248,8 @@ public:
   if(newest<0 || (unreadOnly && !newCount))return nullptr;
   if(!unreadOnly)return byId(newest);
   // Slots are appended in receipt order, including during legacy migration.
-  for(uint32_t i=0;i<slots;++i){if(i%32==0)delay(1);am1::Message m;if(!raw(i,m))return nullptr;
+  am1::Message m;
+  for(int i=0;findReadableSlot(i,1,m);++i){
    if((contact<0 || m.contact==contact) && !m.outgoing && !m.listened &&
       !wasDeleted(m.path) && !receipt(m.path,"heard","AM1-HEARD\n"))return load(i,m);
   }return nullptr;
@@ -211,7 +275,7 @@ public:
   if(!ready || d.recording() || d.sending){error="Delete unavailable";return false;}
   bool clean=true,changed=false;
   for(uint32_t i=0;i<slots;i++){
-   am1::Message m;if(!raw(i,m)){clean=false;break;}
+   am1::Message m;if(raw(i,m)!=RecordStatus::Valid){clean=false;break;}
    if((!all && m.id!=id) || wasDeleted(m.path))continue;
    if(!putReceipt(m.path,"deleted","AM1-DELETED\n")){error="Delete save failed";clean=false;break;}
    changed=true;

@@ -283,6 +283,60 @@ void rejectBeforeAck() {
     assertRequest(scripted::requests.back(),"GET","/next");
   }
 }
+void damagedDirectIndex() {
+  Receiving b;
+  am1::Message old={b.device.nextId++,0,500,false,true,0,false};
+  snprintf(old.path,sizeof(old.path),"/am1-box/m-%048x.wav",1);
+  assert(b.device.append(old));
+  auto& index=SD.files.at("/am1-box/history.bin")->bytes;
+  index[4]^=1;
+  const auto damaged=index;
+  assert(b.storage.begin(b.device) && b.device.count==0);
+  b.contacts.attach(b.device);
+  b.exchange(audio()); b.assertSaved();
+  b.exchange(delivered());
+  assertRequest(scripted::requests.back(),"POST","/"+key+"/ack");
+  assert(index.size()==160 && std::equal(damaged.begin(),damaged.end(),index.begin()));
+  assert(b.storage.begin(b.device)); b.assertSaved();
+}
+
+void damagedGroupIndex() {
+  Receiving b;
+  GroupBook groups;
+  GroupHistory history;
+  GroupService service;
+  assert(groups.begin(deviceId) && history.begin(groups,b.device,b.storage));
+  const string group="dddddddd-1234-4123-8123-123456789000";
+  const string period="cccccccc-1234-4123-8123-123456789000";
+  const string delivery="ffffffff-1234-4123-8123-123456789000";
+  const string dir="/am1-box/"+group;
+  assert(SD.mkdir(dir.c_str()));
+  const string bad=dir+"/0.msg";
+  SD.open(bad.c_str(),FILE_WRITE).close();
+  SD.files.at(bad)->bytes={1,2,3};
+  auto exchange=[&](string route,string reply){
+    scripted::response=reply;
+    auto before=scripted::requests.size();
+    for(int i=0;i<2500 && scripted::requests.size()==before;++i)
+      service.service(++b.now,groups,b.device,history,true,deviceId,secret.c_str());
+    assert(scripted::requests.size()==before+1 && !*service.error());
+    assert(scripted::requests.back().find("/api/device/box/groups/"+route+" HTTP")!=string::npos);
+  };
+  exchange("config",response(200,R"({"revision":1,"offset":0,"more":false,"groups":[{"groupId":")"+group+
+      R"(","membershipId":")"+period+R"(","name":"Sibs","memberCount":3,"canSend":true,"muted":false,"muteRevision":1}]})"));
+  string poll=audio();
+  replace(poll,key,delivery+"\r\nX-AM1-Group: "+group+"\r\nX-AM1-Membership: "+period+
+      "\r\nX-AM1-Recording: "+deviceId+"\r\nX-AM1-Label: QWxleA");
+  exchange("next",poll);
+  exchange("confirm",response(204));
+  assert(history.select(0) && history.rows==1 && SD.files.count(dir+"/1.msg"));
+  auto& bytes=SD.files.at(history.row(0)->path)->bytes;
+  assert(string(bytes.begin(),bytes.end())==wav());
+  exchange("ack",response(204));
+  assert(scripted::requests.back().find("X-AM1-Delivery: "+delivery)!=string::npos);
+  assert(SD.files.at(bad)->bytes==std::vector<uint8_t>({1,2,3}));
+}
+
 void startupPolling() {
   Receiving b;
   GroupBook groups;
@@ -327,6 +381,7 @@ void pollErrors() {
   b.now+=10001; b.exchange(response(401)); assert(b.inbox.takeCredentialCheck());
 }
 int main() {
+  damagedGroupIndex(); damagedDirectIndex();
   protocol(); uploadRecovery(); sendResults(); saveAndAck(); deletedReplay(); rejectBeforeAck(); startupPolling(); pollErrors();
   assert(Serial.lines.find(secret)==string::npos && Serial.lines.find(deviceId)==string::npos
       && Serial.lines.find(owner)==string::npos);

@@ -81,10 +81,19 @@ int main(){
  SD.files["/am1-box/card0.bin"]->bytes={0};SD.files["/am1-box/card1.bin"]->bytes={0};Storage rootsBroken;am1::Experience bad;assert(!rootsBroken.begin(bad));
  SD.files["/am1-box/card0.bin"]->bytes=checkpoint0;SD.files["/am1-box/card1.bin"]->bytes=checkpoint1;
  // Catalog corruption cannot silently reset or truncate history.
- SD.files["/am1-box/history.bin"]->bytes[4]^=1;Storage broken;am1::Experience b;assert(!broken.begin(b));
+ SD.files["/am1-box/history.bin"]->bytes[4]^=1;Storage broken;am1::Experience b;
  auto damaged=SD.files["/am1-box/history.bin"]->bytes;
+ assert(broken.begin(b) && broken.ready && b.count==sentState.count-1);
+ assert(!broken.byId(100) && broken.byId(101) && broken.at(b.count-1)->id==101);
+ assert(SD.files.at("/am1-box/history.bin")->bytes==damaged);
  assert(SD.remove("/am1-box/card-store.ready"));
- Storage unreadable;assert(!unreadable.begin(b) && !SD.exists("/am1-box/card-store.ready"));
+ Storage recovered;assert(recovered.begin(b) && SD.exists("/am1-box/card-store.ready"));
+ // A short catalog is a structural failure. Never append into missing committed bytes.
+ auto& index=SD.files.at("/am1-box/history.bin")->bytes;
+ index.pop_back();
+ Storage truncated;assert(!truncated.begin(b) && !truncated.ready && index.size()==damaged.size()-1);
+ index=damaged;
+ assert(SD.remove("/am1-box/card-store.ready"));
  assert(SD.remove("/am1-box/card0.bin") && SD.remove("/am1-box/card1.bin"));
  Storage orphan;assert(!orphan.begin(b) && SD.files["/am1-box/history.bin"]->bytes==damaged);
  std::cout<<"SD history: legacy migration, 2026 messages, paging, reboot, free-space limit and torn-write recovery passed\n";
