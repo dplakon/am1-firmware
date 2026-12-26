@@ -91,7 +91,9 @@ class MessageReceiver {
     if (storage.wasDeleted(path)) { queueAck(now); return false; }
     contact=book.find(metadata.sender);
     if (contact<0 || !book.ready) { fail("Waiting for contacts",now); return false; }
-    if (SD.exists(path)) {
+    const auto state=am1store::messagePathState(path);
+    if (state==am1store::PathState::Unknown) { fail("Receive file error",now); return false; }
+    if (state==am1store::PathState::Present) {
       // Replay or reset after rename. Check the committed bytes in place,
       // even when there is no longer enough space for a second copy.
       closeSocket(); verifyFile(path,now); return false;
@@ -131,7 +133,9 @@ class MessageReceiver {
       fail("Message index error",now); return;
     }
     if (ownsTemp) {
-      if (!SD.rename(temp,path)) { fail("Receive save failed",now); return; }
+      if (am1store::messagePathState(path)!=am1store::PathState::Missing || !SD.rename(temp,path)) {
+        fail("Receive save failed",now); return;
+      }
       ownsTemp=false;
     }
     if (!existing) {

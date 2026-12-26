@@ -34,6 +34,7 @@ class FakeSD {
 public:
   std::map<std::string,std::shared_ptr<FakeFileData>> files;
   std::map<std::string,uint64_t> opens;
+  std::string unreadablePath;
   bool failRename=false;
   uint64_t capacity=64*1024*1024;
   uint64_t totalBytes(){return capacity;}
@@ -42,7 +43,7 @@ public:
   File open(const char* path,int mode){
     ++opens[path];
     auto it=files.find(path);
-    if(mode==FILE_READ)return it==files.end()?File():File(it->second,false);
+    if(mode==FILE_READ)return it==files.end() || unreadablePath==path ? File() : File(it->second,false);
     auto n=std::make_shared<FakeFileData>();files[path]=n;return File(n,true);
   }
   File open(const char* path,const char* mode){++opens[path];auto it=files.find(path);return it==files.end()?File():File(it->second,true);}

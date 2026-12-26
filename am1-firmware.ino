@@ -525,6 +525,9 @@ void beginFirmwareTrial(){
   const bool preparedOnly=slotResult==ESP_ERR_NOT_FOUND ||
       (slotResult==ESP_OK && (otherState==ESP_OTA_IMG_VALID || otherState==ESP_OTA_IMG_UNDEFINED));
   firmwareTrial.begin(image,invalidated,preparedOnly);
+  storage.reportDamagedSlot = [](uint32_t slot) {
+    Serial.printf("[SD] Skipping damaged history.bin slot %u (first occurrence)\n",unsigned(slot));
+  };
   storage.betweenCardRecords = [] { am1::loopProgress(); serviceFirmwareTrial({}); };
   char line[am1::firmwareBootLineBytes];
   am1::formatFirmwareBootLine(line,am1::firmwareReleaseTarget,partition?partition->label:"UNKNOWN",
@@ -720,8 +723,15 @@ void loop(){
     groupService.service(millis(),groups,device,groupHistory,
         networkAllowed && !appLink.busy() && !inbox.busy() && !firmwareUpdater.ownsConnection(),
         identity.uuid,appLink.messageCredential());
-    if(groupHistory.changed()){
-      if(!groupHistory.refresh())device.notify("Group read failed",millis());
+    // A directory-level I/O failure can still prevent a complete scan.
+    static bool retryHistory=false;
+    static uint32_t failedAt=0;
+    if(groupHistory.changed() && (!retryHistory || millis()-failedAt>=5000)){
+      retryHistory=!groupHistory.refresh();
+      if(retryHistory){
+        failedAt=millis();
+        device.notify("Group read failed",failedAt);
+      }
       groupControls.menuLabel();
     }
     static const char* priorError="";
