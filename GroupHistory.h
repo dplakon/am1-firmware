@@ -1,6 +1,7 @@
 #pragma once
 #include "GroupBook.h"
 #include "Storage.h"
+#include <memory>
 
 // Independent of the 16 direct slots and the legacy card checkpoints. Each
 // group owns a directory of consecutive immutable records. Publish the record
@@ -16,12 +17,49 @@ class GroupHistory : public am1::GroupInbox {
     am1::Message message;
     char membership[37]{},delivery[37]{},label[97]{};
   } cached;
+  struct Metadata {
+    int id=0;
+    uint32_t duration=0,eventTime=0;
+    static Metadata from(const am1::Message& m){return {m.id,m.duration,m.eventTime};}
+    am1::Message message()const{
+      am1::Message m;
+      m.id=id;m.duration=duration;m.eventTime=eventTime;m.contact=slot;
+      return m;
+    }
+  };
+  struct Preview {
+    Metadata data;
+    char delivery[37]{},label[97]{};
+    bool listened=false,eligible=false;
+    void capture(const Record& r,bool playable){
+      data=Metadata::from(r.message);
+      strcpy(delivery,r.delivery);strcpy(label,r.label);
+      listened=r.message.listened;eligible=playable;
+    }
+  };
+#ifdef ARDUINO_ARCH_ESP32
+  static_assert(sizeof(Preview)==148);
+#endif
   struct Summary {
-    int length=0,visible=0,received=0,fresh=0,eligible=0,last=-1,latestId=-1;
-  } focus;
+    int length=0,visible=0,received=0,fresh=0,eligible=0,last=-1;
+  };
+  struct Card {
+    Summary summary;
+    Metadata draft;
+    char groupId[37]{},membership[37]{},name[65]{};
+    bool active=false,canSend=false,muted=false;
+    int firstIndex=-1;
+    std::unique_ptr<Preview> latest,first;
+  };
+#ifdef ARDUINO_ARCH_ESP32
+  static_assert(sizeof(Card)==192);
+#endif
+  // Stable slots never move. Allocate only configured groups and populated previews.
+  std::unique_ptr<Card> cards[GroupBook::capacity];
+  Card* focus=nullptr;
   int cachedRow=-1;
-  char period[37]{};
-  int previousDraftId=0;
+  bool cachedEligible=false;
+  bool complete=false;
   bool reportedBadRecord=false;
   static constexpr int bytes=260;
   static void name(char (&out)[96],const char* group,int index) {
@@ -113,69 +151,110 @@ class GroupHistory : public am1::GroupInbox {
     SD.remove(staged);
     return true;
   }
-  bool scan(const GroupEntry& e,Summary& s,const char* delivery=nullptr,bool* duplicate=nullptr,
-            int erase=-1) {
-    s={};
-    for(;;++s.length){
-      char path[96];name(path,e.groupId,s.length);
+  static bool reserve(std::unique_ptr<Preview>& preview){
+    if(!preview)preview.reset(new(std::nothrow) Preview);
+    return bool(preview);
+  }
+  // The newest arrival can also be the first eligible message. Keep a second
+  // preview only when a later arrival would displace that message.
+  static bool include(Card& item,const GroupEntry& e,const Record& r,int index){
+    auto& s=item.summary;
+    ++s.visible;
+    if(r.message.outgoing)return true;
+    if(!reserve(item.latest))return false;
+    if(s.eligible==1 && item.latest->eligible){
+      if(!reserve(item.first))return false;
+      *item.first=*item.latest;
+    }
+    ++s.received;
+    if(!r.message.listened)++s.fresh;
+    const bool playable=eligibleForPlayback(e,r);
+    item.latest->capture(r,playable);
+    if(playable){
+      if(!s.eligible)item.firstIndex=index;
+      ++s.eligible;s.last=r.message.id;
+    }
+    return true;
+  }
+  static bool loadDraft(const GroupEntry& e,Metadata& draft){
+    draft={};
+    if(!e.active)return true;
+    for(int copy=0;copy<2;++copy){
+      char path[96];draftName(path,e,copy);
+      const auto state=am1store::messagePathState(path);
+      if(state==am1store::PathState::Unknown)return false;
+      if(state==am1store::PathState::Missing)continue;
+      Record r;
+      if(!read(path,r) || !r.message.outgoing || strcmp(e.membershipId,r.membership))return false;
+      // The alternate draft descriptor may precede the final WAV rename.
+      const auto audio=am1store::messagePathState(r.message.path);
+      if(audio==am1store::PathState::Unknown)return false;
+      if(audio==am1store::PathState::Present && r.message.id>draft.id)draft=Metadata::from(r.message);
+    }
+    return true;
+  }
+  template<class Visit>
+  bool walk(const GroupEntry& e,int& length,Visit visit,bool requireReadable=false){
+    for(length=0;;++length){
+      char path[96];name(path,e.groupId,length);
       const auto state=am1store::messagePathState(path);
       if(state==am1store::PathState::Unknown)return false;
       if(state==am1store::PathState::Missing)return true;
       // Count occupied filenames even when their metadata cannot be used.
       Record r;
-      if(!readHistory(path,s.length,r)){
-        if(erase>=0)return false;
+      if(!readHistory(path,length,r)){
+        if(requireReadable)return false;
         continue;
       }
-      const auto& m=r.message;
-      if(delivery && duplicate && !strcmp(delivery,r.delivery))*duplicate=true;
-      if(deleted(m))continue;
-      if(erase==0 || erase==m.id){
-        if(!mark(m,"gone") || (SD.exists(m.path) && !SD.remove(m.path)))return false;
-        continue;
-      }
-      ++s.visible;
-      if(!m.outgoing){
-        ++s.received;s.latestId=m.id;
-        if(!m.listened)++s.fresh;
-        if(eligibleForPlayback(e,r)){++s.eligible;s.last=m.id;}
-      }
+      if(!visit(r,length))return false;
     }
   }
-  void counts(const Summary& s){
-    focus=s;rows=s.visible;incoming=s.received;unread=s.fresh;cachedRow=-1;
-  }
-  bool loadDraft(const GroupEntry& e) {
-    auto& draft=home->groupDraft;
-    draft={};previousDraftId=0;strcpy(period,e.membershipId);
-    if(!e.active)return true;
-    for(int copy=0;copy<2;++copy){
-      char path[96];draftName(path,e,copy);if(!SD.exists(path))continue;
-      Record r;
-      if(!read(path,r) || !r.message.outgoing || strcmp(period,r.membership))return false;
-      if(r.message.id>draft.message.id)draft.message=r.message;
-    }
-    if(draft.message.id){
-      for(int i=focus.length-1;i>=0;i--){
-        char path[96];name(path,e.groupId,i);
-        Record r;if(!readHistory(path,i,r))continue;
-        if(r.message.id==draft.message.id)return true;
-      }
-      draft.state=am1::DraftReady;
-      previousDraftId=draft.message.id;
-    }
+  bool rebuild(int index,const GroupEntry& e){
+    auto& item=cards[index];
+    if(!item)item.reset(new(std::nothrow) Card);
+    if(!item || !loadDraft(e,item->draft))return false;
+    auto& s=item->summary;
+    s={};
+    if(!walk(e,s.length,[&](const Record& r,int position){
+      if(r.message.outgoing && r.message.id==item->draft.id)item->draft={};
+      return deleted(r.message) || include(*item,e,r,position);
+    }))return false;
+    if(!s.received)item->latest.reset();
+    if(!s.eligible || (s.eligible==1 && item->latest->eligible))item->first.reset();
+    strcpy(item->groupId,e.groupId);strcpy(item->membership,e.membershipId);strcpy(item->name,e.name);
+    item->active=e.active;item->canSend=e.canSend;item->muted=e.muted;
     return true;
   }
+  void counts(){
+    const auto& s=focus->summary;
+    rows=s.visible;incoming=s.received;unread=s.fresh;cachedRow=-1;cached={};
+  }
+  void describe(Card& item){
+    focus=&item;counts();
+    strcpy(home->groupName,item.name);strcpy(home->groupId,item.groupId);home->muted=item.muted;
+    home->names[slot]=home->groupName;
+    home->groupSend=home->contactActive[slot]=item.active && item.canSend && book->available;
+    auto& draft=home->groupDraft;
+    if(draft.state==am1::Recording)return;
+    draft={};
+    if(item.draft.id){
+      draft.state=am1::DraftReady;
+      draft.message=item.draft.message();
+      draft.message.outgoing=draft.message.listened=true;
+      am1store::pathFor(item.draft.id,draft.message.path,sizeof(draft.message.path));
+    }
+  }
   am1::Message* lookup(int position,int id) {
-    if(cachedRow>=0 && (position==cachedRow || id==cached.message.id))return &cached.message;
+    if(!focus || changed())return nullptr;
+    if((position>=0 && position==cachedRow) || (id>0 && id==cached.message.id))return &cached.message;
     auto entry=book->get(home->groupIndex);if(!entry)return nullptr;
     int visible=0;
-    for(int i=focus.length-1;i>=0;--i){
+    for(int i=focus->summary.length-1;i>=0;--i){
       char path[96];name(path,entry->groupId,i);
       Record r;if(!readHistory(path,i,r))continue;
       if(deleted(r.message))continue;
       if(position==visible || id==r.message.id){
-        cachedRow=visible;cached=r;return &cached.message;
+        cachedRow=visible;cached=r;cachedEligible=eligibleForPlayback(*entry,r);return &cached.message;
       }
       ++visible;
     }
@@ -186,66 +265,81 @@ public:
     book=&groups;card=&storage;home=&device;device.groups=this;
     return refresh(true);
   }
-  bool changed()const{return home && (version!=book->generation || available!=book->available);}
-  bool matches(const GroupEntry& e)const{return !strcmp(period,e.membershipId) && !strcmp(home->groupId,e.groupId);}
+  bool changed()const{return home && (!complete || version!=book->generation || available!=book->available);}
+  bool matches(const GroupEntry& e)const{
+    return focus && !changed() && !strcmp(focus->membership,e.membershipId) && !strcmp(home->groupId,e.groupId);
+  }
   bool refresh(bool force=false){
     if(!home || (!force && !changed()))return true;
-    ambient=total=active=archives=0;newest=-1;
+    complete=false;
     for(int i=0;i<book->count;++i){
-      auto e=book->get(i);Summary s;
-      if(!e || !scan(*e,s)){home->notify("Group read failed",millis());return false;}
-      if(e->active)++active;
-      if(!e->canSend || !e->active || !book->available)++archives;
-      total+=s.visible;ambient+=s.eligible;newest=std::max(newest,s.last);
-      if(home->groupIndex==i){
-        counts(s);describe(*e);
-        if(!e->active)home->groupDraft={};
-        else if(strcmp(period,e->membershipId) && !loadDraft(*e)){
-          home->selectFirst();return false;
-        }
-      }
+      auto e=book->get(i);
+      if(!e || !rebuild(i,*e)){home->notify("Group read failed",millis());return false;}
     }
-    version=book->generation;available=book->available;
-    home->settingsItem=std::min(home->settingsItem,home->lastSetting());
-    home->lightCount=home->unread();
+    version=book->generation;available=book->available;complete=true;
+    updateCounts();
     return true;
   }
-  void describe(const GroupEntry& e){
-    strcpy(home->groupName,e.name);strcpy(home->groupId,e.groupId);home->muted=e.muted;
-    home->names[slot]=home->groupName;
-    home->groupSend=home->contactActive[slot]=e.active && e.canSend && book->available;
+private:
+  void updateCounts(){
+    ambient=total=active=archives=0;newest=-1;
+    for(int i=0;i<book->count;++i){
+      auto& item=*cards[i];
+      if(item.active)++active;
+      if(!canSend(i))++archives;
+      const auto& s=item.summary;
+      total+=s.visible;ambient+=s.eligible;newest=std::max(newest,s.last);
+      if(home->groupIndex==i)describe(item);
+    }
+    home->settingsItem=std::min(home->settingsItem,home->lastSetting());
+    home->lightCount=home->unread();
+  }
+public:
+  bool canSend(int index)const{
+    return !changed() && book->available && index>=0 && index<book->count &&
+      cards[index]->active && cards[index]->canSend;
   }
   bool select(int index) {
-    auto e=book->get(index);Summary s;
-    if(!e || !scan(*e,s))return false;
-    home->stop();counts(s);
-    if(!loadDraft(*e)){home->selectFirst();return false;}
-    home->groupIndex=index;home->selectedContact=slot;home->historyRow=0;describe(*e);return true;
+    if(!book->ready || changed() || index<0 || index>=book->count)return false;
+    home->stop();describe(*cards[index]);
+    home->groupIndex=index;home->selectedContact=slot;home->historyRow=0;return true;
   }
-  bool saveDraft() {
+  // Reserve the alternate descriptor before the recorder publishes its verified WAV.
+  bool prepareDraft() {
     auto e=book->get(home->groupIndex);
-    if(!e || !e->active || strcmp(period,e->membershipId) || !directory(*e))return false;
-    Record r;r.message=home->groupDraft.message;strcpy(r.membership,period);
+    if(!e || !e->active || !matches(*e) || !directory(*e))return false;
+    Record r;r.message=home->groupDraft.message;strcpy(r.membership,e->membershipId);
     char path[96];
     // Replace the older copy. A failed recording must retain the previous draft.
     for(int i=0;i<2;++i){
       draftName(path,*e,i);Record old;
-      if(!SD.exists(path))break;
+      const auto state=am1store::messagePathState(path);
+      if(state==am1store::PathState::Unknown)return false;
+      if(state==am1store::PathState::Missing)break;
       if(!read(path,old))return false;
-      if(old.message.id!=previousDraftId)break;
+      if(old.message.id!=focus->draft.id)break;
       if(i==1)return false;
     }
-    if(!publish(path,r,true))return false;
-    previousDraftId=r.message.id;return true;
+    return publish(path,r,true);
+  }
+  void draftSaved(){
+    focus->draft=Metadata::from(home->groupDraft.message);
+  }
+  bool saveDraft(){
+    if(!prepareDraft())return false;
+    draftSaved();
+    return true;
   }
   bool sent(int id,uint32_t now) {
     auto e=book->get(home->groupIndex);auto& d=home->groupDraft;
-    if(!e || strcmp(period,e->membershipId) || id!=d.message.id || d.state!=am1::DraftReady)return false;
-    Record r;r.message=d.message;strcpy(r.membership,period);
-    strcpy(r.label,"You");char path[96];name(path,e->groupId,focus.length);
+    if(!e || !matches(*e) || id!=d.message.id || d.state!=am1::DraftReady)return false;
+    Record r;r.message=d.message;strcpy(r.membership,e->membershipId);
+    strcpy(r.label,"You");char path[96];name(path,e->groupId,focus->summary.length);
     if(!publish(path,r))return false;
-    d={};home->stop();home->notify("Queued for group",now);
-    return refresh(true);
+    focus->draft={};d={};
+    ++focus->summary.length;++focus->summary.visible;++total;counts();
+    home->stop();home->notify("Queued for group",now);
+    return true;
   }
   bool receive(int index,const char* deliveryId,const char* membershipId,const char* senderLabel,
                uint32_t durationMs,const char* stagedPath){
@@ -253,9 +347,14 @@ public:
     if(!entry || !entry->active || strcmp(entry->membershipId,membershipId) || !validUUID(deliveryId) ||
        !durationMs || durationMs>am1audio::maxDurationMs || strlen(senderLabel)>96)return false;
     GroupEntry e=*entry;
-    Summary s;bool duplicate=false;
-    if(!scan(e,s,deliveryId,&duplicate))return false;
-    if(duplicate){SD.remove(stagedPath);return true;}
+    if(strcmp(stagedPath,"/am1-box/group.part"))return false;
+    int length;
+    bool duplicate=false;
+    if(!walk(e,length,[&](const Record& r,int){
+      if(!strcmp(deliveryId,r.delivery))duplicate=true;
+      return true;
+    }))return false;
+    if(duplicate){SD.remove(stagedPath);return refresh();}
     if(!directory(e) || !card->canFit(8192) || home->nextId>=2000000000)return false;
     Record r;auto& m=r.message;
     m.id=home->nextId++;m.duration=durationMs;m.eventTime=uint32_t(time(nullptr));m.contact=slot;
@@ -264,17 +363,26 @@ public:
     if(!card->save(*home) || (e.muted && !book->suppress(index,m.id)))return false;
     if(!SD.exists(stagedPath))return false;
     if(!saveAudio(stagedPath,m.path))return false;
-    char path[96];name(path,e.groupId,s.length);
+    char path[96];name(path,e.groupId,length);
     if(!publish(path,r))return false;
     if(eligibleForPlayback(e,r))home->lightStart=millis();
-    if(home->view==am1::History && home->groupIndex==index && s.visible)++home->historyRow;
-    return refresh(true);
+    if(home->view==am1::History && home->groupIndex==index && rows)++home->historyRow;
+    if(changed() || cards[index]->summary.length!=length)return refresh(true);
+    auto& item=*cards[index];
+    if(!include(item,e,r,length)){complete=false;return false;}
+    ++item.summary.length;
+    updateCounts();
+    return true;
   }
   bool erase(bool all,int id){
     if(!home)return true;
     bool ok=true;
     for(int i=0;i<book->count;i++)if(all || i==home->groupIndex){
-      Summary s;auto e=book->get(i);if(!e || !scan(*e,s,nullptr,nullptr,all?0:id)){ok=false;break;}
+      auto e=book->get(i);
+      int length;
+      if(!e || !walk(*e,length,[&](const Record& r,int){
+        return (!all && r.message.id!=id) || mark(r.message,"gone");
+      },true)){ok=false;break;}
     }
     home->stop();
     bool refreshed=refresh(true);home->historyRow=std::max(0,std::min(home->historyRow,rows-1));
@@ -284,36 +392,56 @@ public:
   am1::Message* row(int n)override{return n>=0 && n<rows?lookup(n,-1):nullptr;}
   am1::Message* byId(int id)override{return lookup(-1,id);}
   am1::Message* latest(bool eligible)override{
-    if(!eligible)return incoming?byId(focus.latestId):nullptr;
-    if(!focus.eligible)return nullptr;
-    const auto entry=book->get(home->groupIndex);
-    if(!entry)return nullptr;
-    // Records are oldest first on card, but visible history rows are newest first.
-    int row=rows-1;
-    for(int i=0;i<focus.length;++i){
-      char path[96];name(path,entry->groupId,i);
-      Record r;if(!readHistory(path,i,r))continue;
-      if(deleted(r.message))continue;
-      if(eligibleForPlayback(*entry,r)){
-        cached=r;cachedRow=row;return &cached.message;
-      }
-      --row;
-    }
-    return nullptr;
+    if(!focus || changed())return nullptr;
+    if(eligible && !focus->summary.eligible)return nullptr;
+    const auto& preview=eligible && focus->first?focus->first:focus->latest;
+    if(!preview)return nullptr;
+    cachedRow=-1;cachedEligible=preview->eligible;
+    cached.message=preview->data.message();cached.message.listened=preview->listened;
+    snprintf(cached.message.path,sizeof(cached.message.path),"/am1-box/g-%s.wav",preview->delivery);
+    strcpy(cached.label,preview->label);
+    return &cached.message;
   }
   bool markHeard(int id)override{
     auto m=byId(id);
-    if(!m || !mark(*m,"heard"))return false;
+    if(!m || changed() || !mark(*m,"heard"))return false;
     if(m->listened)return true;
-    const auto& record=cached;
-    // A muted or previously suppressed row cannot affect any global counter.
-    // Avoid rescanning the archive while the WAV is playing.
-    auto entry=book->get(home->groupIndex);
-    if(!entry)return false;
-    if(eligibleForPlayback(*entry,record)){
-      --ambient;--focus.eligible;
+    auto& s=focus->summary;
+    m->listened=true;--unread;--s.fresh;
+    if(focus->latest && focus->latest->data.id==id){
+      focus->latest->listened=true;focus->latest->eligible=false;
     }
-    m->listened=true;--unread;--focus.fresh;home->lightCount=home->unread();
+    if(cachedEligible){
+      --ambient;--s.eligible;cachedEligible=false;
+      if(!s.eligible){focus->first.reset();s.last=-1;}
+      else if(focus->first->data.id==id || s.last==id){
+        if(!advanceEligible(id))complete=false;
+      }
+      newest=-1;
+      for(int i=0;i<book->count;++i)newest=std::max(newest,cards[i]->summary.last);
+    }
+    home->lightCount=home->unread();
     return true;
+  }
+private:
+  // Advance only the affected end of the eligible range, never the card renderer.
+  bool advanceEligible(int heard){
+    auto e=book->get(home->groupIndex);
+    if(!e)return false;
+    auto& s=focus->summary;
+    const bool forward=focus->first->data.id==heard;
+    for(int i=forward?focus->firstIndex+1:s.length-1;i>=0 && i<s.length;i+=forward?1:-1){
+      char path[96];name(path,e->groupId,i);
+      Record r;
+      if(!readHistory(path,i,r) || !eligibleForPlayback(*e,r) || deleted(r.message))continue;
+      if(forward){
+        focus->firstIndex=i;
+        if(r.message.id==focus->latest->data.id)focus->first.reset();
+        else focus->first->capture(r,true);
+      }
+      else s.last=r.message.id;
+      return true;
+    }
+    return false;
   }
 };

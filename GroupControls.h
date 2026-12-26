@@ -8,7 +8,7 @@ class GroupControls {
   bool outgoing(const GroupEntry& e)const{return book.available && e.active && e.canSend;}
   int next(int index,int step){
     for(index+=step;index>=0 && index<book.count;index+=step){
-      auto e=book.get(index);if(e && outgoing(*e))return index;
+      if(history.canSend(index))return index;
     }
     return -1;
   }

@@ -174,9 +174,18 @@ void finishCapture(){
   if(recorder.duration()<500){restoreDraft("Too short; try again");return;}
   device.saving=true;showSaving();
   char path[64];
+  // Reserve the ID and descriptor first. Only the final WAV makes it recoverable.
+  if(device.inGroup()){
+    am1store::pathFor(device.groupDraft.message.id,path,sizeof(path));
+    if(!device.finishRecording(recorder.duration(),path,millis()) ||
+       !storage.save(device) || !groupHistory.prepareDraft()){
+      restoreDraft("Index save failed");return;
+    }
+  }
   if(!recorder.finalize(path,sizeof(path))){restoreDraft(recorder.error);return;}
-  if(!device.finishRecording(recorder.duration(),path,millis())){restoreDraft("Recording error");return;}
-  if(!storage.save(device) || (device.inGroup() && !groupHistory.saveDraft())){restoreDraft("Index save failed");return;}
+  if(!device.inGroup() && !device.finishRecording(recorder.duration(),path,millis())){restoreDraft("Recording error");return;}
+  if(device.inGroup())groupHistory.draftSaved();
+  else if(!storage.save(device)){restoreDraft("Index save failed");return;}
   Serial.printf("Saved %s (%lu ms); peak clipping: %s\n",path,(unsigned long)recorder.duration(),recorder.clipped?"YES":"no");
   bool quiet=recorder.peakLevel==0;recorder.release();storage.space(device);
   device.notify(quiet?"Saved; check mic":"Recording saved",millis());displayRow=240;
