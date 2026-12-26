@@ -69,8 +69,18 @@ void damagedHistory(bool unreadable){
       assert(SD.files.at(item.first)->bytes==item.second);
   Box reboot;
   assert(reboot.history.select(0) && reboot.history.rows==3 && reboot.history.row(2)->id==100);
+  reboot.book.available=true;
+  assert(reboot.history.refresh() && reboot.history.select(0));
+  reboot.home.record(10);
+  char path[64];
+  int id=reboot.home.groupDraft.message.id;
+  am1store::pathFor(id,path,sizeof(path));
+  SD.open(path,FILE_WRITE).close();
+  assert(reboot.home.finishRecording(900,path,910) && reboot.card.save(reboot.home));
+  assert(reboot.history.saveDraft() && reboot.history.sent(id,920));
+  assert(SD.files.count(dir+"4.msg") && SD.files.at(dir+"1.msg")->bytes==original.at(dir+"1.msg"));
   SD.unreadablePath.clear();
-  if(unreadable)assert(reboot.history.refresh(true) && reboot.history.rows==4);
+  if(unreadable)assert(reboot.history.refresh(true) && reboot.history.rows==5);
   SD.files.clear();
 }
 
@@ -100,7 +110,141 @@ void interruptedGroupPublish(){
   SD.files.clear();
 }
 
+void fullGroupBook(){
+  Box box;
+  assert(box.book.startSnapshot(1));
+  for(int i=0;i<GroupBook::capacity;++i){
+    GroupEntry entry;
+    snprintf(entry.groupId,sizeof(entry.groupId),"dddddddd-1234-4123-8123-%012d",i);
+    snprintf(entry.membershipId,sizeof(entry.membershipId),"cccccccc-1234-4123-8123-%012d",i);
+    snprintf(entry.name,sizeof(entry.name),"Group %d",i);
+    entry.canSend=true;
+    assert(box.book.stage(entry,0));
+  }
+  assert(box.book.finishSnapshot(box.home,0) && box.history.refresh());
+  for(int i=0;i<GroupBook::capacity;++i){
+    const auto entry=*box.book.get(i);
+    for(int n=0;n<2;++n){
+      char delivery[37];
+      snprintf(delivery,sizeof(delivery),"ffffffff-1234-4123-8123-%012d",2*i+n);
+      SD.open("/am1-box/group.part",FILE_WRITE).close();
+      assert(box.history.receive(i,delivery,entry.membershipId,entry.name,900,"/am1-box/group.part"));
+    }
+  }
+  Box reboot;
+  const auto reads=readOperations;
+  for(int i=GroupBook::capacity-1;i>=0;--i){
+    assert(reboot.history.select(i) && reboot.history.rows==2);
+    assert(reboot.history.latest(true)->id==100+2*i);
+    assert(reboot.history.latest(false)->id==101+2*i);
+    assert(std::string(reboot.history.sender())=="Group "+std::to_string(i));
+  }
+  assert(readOperations==reads);
+  SD.files.clear();
+}
+
+void cachedCards(){
+  Box box;
+  auto& d=box.home;
+  auto& h=box.history;
+  assert(box.book.startSnapshot(1));
+  for(int i=0;i<3;++i){
+    GroupEntry entry;
+    strcpy(entry.groupId,group);entry.groupId[0]='a'+i;
+    strcpy(entry.membershipId,membership);entry.membershipId[0]='a'+i;
+    strcpy(entry.name,i==0?"First":"Other");
+    entry.canSend=i!=1;
+    assert(box.book.stage(entry,0));
+  }
+  assert(box.book.finishSnapshot(d,0) && h.refresh());
+  const char* first="accccccc-1234-4123-8123-123456789000";
+  assert(box.arrival(1,first) && box.arrival(2,first) && box.arrival(3,first));
+  const char* third="ffffffff-1234-4123-8123-000000000004";
+  SD.open("/am1-box/group.part",FILE_WRITE).close();
+  assert(h.receive(2,third,membership,"Sam",800,"/am1-box/group.part"));
+  assert(h.refresh(true));
+  auto reads=readOperations;
+  assert(box.controls.route('b',1,10) && d.groupIndex==0);
+  for(int i=0;i<25;++i){
+    assert(h.select(0) && h.rows==3 && h.unread==3 && !strcmp(d.groupName,"First"));
+    assert(h.latest(true)->id==100 && h.latest(false)->id==102);
+    auto screen=d;screen.freeze();
+    assert(screen.current()->id==102 && !strcmp(screen.groupSender,"Aunt Jeanne"));
+    assert(box.controls.route('b',1,11) && d.groupIndex==2);
+    screen=d;screen.freeze();
+    assert(screen.current()->id==103 && !strcmp(screen.groupSender,"Sam"));
+    assert(box.controls.route('b',-1,12) && d.groupIndex==0);
+    assert(h.select(1) && !d.groupSend && !h.latest(true) && !h.latest(false));
+  }
+  assert(readOperations==reads);
+  assert(h.select(0) && h.markHeard(100) && h.markHeard(100));
+  assert(h.unread==2 && h.ambient==3 && h.latest(true)->id==101);
+  assert(h.markHeard(102) && h.latest(false)->listened && h.ambient==2);
+  assert(h.select(2) && h.markHeard(103) && h.newest==101);
+  assert(h.select(0) && h.unread==1 && h.latest(false)->listened);
+  std::map<std::string,std::vector<uint8_t>> original;
+  for(auto& item:SD.files)original[item.first]=item.second->bytes;
+  assert(h.erase(false,102) && h.total==3 && h.rows==2 && h.latest(false)->id==101);
+  assert(box.book.toggle(0,d) && h.changed() && !h.select(0) && h.refresh());
+  assert(d.muted && !h.latest(true) && !h.ambient && h.unread==1);
+  assert(h.erase(true,0) && !h.total && !h.latest(false));
+  for(auto& item:original)
+    if(item.first.find(".wav")!=std::string::npos || item.first.find(".msg")!=std::string::npos)
+      assert(SD.files.at(item.first)->bytes==item.second);
+  SD.files.clear();
+}
+
+void draftRecovery(){
+  Box box;
+  box.config(1,membership);
+  for(int i=0;i<12;++i)assert(box.arrival(i));
+  assert(box.history.select(0));
+  auto& d=box.home;
+  d.record(10);
+  char path[64];
+  const int old=d.groupDraft.message.id;
+  am1store::pathFor(old,path,sizeof(path));
+  SD.open(path,FILE_WRITE).close();
+  assert(d.finishRecording(800,path,810) && box.card.save(d) && box.history.saveDraft());
+  d.exitGroup();
+  auto reads=readOperations;
+  assert(box.history.select(0) && d.current()->id==old && readOperations==reads);
+  d.record(900);
+  int id=d.groupDraft.message.id;
+  am1store::pathFor(id,path,sizeof(path));
+  assert(d.finishRecording(950,path,1850) && box.card.save(d) && box.history.prepareDraft());
+  Box beforeRename;
+  assert(beforeRename.history.select(0) && beforeRename.home.current()->id==old);
+  File wav=SD.open(path,FILE_WRITE);
+  uint8_t sample=42;
+  assert(wav.write(&sample,1)==1);wav.close();
+  Box afterRename;
+  auto& h=afterRename.history;
+  assert(h.select(0) && afterRename.home.groupDraft.state==am1::DraftReady);
+  assert(afterRename.home.current()->id==id && afterRename.home.current()->duration==950);
+  SD.failRename=true;
+  assert(!h.sent(id,2000) && afterRename.home.current()->id==id);
+  SD.failRename=false;
+  SD.opens.clear();
+  assert(h.sent(id,2100) && h.rows==13 && h.total==13 && h.incoming==12);
+  for(auto& item:SD.opens)assert(item.first.find(".msg")==std::string::npos);
+  reads=readOperations;
+  assert(h.select(0) && afterRename.home.groupDraft.state==am1::None);
+  assert(h.latest(false)->id==111 && h.latest(true)->id==100 && readOperations==reads);
+  SD.opens.clear();
+  Box reboot;
+  for(auto& item:SD.opens)if(item.first.find(".msg")!=std::string::npos)assert(item.second==1);
+  reads=readOperations;
+  assert(reboot.history.select(0) && reboot.home.groupDraft.state==am1::None && readOperations==reads);
+  assert(reboot.history.row(0)->id==id && readOperations>reads);
+  assert(SD.files.at(path)->bytes==std::vector<uint8_t>{42});
+  SD.files.clear();
+}
+
 int main(){
+  fullGroupBook();
+  cachedCards();
+  draftRecovery();
   damagedHistory(false);
   damagedHistory(true);
   interruptedGroupPublish();
@@ -155,6 +299,7 @@ int main(){
   assert(after.home.playback==am1::Idle && !strcmp(after.home.notice,"Open group history"));
   after.home.record(26000);char path[64];
   am1store::pathFor(after.home.groupDraft.message.id,path,sizeof(path));
+  SD.open(path,FILE_WRITE).close();
   assert(after.home.finishRecording(1200,path,27300) && after.card.save(after.home) && after.history.saveDraft());
   Box reboot;reboot.config(3,membership);assert(reboot.history.select(0));
   assert(reboot.home.draft()->state==am1::DraftReady);
