@@ -50,6 +50,59 @@ struct Household {
   }
 };
 
+void checkOfflineDraft(const path& dir,const string& wav,bool connected,time_t clock) {
+  Household sender;
+  sender.exchange("config",jsonResponse(readWire(dir/"group-sender.json")));
+  auto entry=sender.groups.get(0);
+  assert(entry && entry->canSend);
+  auto& home=sender.device;
+  assert(sender.history.refresh() && sender.history.select(0));
+  const auto requests=scripted::requests.size();
+  const bool online=am1app::networkReady(connected,clock);
+  assert(!online);
+  const bool allowed=LinkScheduler::backgroundAllowed(online,false,2000);
+  auto turn=LinkScheduler::next(false,allowed,true,false,sender.transfer.inExchange());
+  assert(turn==LinkScheduler::Turn::Pause);
+  sender.link.service(turn,[](bool){return false;},[](bool){return false;},[&](bool run){
+    sender.transfer.service(++sender.now,sender.groups,home,sender.history,run,box,secret.c_str());
+  });
+  assert(sender.groups.available() && home.onDial(home.selected) && home.canSend());
+  assert(sender.history.canSend(0) && sender.history.archives==0);
+  home.record(1);
+  assert(home.recording());
+  char draftPath[64];
+  am1store::pathFor(home.draft()->message.id,draftPath,sizeof(draftPath));
+  auto file=SD.open(draftPath,FILE_WRITE);
+  assert(file.write(reinterpret_cast<const uint8_t*>(wav.data()),wav.size())==wav.size());
+  file.close();
+  assert(home.finishRecording(1000,draftPath,1001));
+  assert(sender.storage.save(home) && sender.history.saveDraft());
+  assert(sender.history.refresh() && sender.history.archives==0);
+  assert(home.draft()->state==am1::DraftReady && scripted::requests.size()==requests);
+
+  sender.transfer.suspend();
+  MessageUploader uploader{sender.link};
+  auto trySend=[&](bool wifi,time_t wallTime){
+    home.click(3001);
+    assert(home.sendRequested);
+    home.sendRequested=false;
+    if(!am1app::networkReady(wifi,wallTime))return false;
+    return uploader.beginGroup(home.draft()->message,box,secret.c_str(),entry->groupId,entry->membershipId,3001);
+  };
+  assert(!trySend(connected,clock) && !uploader.busy());
+  assert(home.draft()->state==am1::DraftReady && scripted::requests.size()==requests);
+  assert(trySend(true,am1app::kValidClock) && uploader.busy());
+  // The server capture uses ID 1. Local recordings start at 100.
+  const auto crc=am1message::crcUpdate(~uint32_t(0),reinterpret_cast<const uint8_t*>(wav.data()),wav.size());
+  am1message::Key key;
+  assert(am1message::makeKey(key,box,home.draft()->message.id,~crc));
+  const string receipt=string("AM1-RECEIVED ")+key+"\n";
+  scripted::response="HTTP/1.1 201 Created\r\nContent-Length: "+std::to_string(receipt.size())+"\r\n\r\n"+receipt;
+  for(uint32_t now=3002;now<60000 && !uploader.finished();++now)uploader.service(now);
+  assert(uploader.delivered() && scripted::requests.size()==requests+1);
+  sender.exchange("config",jsonResponse(readWire(dir/"group-sender.json")));
+}
+
 void checkUpload(const path& dir,const string& wav) {
   Household sender;
   sender.exchange("config",jsonResponse(readWire(dir/"group-sender.json")));
@@ -205,6 +258,7 @@ void savedPlayback(const string& wav){
   for(const auto& [file,count]:SD.opens)assert(file.find(".msg")==string::npos);
   auto& home=saved.device;
   assert(saved.groups.sync==GroupSync::Unknown && home.unread()==1 && before==cardHashes());
+  assert(!saved.groups.available() && string(home.notice)!="Group link failed");
   home.health=am1::Offline;
   auto reads=readOperations;
   home.browse(1,1);
@@ -234,10 +288,10 @@ void savedPlayback(const string& wav){
       R"(,"offset":0,"more":false,"groups":[]})"));
   assert(saved.groups.sync==GroupSync::Synced && saved.history.refresh() && home.canSend());
   saved.exchange("next",success);
-  saved.groups.offline=true;
-  assert(saved.history.refresh() && !home.canSend() && home.onDial(home.selected) && home.unread()==1);
+  home.health=am1::Offline;
+  assert(saved.history.refresh() && home.canSend() && saved.history.archives==0 && home.onDial(home.selected) && home.unread()==1);
   home.play(610);assert(home.playback==am1::Playing);home.stop();
-  saved.groups.offline=false;
+  home.health=am1::Ready;
   assert(saved.history.refresh() && home.canSend() && before==cardHashes());
   saved.exchange("config","HTTP/1.1 404 Not Found\r\n\r\n");
   assert(saved.groups.sync==GroupSync::Unsupported && !home.canSend() && saved.history.refresh());
@@ -252,7 +306,7 @@ void savedPlayback(const string& wav){
   assert(!home.sendRequested && string(home.notice)=="Group unavailable");
   assert(home.draft()->state==am1::DraftReady && before==cardHashes());
   assert(writeOperations==writes);
-  std::cout<<"Offline and 404 playback, zero scroll reads, refused record/send: "<<before.size()<<" SHA-256 entries unchanged\n";
+  std::cout<<"Boot and offline playback, zero scroll reads, 404 playback with record/send paused: "<<before.size()<<" SHA-256 entries unchanged\n";
 }
 
 int main(int argc,char** argv) {
@@ -264,6 +318,10 @@ int main(int argc,char** argv) {
   assert(split!=string::npos);
   const string wav=poll.substr(split+4);
   checkUpload(dir,wav);
+  SD.files.clear();
+  checkOfflineDraft(dir,wav,false,am1app::kValidClock);
+  SD.files.clear();
+  checkOfflineDraft(dir,wav,true,am1app::kValidClock-1);
   SD.files.clear();
   {
     Household recipient;

@@ -315,8 +315,10 @@ void dialPressAction(uint32_t now){
     if(!player.cardOK || !storage.ready){device.notify("SD unavailable",now);return;}
     if(!contacts.ready){device.notify("Contacts unavailable",now);return;}
     if(appLink.checkingLink()){device.notify("Checking app link",now);return;}
-    if(WiFi.status()!=WL_CONNECTED){device.notify("Connect Wi-Fi first",now);return;}
-    if(time(nullptr)<am1app::kValidClock){device.notify("Syncing clock",now);return;}
+    const bool connected=WiFi.status()==WL_CONNECTED;
+    if(!am1app::networkReady(connected,time(nullptr))){
+      device.notify(connected?"Syncing clock":"Connect Wi-Fi first",now);return;
+    }
     if(!device.canSend()){device.notify(device.selected.group()?"Group unavailable":"Could not deliver",now);return;}
     const auto group=device.selected.group()?groups.get(device.selected.slot):nullptr;
     if(device.selected.group() && (!group || !groupHistory.matches(*group))){device.notify("Group unavailable",now);return;}
@@ -702,7 +704,6 @@ void loop(){
   if(connected && !online && !waitingForClock)Serial.println("[NET] waiting for clock");
   if(online && waitingForClock)Serial.println("[NET] clock ready");
   waitingForClock=connected && !online;
-  groups.offline=!online;
   const uint32_t linkNow=millis();
   const bool networkAllowed=LinkScheduler::backgroundAllowed(online,audioBusy || recorder.active(),linkNow-device.lastInteraction)
       && !uploader.busy() && device.view!=am1::WiFiSettings && !device.confirmingDeletion();

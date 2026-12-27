@@ -111,8 +111,8 @@ public:
   uint64_t revision=0;
   uint32_t generation=0;
   GroupSync sync=GroupSync::Unknown;
-  bool ready=false,full=false,offline=false;
-  bool available() const { return sync==GroupSync::Synced && !offline; }
+  bool ready=false,full=false;
+  bool available() const { return sync==GroupSync::Synced; }
   bool begin(const char* uuid) {
     staging.close(); activate(0,{});
     sync=GroupSync::Unknown; ready=full=false;
