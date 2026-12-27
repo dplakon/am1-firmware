@@ -64,6 +64,7 @@ struct RecipientBox {
   uint32_t now = 0;
 
   explicit RecipientBox(const char* uuid) : deviceId(uuid) {
+    link.polls.direct=true;
     assert(storage.begin(device) && contacts.begin(uuid));
   }
   void exchange(const string& response, const string& expectedRequestLine) {

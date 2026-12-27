@@ -2,12 +2,14 @@
 #include "LinkScheduler.h"
 #include "GroupProtocol.h"
 
-// One non-blocking exchange at a time. A snapshot must finish before polling.
+// One non-blocking exchange at a time. Poll against the last synced revision.
 // No group data enters the direct receiver, including on a downgraded server.
 class GroupService {
   enum Action { Config, Mute, Poll, Confirm, Ack };
   enum Phase { Idle, Start, Connect, Write, Header, Body, Verify };
   static constexpr const char* temporary="/am1-box/group.part";
+  LinkScheduler::Polls& polls;
+  bool refresh=false, checkMutes=true;
   DeviceTransport& socket;
   File file;
   Phase phase=Idle;
@@ -81,35 +83,53 @@ class GroupService {
   void afterConfig(GroupBook& groups,uint32_t now) {
     generation=groups.generation;
     if (snapshot.more) { schedule(Config); return; }
-    for (int i=0;i<groups.count;++i) {
-      auto entry=groups.get(i);
-      if (!entry) { finish(now,"Group card error"); return; }
-      if (entry->active && entry->pending) { slot=i; schedule(Mute); return; }
+    failure="";
+    refresh=false;
+    polls.compareGroups=false;
+    checkMutes=true;
+    continueCycle(groups,now);
+  }
+  void continueCycle(GroupBook& groups,uint32_t now) {
+    if (checkMutes) {
+      for (int i=0;i<groups.count;++i) {
+        auto entry=groups.get(i);
+        if (!entry) { finish(now,"Group card error"); return; }
+        if (entry->active && entry->pending) { slot=i; schedule(Mute); return; }
+      }
+      checkMutes=false;
     }
-    if (!groups.count) finish(now);
-    else schedule(Poll);
+    if (groups.count && (polls.legacy || polls.group)) schedule(Poll);
+    else {
+      polls.group=false;
+      finish(now,"",polls.legacy ? am1message::pollInterval : 0);
+    }
   }
   void afterHeader(GroupBook& groups,uint32_t now) {
     if (!am1group::headers(buffer,action==Poll,status,delivery,length)) {
       finish(now,"Invalid group reply"); return;
     }
     if (action==Ack && (status==204 || status==404)) {
-      ackPending=false; finish(now,"",1000); return;
+      ackPending=false;
+      polls.group=true;
+      finish(now,"",polls.legacy ? 1000 : 0);
+      return;
     }
     if (action==Config && status==404) {
       groups.sync=GroupSync::Unsupported; finish(now,"",am1app::kDisabledMs); return;
     }
     if (action==Mute && (status==200 || status==409 || status==404)) {
+      refresh=true;
       // Fetch the authoritative revision, including any edit made after the reply.
       finish(now,"",status==200 ? 100 : 1000); return;
     }
+    if (action==Poll && status==409) refresh=true;
     if (status>=400) {
       finish(now,status==401 ? "Check app link" : status==409 ? "Group changed" : "Groups unavailable");
       return;
     }
     if (action==Confirm || action==Ack) { finish(now,"Invalid group reply"); return; }
     if (action==Poll) {
-      if (status==204) { finish(now); return; }
+      if (status==204) { polls.group=false; finish(now,"",polls.legacy ? am1message::pollInterval : 0); return; }
       slot=groups.find(delivery.group);
       const GroupEntry* entry=groups.get(slot);
       if (!entry || !entry->active || strcmp(entry->membershipId,delivery.membership)) {
@@ -162,7 +182,7 @@ class GroupService {
   }
 public:
   explicit GroupService(LinkScheduler& link)
-    :socket(link.transport),buffer(link.buffers.response),bytes(link.buffers.chunk),largePage(link.snapshot) {}
+    :polls(link.polls),socket(link.transport),buffer(link.buffers.response),bytes(link.buffers.chunk),largePage(link.snapshot) {}
   bool inExchange() const { return busy() && phase!=Start; }
   bool busy() const { return phase!=Idle; }
   const char* error() const { return failure; }
@@ -170,7 +190,7 @@ public:
     close(); phase=Idle; snapshot={};
     if (staged) { SD.remove(temporary); staged=false; }
   }
-  void clearAssignment() { suspend(); ackPending=false; delivery={}; last=delayMs=failures=0; failure=""; }
+  void clearAssignment() { suspend(); refresh=false; checkMutes=true; ackPending=false; delivery={}; last=delayMs=failures=0; failure=""; }
   template<class History>
   void service(uint32_t now,GroupBook& groups,am1::Experience& device,History& history,
                bool allowed,const char* uuid,const char* secret) {
@@ -180,8 +200,17 @@ public:
     }
     if (phase==Idle) {
       if (now-last<delayMs && generation==groups.generation) return;
+      if (generation!=groups.generation) checkMutes=true;
       generation=groups.generation;
-      schedule(ackPending ? Ack : Config);
+      if (ackPending) schedule(Ack);
+      else if (polls.legacy || refresh || (polls.compareGroups &&
+               (!groups.available() || polls.groupVersion!=groups.revision))) schedule(Config);
+      else {
+        polls.compareGroups=false;
+        if (!groups.available() || (!checkMutes && !polls.group)) return;
+        continueCycle(groups,now);
+        if (phase==Idle) return;
+      }
     }
     if (groups.generation!=generation && action!=Ack) {
       groups.discard(); finish(now,"",0); return;

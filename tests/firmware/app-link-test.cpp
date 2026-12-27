@@ -111,11 +111,16 @@ struct Box {
     }
     return wire;
   }
-  void link() {
+  void legacyServer() {
+    exchange(Route::CheckIn,response(404));
+    assert(scheduler.polls.legacy);
+  }
+  void linkCombined() {
     exchange(Route::Code,response(200,code));
     exchange(Route::Pickup,response(200,pickup));
     assert(frame().state==LinkState::linked && !client.hasAppliedAllowlist() && !client.messageAllowlist());
   }
+  void link() { linkCombined(); legacyServer(); }
 };
 
 void setupWhileOffline() {
@@ -158,6 +163,7 @@ void enrollmentAndProtection() {
     b.quiet(4980);
     b.exchange(Route::Pickup,response(200,pickup));
     assert(b.frame().state==LinkState::linked && !appNvs.count("pickup") && appNvs.count("operational"));
+    b.legacyServer();
     b.exchange(Route::Snapshot,response(200,snapshot),1000);
   }
   for (int status:{409,401}) {
@@ -273,6 +279,7 @@ void credentialPersistence() {
     Preferences::removeOK=true;
     Box reboot(false);
     assert(reboot.frame().state==LinkState::linked && !appNvs.count("pickup"));
+    reboot.legacyServer();
     reboot.exchange(Route::Snapshot,response(200,"null"));
     assert(scripted::requests.back().find(discarded)==string::npos);
   }
@@ -313,6 +320,111 @@ void assertHealth(const string& wire,uint64_t version,const char* band,const cha
   assert(data==exact);
 }
 
+const string hashA(64,'a'),hashB(64,'b');
+string checkInJson(string hash=hashA) {
+  return R"({"config_version":12,"group_config_version":9,"direct_waiting":false,"group_waiting":false,"snapshot_hash":")"+hash+"\"}";
+}
+void checkInProtocol() {
+  CheckIn parsed;
+  string valid=checkInJson();
+  assert(readCheckIn(slice(valid),parsed));
+  assert(parsed.groupVersion==9 && !parsed.directWaiting && !parsed.groupWaiting);
+  assert(!parsed.needsSnapshot(12,hashA.c_str(),false,false));
+  assert(parsed.needsSnapshot(12,"",false,false));
+  assert(parsed.needsSnapshot(11,hashA.c_str(),false,false));
+  assert(parsed.needsSnapshot(12,hashB.c_str(),false,false));
+  assert(parsed.needsSnapshot(12,hashA.c_str(),true,false));
+  assert(parsed.needsSnapshot(12,hashA.c_str(),false,true));
+  for (string hash:{hashA+"a",hashA.substr(1),"A"+hashA.substr(1),"g"+hashA.substr(1)})
+    assert(!readCheckIn(slice(checkInJson(hash)),parsed));
+  for (string bad:{valid+"x",valid.substr(0,valid.size()-1),valid.substr(0,valid.size()-1)+",\"extra\":0}",
+                   string(valid).erase(1,valid.find(',')),
+                   string(valid).replace(valid.find(":12"),3,":-1"),
+                   string(valid).replace(valid.find(":9"),2,":\"9\""),
+                   string(valid).replace(valid.find("false"),5,"0"),
+                   string(valid).replace(valid.rfind("false"),5,"\"true\"")})
+    assert(!readCheckIn(slice(bad),parsed));
+}
+void combinedCheckIn() {
+  Box b; b.linkCombined();
+  const auto ok=response(200,checkInJson());
+  assertHealth(b.exchange(Route::CheckIn,ok),0,"ok","ok");
+  assert(syncResults.at(latestSyncRequestId)==Evidence::Succeeded);
+  assert(!b.scheduler.polls.legacy && b.scheduler.polls.groupVersion==9);
+  uint32_t healthyAt=b.now-5;
+  b.exchange(Route::Snapshot,response(200,snapshot));
+  b.exchange(Route::Ack,response(204));
+  assert(b.client.frame(healthyAt+74999,b.clock(),true).state==LinkState::connected);
+  assert(b.client.frame(healthyAt+75000,b.clock(),true).state==LinkState::linked);
+  b.quiet(27000);
+  assertHealth(b.exchange(Route::CheckIn,ok,1500),12,"ok","ok");
+  b.quiet(29500);
+  const auto changed=response(200,checkInJson(hashB));
+  b.exchange(Route::CheckIn,changed,1000);
+  b.exchange(Route::Snapshot,response(200,"{}"));
+  assert(b.frame().state==LinkState::attention);
+  b.exchange(Route::Snapshot,response(200,snapshot));
+  b.exchange(Route::CheckIn,changed);
+  b.client.checkMessageCredential();
+  b.exchange(Route::Snapshot,response(200,snapshot),1000);
+  assert(*b.client.messageCredential());
+  string next=checkInJson(hashB);
+  next.replace(next.find(":12"),3,":13");
+  next.replace(next.find("false"),5,"true");
+  next.replace(next.find("false"),5,"true");
+  b.exchange(Route::CheckIn,response(200,next));
+  assert(b.scheduler.polls.direct && b.scheduler.polls.group);
+  b.exchange(Route::Snapshot,response(200,string(snapshot).replace(snapshot.find(":12"),3,":13")));
+  const auto ack=b.exchange(Route::Ack,response(503));
+  b.now+=kCheckInMs;
+  assertHealth(b.exchange(Route::CheckIn,response(200,next)),12,"ok","ok");
+  assert(body(b.exchange(Route::Ack,response(204)))==body(ack));
+  b.quiet(26000); // An ACK retry should not cause another snapshot fetch.
+  b.mounted=false;
+  assertHealth(b.exchange(Route::CheckIn,response(200,next)),13,"missing","degraded");
+  assert(b.frame().state==LinkState::attention);
+}
+void checkInRecovery() {
+  Box b; b.linkCombined();
+  for (const auto& reply:{string(),response(503),response(200,"{}")}) {
+    b.exchange(Route::CheckIn,reply);
+    assert(!b.scheduler.polls.legacy && syncResults.at(latestSyncRequestId)!=Evidence::Succeeded);
+    b.quiet(900);
+  }
+  b.exchange(Route::CheckIn,response(404,"missing","Content-Type: text/html\r\n"));
+  assert(b.scheduler.polls.legacy);
+  const auto fallback=b.now-5;
+  b.exchange(Route::Snapshot,response(200,snapshot));
+  b.exchange(Route::Ack,response(204));
+  b.exchange(Route::Health,response(204));
+  b.quiet(9700);
+  b.exchange(Route::Health,response(204),500);
+  b.now=fallback+299999;
+  b.tick();
+  assert(b.scheduler.polls.legacy && b.client.busy());
+  // Finish the legacy heartbeat, then probe at the next available write turn.
+  scripted::response=response(204);
+  while (b.client.busy()) { b.now+=5; b.tick(); }
+  b.exchange(Route::CheckIn,response(200,checkInJson()),2500);
+  assert(!b.scheduler.polls.legacy);
+  b.exchange(Route::Snapshot,response(200,snapshot));
+  b.quiet(28000);
+  b.exchange(Route::CheckIn,response(401,errorBody("unauthenticated")));
+  assert(b.client.checkingLink() && b.client.operational() && !*b.client.messageCredential());
+  b.exchange(Route::CheckIn,response(200,checkInJson()));
+  assert(!b.client.checkingLink() && *b.client.messageCredential());
+
+  Box rollback;
+  rollback.linkCombined();
+  rollback.exchange(Route::CheckIn,response(200,checkInJson()));
+  rollback.exchange(Route::Snapshot,response(200,snapshot));
+  rollback.exchange(Route::Ack,response(204));
+  rollback.legacyServer();
+  rollback.now+=300000-5;
+  rollback.exchange(Route::CheckIn,response(200,checkInJson()),500);
+  assert(!rollback.scheduler.polls.legacy);
+}
+
 const char* snapshotFiles[]={"/am1-box/app-snapshot0.bin","/am1-box/app-snapshot1.bin"};
 
 // Reproduce PR #3's exact format. Keep the real Box UUID, credential epoch
@@ -337,6 +449,7 @@ void migrateLegacySnapshotOnBoot() {
     replaceWithLegacySnapshot(legacy);
     Box upgraded(false);
     assert(!upgraded.client.hasAppliedAllowlist() && !upgraded.client.findAllowlistedBox(bensBox));
+    upgraded.legacyServer();
     upgraded.exchange(Route::Snapshot,response(200,legacy));
     assertHealth(upgraded.exchange(Route::Health,response(204)),0,"ok","degraded");
     for (auto path:snapshotFiles) assert(!memcmp(SD.files.at(path)->bytes.data(),"AM1CFG01",8));
@@ -353,6 +466,7 @@ void migrateLegacySnapshotOnBoot() {
     Box reboot(false);
     if (!written) {
       assert(!reboot.client.findAllowlistedBox(bensBox));
+      reboot.legacyServer();
       reboot.exchange(Route::Snapshot,response(200,snapshot));
     }
     // With one complete F1 copy, boot repaired and parsed it before networking.
@@ -367,6 +481,7 @@ void migrateLegacySnapshotOnBoot() {
   b.exchange(Route::Snapshot,response(200,snapshot));
   replaceWithLegacySnapshot(snapshot);
   Box reboot(false);
+  reboot.legacyServer();
   reboot.exchange(Route::Snapshot,response(200,"null"));
   assertHealth(reboot.exchange(Route::Health,response(204)),0,"ok","degraded");
   assert(!reboot.client.findAllowlistedBox(bensBox));
@@ -547,6 +662,7 @@ void durableConfigAndCheckIn() {
   string bootAck=reboot.exchange(Route::Ack,response(422,errorBody("validation_failed")));
   assert(header(bootAck,"Idempotency-Key")!=header(ack,"Idempotency-Key"));
   assert(SD.files.at("/am1-box/app-snapshot0.bin")->bytes==SD.files.at("/am1-box/app-snapshot1.bin")->bytes);
+  reboot.legacyServer();
   assertHealth(reboot.exchange(Route::Health,response(204)),0,"ok","ok");
   reboot.exchange(Route::Snapshot,response(200,snapshot));
   reboot.exchange(Route::Ack,response(204));
@@ -556,7 +672,7 @@ void durableConfigAndCheckIn() {
   assert(reboot.client.openAssignedArchive()==ArchiveAccess::Ready);
   const auto marker=SD.files.at("/am1-owner.bin")->bytes;
   assert(reboot.client.openAssignedArchive()==ArchiveAccess::Ready);
-  AppLink other(reboot.scheduler,reboot.update);
+  LinkScheduler otherScheduler; AppLink other(otherScheduler,reboot.update);
   other.begin(chip,bensBox,false);
   assert(other.openAssignedArchive()==ArchiveAccess::Locked);
   reboot.exchange(Route::Health,response(409,errorBody("box_not_linked")));
@@ -626,6 +742,7 @@ void recoveryAndTerminalResponses() {
     bytes.back()^=1; SD.files.at("/am1-box/app-snapshot1.bin")->bytes.back()^=1;
     auto damaged=bytes;
     Box reboot(false);
+    reboot.legacyServer();
     reboot.exchange(Route::Snapshot,response(200,snapshot));
     assertHealth(reboot.exchange(Route::Health,response(204)),0,"ok","degraded");
     assert(bytes==damaged); // Never overwrite two untrusted copies.
@@ -702,14 +819,17 @@ void verifyMessagingCredential() {
   // Three separate requests in a burst, across restart. No erase until a
   // fresh rejection after the window, even when the first two are durable.
   Box first(false);
+  first.legacyServer();
   first.exchange(Route::Snapshot,denied);
   first.exchange(Route::Health,denied);
   Box burst(false);
   assert(!*burst.client.messageCredential());
+  burst.legacyServer();
   burst.exchange(Route::Snapshot,denied);
   assert(appNvs.at("operational")==saved);
   Box late(false);
   late.now=1801000;
+  late.legacyServer();
   late.exchange(Route::Snapshot,denied);
   assert(!late.client.operational() && !appNvs.count("operational"));
   late.exchange(Route::Code,response(200,code));
@@ -720,6 +840,7 @@ void verifyMessagingCredential() {
   failedWrite.exchange(Route::Snapshot,denied);
   failedWrite.exchange(Route::Health,denied);
   failedWrite.now+=1801000;
+  failedWrite.legacyServer();
   failedWrite.exchange(Route::Health,denied);
   assert(failedWrite.client.operational());
   Preferences::writeOK=true;
@@ -731,9 +852,11 @@ void verifyMessagingCredential() {
   spread.link();
   spread.exchange(Route::Snapshot,denied);
   spread.now+=900000;
+  spread.legacyServer();
   spread.exchange(Route::Health,denied);
   assert(spread.client.operational());
   spread.now+=900000;
+  spread.legacyServer();
   spread.exchange(Route::Health,denied);
   assert(!spread.client.operational());
   AuthFailures strikes{1800000000,2,123};
@@ -769,6 +892,7 @@ void firmwareHealthAndSyncEvidence() {
   Box b;
   assert(result(b.exchange(Route::Code,response(200,code)))!=Evidence::Succeeded);
   assert(result(b.exchange(Route::Pickup,response(200,pickup)))!=Evidence::Succeeded);
+  b.legacyServer();
   assert(result(b.exchange(Route::Snapshot,response(200,snapshot)))==Evidence::Succeeded);
   assert(result(b.exchange(Route::Ack,response(204)))!=Evidence::Succeeded);
   b.update.updateState=am1::UpdateState::RolledBack;
@@ -798,6 +922,7 @@ void firmwareHealthAndSyncEvidence() {
   assertHealth(full.exchange(Route::Health,response(204)),0,"ok","degraded");
   Box fullAgain(false);
   assert(fullAgain.frame().state==LinkState::attention);
+  fullAgain.legacyServer();
   fullAgain.exchange(Route::Snapshot,response(200,snapshot));
   assertHealth(fullAgain.exchange(Route::Health,response(204)),0,"ok","degraded");
   contactsUsable=true;
@@ -806,7 +931,7 @@ void firmwareHealthAndSyncEvidence() {
   Box malformed; malformed.link();
   assert(result(malformed.exchange(Route::Snapshot,response(200,"{}")))==Evidence::Inconclusive);
 
-  Box interrupted; interrupted.link();
+  Box interrupted; interrupted.linkCombined();
   const size_t completed = scripted::requests.size();
   scripted::response = "HTTP/1.1 403 Forbidden\r\n"; // No further headers or body.
   const uint32_t start = interrupted.now;
@@ -948,6 +1073,7 @@ int main(int argc,char** argv) {
   credentialPersistence();
   installedCardUpgrade();
   adoptUnboundCards();
+  checkInProtocol(); combinedCheckIn(); checkInRecovery();
   durableConfigAndCheckIn();
   migrateLegacySnapshotOnBoot();
   withholdAckAndKeepPreviousAllowlist();

@@ -8,6 +8,7 @@ class MessageReceiver {
   enum Stage { Idle,Connect,Request,Header,Body,Verify };
   Stage stage=Idle;
   Operation operation=Operation::Poll;
+  LinkScheduler::Polls& polls;
   DeviceTransport& transport;
   File file;
   char (&header)[4096];
@@ -82,7 +83,12 @@ class MessageReceiver {
       else fail("Receive unavailable",now);
       return false;
     }
-    if (metadata.status==204) { finish(now); return false; }
+    if (metadata.status==204) {
+      polls.direct=false;
+      finish(now);
+      if (!polls.legacy) delayMs=0;
+      return false;
+    }
     if (operation==Operation::Ack) { stage=Body; return true; }
     am1receive::messagePath(metadata.key,path);
     if (strtoul(metadata.key+strlen(metadata.key)-8,nullptr,16)!=metadata.crc) {
@@ -108,7 +114,10 @@ class MessageReceiver {
   }
   void checkAck(uint32_t now,bool endOfStream) {
     auto receipt=am1message::parseReceipt(metadata,operation,ackKey,header,received,endOfStream);
-    if (receipt==am1message::Receipt::Matched) { ackKey[0]=0; finish(now); }
+    if (receipt==am1message::Receipt::Matched) {
+      ackKey[0]=0; finish(now);
+      if (!polls.legacy) { polls.direct=true; delayMs=0; }
+    }
     else if (receipt==am1message::Receipt::Invalid || endOfStream) fail("Invalid receipt",now);
   }
   void body(const uint8_t* bytes,size_t size,uint32_t now) {
@@ -151,9 +160,9 @@ class MessageReceiver {
     queueAck(now);
   }
 public:
-  explicit MessageReceiver(LinkScheduler& link):transport(link.transport),header(link.buffers.response),chunk(link.buffers.chunk){}
+  explicit MessageReceiver(LinkScheduler& link):polls(link.polls),transport(link.transport),header(link.buffers.response),chunk(link.buffers.chunk){}
   ~MessageReceiver() { if (busy()) close(); }
-  bool due(uint32_t now) const { return busy() || now-lastPoll>=delayMs; }
+  bool due(uint32_t now) const { return busy() || ((*ackKey || polls.legacy || polls.direct) && now-lastPoll>=delayMs); }
   bool savingMessage() const { return ownsTemp || stage==Verify; }
   bool busy() const { return stage!=Idle; }
   const char* error() const { return failure; }

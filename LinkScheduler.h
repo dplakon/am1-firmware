@@ -7,6 +7,18 @@
 class LinkScheduler {
   bool firstInboxFinished=false;
 public:
+  // One check-in can start two independent drains. Each ends on its own 204.
+  struct Polls {
+    uint64_t groupVersion=0;
+    bool legacy=false, direct=false, group=false, compareGroups=false;
+    void accept(const am1app::CheckIn& reply) {
+      legacy=false;
+      direct=reply.directWaiting;
+      group=reply.groupWaiting;
+      groupVersion=reply.groupVersion;
+      compareGroups=true;
+    }
+  } polls;
   DeviceTransport transport;
   am1message::TransferBuffers buffers{};
   // AppHTTP's existing snapshot space also covers legal large group pages.
@@ -32,7 +44,7 @@ public:
     const bool receiving=inbox(turn==Turn::Inbox);
     if (turn==Turn::Inbox && !receiving) firstInboxFinished=true;
     const bool linking=app(turn==Turn::App || turn==Turn::CheckApp);
-    if (turn==Turn::Group || (turn==Turn::CheckApp && !linking && firstInboxFinished))
+    if (turn==Turn::Group || (turn==Turn::CheckApp && !linking && (!polls.legacy || firstInboxFinished)))
       group(true);
     else if (turn==Turn::Pause || turn==Turn::Upload)
       group(false);
