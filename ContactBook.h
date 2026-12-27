@@ -82,17 +82,15 @@ public:
     return -1;
   }
   void attach(am1::Experience& device) const {
-    int previous=device.selectedContact;
-    bool settings=previous==device.contactCount && device.contactCount>0;
+    const auto previous=device.selected;
+    bool settings=!device.isContact() && device.contactCount>0;
     device.contactCount=count;
     for (int i=0;i<device.contactCapacity;++i) {
       device.contactActive[i]=ready && i<count && items[i].active;
       device.names[i]=i<count ? items[i].name : "Contact";
     }
-    if (device.inGroup())return;
-    if (settings) device.selectedContact=count;
-    else if (!device.isContact() || (device.view==am1::Contacts && !device.contactActive[previous])) device.selectFirst();
-    if (device.selectedContact!=previous) device.stop();
+    if (settings) device.selectDirect(count);
+    else if (!device.isContact() || (device.view==am1::Contacts && !device.onDial(previous))) device.selectFirst();
   }
   int apply(const am1app::Allowlist* list,am1::Experience& device) {
     for (auto& item:items) item.active=false;

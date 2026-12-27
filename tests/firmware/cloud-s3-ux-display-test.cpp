@@ -33,8 +33,8 @@ int main(int argc,char** argv){
   auto contacts=[&](Adafruit_GFX& c){ContactsUI ui(c);ui.draw(d,100,true,true,"Wi-Fi connected");};
   compare(contacts);
   if(argc>1){std::ofstream f(argv[1],std::ios::binary);f<<"P6\n320 240\n255\n";for(auto p:output){char rgb[]={char(((p>>11)&31)*255/31),char(((p>>5)&63)*255/63),char((p&31)*255/31)};f.write(rgb,3);}}
-  for(int contact=0;contact<=1;contact++){d.selectedContact=contact;compare(contacts);}
-  d.selectedContact=0;d.record(0);d.micLevel=67;d.recordedMs=12345;compare(contacts);d.micClipped=true;d.saving=true;compare(contacts);
+  for(int contact=0;contact<=1;contact++){d.selected.slot=contact;compare(contacts);}
+  d.selected.slot=0;d.record(0);d.micLevel=67;d.recordedMs=12345;compare(contacts);d.micClipped=true;d.saving=true;compare(contacts);
   assert(d.finishRecording(12345,"/am1-v2/rec-00000100.wav",13000));compare(contacts);
   d.sending=true;d.sendPercent=63;d.sendPhase="Uploading";compare(contacts);d.sending=false;
   for(auto v:{am1::History,am1::SettingsMenu,am1::VolumeEdit,am1::DeleteConfirm,am1::ClearConfirm,am1::DiskMenu,am1::USBExport}){d.view=v;compare(contacts);}

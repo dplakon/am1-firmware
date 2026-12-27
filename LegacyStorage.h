@@ -98,7 +98,7 @@ public:
     }
     if(!removed){error="Message not found";return false;}
     recovered.count=kept;recovered.stop();
-    recovered.historyRow=std::max(0,std::min(d.historyRow,recovered.historyCount(d.selectedContact)-1));
+    recovered.historyRow=std::max(0,std::min(d.historyRow,recovered.historyCount(d.selected.slot)-1));
     recovered.lightCount=recovered.unread();recovered.lightStart=now;
     if(!save(recovered))return false; // No WAV removed until durable index commit.
     // Mirror the deletion into both recovery slots before removing audio. If

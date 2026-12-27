@@ -102,6 +102,7 @@ public:
   bool delivered() const { return stage==Success; }
   bool unauthorized() const { return status==401; }
   const char* error() const { return failure; }
+  bool groupUpload() const { return membership[0]!=0; }
   int contact() const { return message.contact; }
   int id() const { return message.id; }
   int percent() const { return total ? int(sent*100/total) : 0; }
