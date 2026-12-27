@@ -100,7 +100,7 @@ bool routeContacts(char input,int delta,uint32_t now){
   if(input=='c' || (input=='k' && contactRow==contacts.count)){
     device.view=am1::SettingsMenu;device.settingsItem=3;
   }else if(input=='k'){
-    device.stop();device.selectedContact=contactRow;device.historyRow=0;device.view=am1::History;
+    device.selectDirect(contactRow);device.historyRow=0;device.view=am1::History;
   }
   return true;
 }
@@ -175,7 +175,7 @@ void finishCapture(){
   device.saving=true;showSaving();
   char path[64];
   // Reserve the ID and descriptor first. Only the final WAV makes it recoverable.
-  if(device.inGroup()){
+  if(device.selected.group()){
     am1store::pathFor(device.groupDraft.message.id,path,sizeof(path));
     if(!device.finishRecording(recorder.duration(),path,millis()) ||
        !storage.save(device) || !groupHistory.prepareDraft()){
@@ -183,8 +183,8 @@ void finishCapture(){
     }
   }
   if(!recorder.finalize(path,sizeof(path))){restoreDraft(recorder.error);return;}
-  if(!device.inGroup() && !device.finishRecording(recorder.duration(),path,millis())){restoreDraft("Recording error");return;}
-  if(device.inGroup())groupHistory.draftSaved();
+  if(!device.selected.group() && !device.finishRecording(recorder.duration(),path,millis())){restoreDraft("Recording error");return;}
+  if(device.selected.group())groupHistory.draftSaved();
   else if(!storage.save(device)){restoreDraft("Index save failed");return;}
   Serial.printf("Saved %s (%lu ms); peak clipping: %s\n",path,(unsigned long)recorder.duration(),recorder.clipped?"YES":"no");
   bool quiet=recorder.peakLevel==0;recorder.release();storage.space(device);
@@ -196,7 +196,8 @@ void recordPressAction(uint32_t now){
   if(routeContacts('c',0,now) || routeWiFi('c',0,now))return;
   inbox.suspend(now);
   if(device.view==am1::History || device.view==am1::DiskMenu || device.view==am1::SettingsMenu || device.view==am1::VolumeEdit || device.view==am1::AppLinkSettings || device.confirmingDeletion()){device.record(now);player.stop();return;}
-  if(device.view!=am1::Contacts || !device.isContact() || !device.contactActive[device.selectedContact])return;
+  if(device.view!=am1::Contacts || !device.isContact())return;
+  if(!device.canSend()){device.record(now);return;}
   if(device.recording()){device.record(now);return;}
   player.stop();device.stop();
   if(!player.cardOK || !storage.ready){device.notify("SD unavailable",now);return;}
@@ -301,8 +302,8 @@ void dialPressAction(uint32_t now){
     player.stop();
     bool all=device.view==am1::ClearConfirm;
     bool erased=storage.ready && appLink.operational();
-    if(erased && (device.inGroup() || all))erased=groupHistory.erase(all,device.deleteId);
-    if(erased && !device.inGroup() && device.count)erased=storage.eraseHistory(device,all,device.deleteId,now);
+    if(erased && (device.selected.group() || all))erased=groupHistory.erase(all,device.deleteId);
+    if(erased && !device.selected.group() && device.count)erased=storage.eraseHistory(device,all,device.deleteId,now);
     device.deleteRequested=false;
     if(erased){
       device.cancelDeletion();device.notify(storage.error[0]?storage.error:all?"History cleared":"Message deleted",millis());
@@ -316,16 +317,15 @@ void dialPressAction(uint32_t now){
     if(appLink.checkingLink()){device.notify("Checking app link",now);return;}
     if(WiFi.status()!=WL_CONNECTED){device.notify("Connect Wi-Fi first",now);return;}
     if(time(nullptr)<am1app::kValidClock){device.notify("Syncing clock",now);return;}
+    if(!device.canSend()){device.notify(device.selected.group()?"Group unavailable":"Could not deliver",now);return;}
+    const auto group=device.selected.group()?groups.get(device.selected.slot):nullptr;
+    if(device.selected.group() && (!group || !groupHistory.matches(*group))){device.notify("Group unavailable",now);return;}
     if(!storage.save(device)){device.notify("Save failed",now);return;}
-    if(!device.contactActive[device.selectedContact]){device.notify("Could not deliver",now);return;}
     wifi.prepareAudio(now); // Keep scans/reconnects out of this transfer as well.
-    const auto group=device.inGroup()?groups.get(device.groupIndex):nullptr;
-    if(device.inGroup() && (!group || !groups.available || !group->active || !group->canSend ||
-       !groupHistory.matches(*group))){device.notify("Group unavailable",now);return;}
     inbox.suspend(now); // Hand off the shared message buffers until the send finishes.
     bool started=group?uploader.beginGroup(device.draft()->message,identity.uuid,appLink.messageCredential(),
         group->groupId,group->membershipId,millis()):
-        uploader.begin(device.draft()->message,identity.uuid,appLink.messageCredential(),contacts.items[device.selectedContact].userId,millis());
+        uploader.begin(device.draft()->message,identity.uuid,appLink.messageCredential(),contacts.items[device.selected.slot].userId,millis());
     if(!started){
       device.notify(uploader.error(),millis());uploader.reset();return;
     }
@@ -388,8 +388,8 @@ void serviceUpload(uint32_t now){
   device.sending=false;device.lastInteraction=now;
   if(uploader.delivered()){
     const int contact=uploader.contact();
-    if(contact==am1::Experience::contactCapacity){
-      if(!device.inGroup() || device.groupDraft.message.id!=uploader.id()){
+    if(uploader.groupUpload()){
+      if(!device.selected.group() || device.groupDraft.message.id!=uploader.id()){
         device.notify("Queued; check draft",now);uploader.reset();return;
       }
       storage.stamp(device.groupDraft.message,uint32_t(time(nullptr)));
@@ -641,13 +641,13 @@ void setup(){
   openAssignedStorage();
   printSDStatus();
   Serial.printf("[BOOT] reset_reason=%d previous_stage=%s\n",int(esp_reset_reason()),bootLabel(previousBootStage));
+  contacts.attach(device);
   device.lastTick=device.lastInteraction=device.lightStart=millis();device.lightCount=device.unread();
   alerts.observe(device,millis());
   bootStage(BootWiFi);wifi.begin(millis());
   bootStage(BootClock);
   configTzTime("CST6CDT,M3.2.0,M11.1.0","time.cloudflare.com","pool.ntp.org"); // Required for certificate validity checks.
   bootStage(BootContacts);
-  contacts.attach(device);
   bootStage(BootReady);
   Serial.printf("[BTN] PLAY GPIO%d=%s REC GPIO%d=%s DIAL=%s\n",
     board::play,digitalRead(board::play)?"HIGH":"LOW",board::record,digitalRead(board::record)?"HIGH":"LOW",

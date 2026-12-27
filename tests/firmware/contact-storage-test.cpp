@@ -79,13 +79,17 @@ int main(){
  }
  assert(store.save(d));assert(d.historyCount(0)==2 && d.historyCount(1)==2);
  assert(d.unreadFor(0)==2 && d.unreadFor(1)==2 && d.unread()==4);
- d.selectedContact=1;assert(d.latest(1)->id==103);d.play(1);assert(d.playbackId==101);d.audioProgress(1000,2,true);assert(d.playbackId==103);d.audioProgress(1000,3,true);assert(d.playback==am1::Idle && d.unreadFor(0)==2 && d.unreadFor(1)==0);
- d.selectedContact=0;d.record(5);assert(d.finishRecording(1000,"/am1-box/rec-00000104.wav",6));
+ d.selectFirst();assert(d.selected.slot==0);
+ d.browse(1,0);assert(d.isContact() && d.selected.slot==1);
+ d.browse(1,0);assert(!d.isContact());
+ d.browse(-1,0);assert(d.isContact() && d.selected.slot==1);
+ assert(d.latest(1)->id==103);d.play(1);assert(d.playbackId==101);d.audioProgress(1000,2,true);assert(d.playbackId==103);d.audioProgress(1000,3,true);assert(d.playback==am1::Idle && d.unreadFor(0)==2 && d.unreadFor(1)==0);
+ d.browse(-1,5);d.record(5);assert(d.finishRecording(1000,"/am1-box/rec-00000104.wav",6));
  d.play(6);
  assert(d.playbackId==d.drafts[0].message.id);
  d.audioProgress(1000,7,true);
  assert(d.playback==am1::Idle && d.unreadFor(0)==2);
- d.selectedContact=1;d.record(7);assert(d.finishRecording(1000,"/am1-box/rec-00000105.wav",8));assert(store.save(d));
+ d.browse(1,7);d.record(7);assert(d.finishRecording(1000,"/am1-box/rec-00000105.wav",8));assert(store.save(d));
  Storage reboot;am1::Experience restored;assert(reboot.begin(restored));
  ContactBook restoredBook;assert(restoredBook.begin(own));restoredBook.attach(restored);
  assert(!restoredBook.items[0].active && !restoredBook.items[1].active);

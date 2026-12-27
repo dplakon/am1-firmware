@@ -12,7 +12,6 @@ class GroupHistory : public am1::GroupInbox {
   Storage* card=nullptr;
   am1::Experience* home=nullptr;
   uint32_t version=0;bool available=false;
-  static constexpr int slot=am1::Experience::contactCapacity;
   struct Record {
     am1::Message message;
     char membership[37]{},delivery[37]{},label[97]{};
@@ -23,7 +22,7 @@ class GroupHistory : public am1::GroupInbox {
     static Metadata from(const am1::Message& m){return {m.id,m.duration,m.eventTime};}
     am1::Message message()const{
       am1::Message m;
-      m.id=id;m.duration=duration;m.eventTime=eventTime;m.contact=slot;
+      m.id=id;m.duration=duration;m.eventTime=eventTime;
       return m;
     }
   };
@@ -75,7 +74,7 @@ class GroupHistory : public am1::GroupInbox {
        memcmp(data,"GM01",4) || am1wav::u32(data+256)!=am1store::crc(data,256))return false;
     auto& m=out.message;
     m={};m.id=am1wav::u32(data+4);m.duration=am1wav::u32(data+8);
-    m.eventTime=am1wav::u32(data+12);m.contact=slot;m.outgoing=data[16];
+    m.eventTime=am1wav::u32(data+12);m.outgoing=data[16];
     memcpy(out.membership,data+17,37);memcpy(out.delivery,data+54,37);memcpy(out.label,data+91,97);
     if(m.id<100 || m.id>=2000000000 || !m.duration || m.duration>am1audio::maxDurationMs ||
        data[16]>1 || out.membership[36] || out.delivery[36] || out.label[96] ||
@@ -232,8 +231,6 @@ class GroupHistory : public am1::GroupInbox {
   void describe(Card& item){
     focus=&item;counts();
     strcpy(home->groupName,item.name);strcpy(home->groupId,item.groupId);home->muted=item.muted;
-    home->names[slot]=home->groupName;
-    home->groupSend=home->contactActive[slot]=item.active && item.canSend && book->available;
     auto& draft=home->groupDraft;
     if(draft.state==am1::Recording)return;
     draft={};
@@ -245,9 +242,9 @@ class GroupHistory : public am1::GroupInbox {
     }
   }
   am1::Message* lookup(int position,int id) {
-    if(!focus || changed())return nullptr;
+    if(!focus || stale())return nullptr;
     if((position>=0 && position==cachedRow) || (id>0 && id==cached.message.id))return &cached.message;
-    auto entry=book->get(home->groupIndex);if(!entry)return nullptr;
+    auto entry=book->get(home->selected.slot);if(!entry)return nullptr;
     int visible=0;
     for(int i=focus->summary.length-1;i>=0;--i){
       char path[96];name(path,entry->groupId,i);
@@ -263,14 +260,23 @@ class GroupHistory : public am1::GroupInbox {
 public:
   bool begin(GroupBook& groups,am1::Experience& device,Storage& storage){
     book=&groups;card=&storage;home=&device;device.groups=this;
-    return refresh(true);
+    if(!refresh(true))return false;
+    device.selectFirst();
+    return true;
   }
-  bool changed()const{return home && (!complete || version!=book->generation || available!=book->available);}
+  // Availability changes send permission without invalidating saved cards.
+  bool stale()const{return !complete || version!=book->generation;}
+  bool changed()const{return home && (stale() || available!=book->available);}
   bool matches(const GroupEntry& e)const{
     return focus && !changed() && !strcmp(focus->membership,e.membershipId) && !strcmp(home->groupId,e.groupId);
   }
   bool refresh(bool force=false){
     if(!home || (!force && !changed()))return true;
+    if(!force && !stale()){
+      available=book->available;
+      updateCounts();
+      return true;
+    }
     complete=false;
     for(int i=0;i<book->count;++i){
       auto e=book->get(i);
@@ -282,31 +288,41 @@ public:
   }
 private:
   void updateCounts(){
-    ambient=total=active=archives=0;newest=-1;
+    total=active=archives=0;
     for(int i=0;i<book->count;++i){
       auto& item=*cards[i];
       if(item.active)++active;
       if(!canSend(i))++archives;
       const auto& s=item.summary;
-      total+=s.visible;ambient+=s.eligible;newest=std::max(newest,s.last);
-      if(home->groupIndex==i)describe(item);
+      total+=s.visible;
+      if(home->selected.group() && home->selected.slot==i)describe(item);
     }
+    if(home->view==am1::Contacts && home->isContact() && !home->onDial(home->selected))home->selectFirst();
     home->settingsItem=std::min(home->settingsItem,home->lastSetting());
     home->lightCount=home->unread();
   }
 public:
-  bool canSend(int index)const{
-    return !changed() && book->available && index>=0 && index<book->count &&
-      cards[index]->active && cards[index]->canSend;
+  int slots()const override{return book->ready && !stale()?book->count:0;}
+  am1::ThreadInfo info(am1::ThreadRef ref)const override{
+    if(ref.slot>=slots())return {ref,"",false,false,false};
+    const auto& item=*cards[ref.slot];
+    return {ref,item.name,item.active,item.active && book->available && item.canSend,item.muted};
   }
-  bool select(int index) {
-    if(!book->ready || changed() || index<0 || index>=book->count)return false;
+  am1::Notifications notifications(int index)const override{
+    const auto& s=cards[index]->summary;
+    return {s.eligible,s.last};
+  }
+  bool canSend(int index)const{
+    return index>=0 && index<slots() && info({am1::ThreadKind::Group,uint8_t(index)}).canSend;
+  }
+  bool select(int index)override{
+    if(index<0 || index>=slots())return false;
     home->stop();describe(*cards[index]);
-    home->groupIndex=index;home->selectedContact=slot;home->historyRow=0;return true;
+    home->selected={am1::ThreadKind::Group,uint8_t(index)};home->historyRow=0;return true;
   }
   // Reserve the alternate descriptor before the recorder publishes its verified WAV.
   bool prepareDraft() {
-    auto e=book->get(home->groupIndex);
+    auto e=book->get(home->selected.slot);
     if(!e || !e->active || !matches(*e) || !directory(*e))return false;
     Record r;r.message=home->groupDraft.message;strcpy(r.membership,e->membershipId);
     char path[96];
@@ -331,7 +347,7 @@ public:
     return true;
   }
   bool sent(int id,uint32_t now) {
-    auto e=book->get(home->groupIndex);auto& d=home->groupDraft;
+    auto e=book->get(home->selected.slot);auto& d=home->groupDraft;
     if(!e || !matches(*e) || id!=d.message.id || d.state!=am1::DraftReady)return false;
     Record r;r.message=d.message;strcpy(r.membership,e->membershipId);
     strcpy(r.label,"You");char path[96];name(path,e->groupId,focus->summary.length);
@@ -357,7 +373,7 @@ public:
     if(duplicate){SD.remove(stagedPath);return refresh();}
     if(!directory(e) || !card->canFit(8192) || home->nextId>=2000000000)return false;
     Record r;auto& m=r.message;
-    m.id=home->nextId++;m.duration=durationMs;m.eventTime=uint32_t(time(nullptr));m.contact=slot;
+    m.id=home->nextId++;m.duration=durationMs;m.eventTime=uint32_t(time(nullptr));
     strcpy(r.membership,membershipId);strcpy(r.delivery,deliveryId);strcpy(r.label,senderLabel);
     snprintf(m.path,sizeof(m.path),"/am1-box/g-%s.wav",deliveryId);
     if(!card->save(*home) || (e.muted && !book->suppress(index,m.id)))return false;
@@ -365,8 +381,8 @@ public:
     if(!saveAudio(stagedPath,m.path))return false;
     char path[96];name(path,e.groupId,length);
     if(!publish(path,r))return false;
-    if(eligibleForPlayback(e,r))home->lightStart=millis();
-    if(home->view==am1::History && home->groupIndex==index && rows)++home->historyRow;
+    if(home->onDial({am1::ThreadKind::Group,uint8_t(index)}) && eligibleForPlayback(e,r))home->lightStart=millis();
+    if(home->view==am1::History && home->selected.group() && home->selected.slot==index && rows)++home->historyRow;
     if(changed() || cards[index]->summary.length!=length)return refresh(true);
     auto& item=*cards[index];
     if(!include(item,e,r,length)){complete=false;return false;}
@@ -377,7 +393,7 @@ public:
   bool erase(bool all,int id){
     if(!home)return true;
     bool ok=true;
-    for(int i=0;i<book->count;i++)if(all || i==home->groupIndex){
+    for(int i=0;i<book->count;i++)if(all || (home->selected.group() && i==home->selected.slot)){
       auto e=book->get(i);
       int length;
       if(!e || !walk(*e,length,[&](const Record& r,int){
@@ -392,7 +408,7 @@ public:
   am1::Message* row(int n)override{return n>=0 && n<rows?lookup(n,-1):nullptr;}
   am1::Message* byId(int id)override{return lookup(-1,id);}
   am1::Message* latest(bool eligible)override{
-    if(!focus || changed())return nullptr;
+    if(!focus || stale())return nullptr;
     if(eligible && !focus->summary.eligible)return nullptr;
     const auto& preview=eligible && focus->first?focus->first:focus->latest;
     if(!preview)return nullptr;
@@ -404,7 +420,7 @@ public:
   }
   bool markHeard(int id)override{
     auto m=byId(id);
-    if(!m || changed() || !mark(*m,"heard"))return false;
+    if(!m || stale() || !mark(*m,"heard"))return false;
     if(m->listened)return true;
     auto& s=focus->summary;
     m->listened=true;--unread;--s.fresh;
@@ -412,13 +428,11 @@ public:
       focus->latest->listened=true;focus->latest->eligible=false;
     }
     if(cachedEligible){
-      --ambient;--s.eligible;cachedEligible=false;
+      --s.eligible;cachedEligible=false;
       if(!s.eligible){focus->first.reset();s.last=-1;}
       else if(focus->first->data.id==id || s.last==id){
         if(!advanceEligible(id))complete=false;
       }
-      newest=-1;
-      for(int i=0;i<book->count;++i)newest=std::max(newest,cards[i]->summary.last);
     }
     home->lightCount=home->unread();
     return true;
@@ -426,7 +440,7 @@ public:
 private:
   // Advance only the affected end of the eligible range, never the card renderer.
   bool advanceEligible(int heard){
-    auto e=book->get(home->groupIndex);
+    auto e=book->get(home->selected.slot);
     if(!e)return false;
     auto& s=focus->summary;
     const bool forward=focus->first->data.id==heard;

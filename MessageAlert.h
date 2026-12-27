@@ -27,7 +27,8 @@ class Schedule {
 public:
   static constexpr uint32_t reminderMs=60000;
   void observe(const am1::Experience& d,uint32_t now){
-    int newest=d.newestIncoming();hasUnread=d.unread()>0;
+    const auto n=d.notifications();
+    int newest=n.newest;hasUnread=n.unread>0;
     if(!initialized){
       initialized=true;newestSeen=newest;pending=hasUnread;
       lastAlert=lastActivity=lastArrival=now;return; // Allow five seconds at boot.

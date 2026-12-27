@@ -47,8 +47,8 @@ public:
   }else if(d.view==VolumeEdit){
    s.header("SETTINGS > VOLUME");snprintf(b,sizeof(b),"%d%%",d.volumePercent);s.text(b,16,56,5);s.bar(d.volumePercent,123);s.sub("Turn to adjust",148);s.footer("DONE","BACK","");
   }else if(d.view==History){
-   int total=d.historyCount(d.selectedContact);auto item=d.historyAt(d.selectedContact,d.historyRow);
-   const char* name=d.names[d.selectedContact];char contact[12]={};
+   int total=d.selectedCount();auto item=d.selectedRow(d.historyRow);
+   const char* name=d.selectedName();char contact[12]={};
    size_t length=strlen(name),shown=std::min(length,size_t(8));
    for(size_t i=0;i<shown;i++)contact[i]=char(toupper(static_cast<unsigned char>(name[i])));
    if(length>8)memcpy(contact+shown,"...",4);
@@ -56,7 +56,7 @@ public:
    if(item && item->eventTime){time_t epoch=item->eventTime;struct tm local;localtime_r(&epoch,&local);strftime(b,sizeof(b),"%b %d, %Y",&local);s.title(b);strftime(b,sizeof(b),"%I:%M %p",&local);s.text(b,16,86,2,ScreenStyle::muted);}
    else s.title(item?"Date unavailable":"No messages");
    if(item){snprintf(b,sizeof(b),"%d of %d  /  %s",d.historyRow+1,total,item->outgoing?"SENT":item->listened?"HEARD":"NEW");s.sub(b,110,item->listened?ScreenStyle::muted:ScreenStyle::yellow);ScreenStyle::duration(a,d.position);ScreenStyle::duration(z,item->duration);snprintf(b,sizeof(b),"%s / %s",a,z);s.sub(b,140);}
-   if(d.inGroup()){
+   if(d.selected.group()){
     snprintf(b,sizeof(b),"GROUP %.8s / %.6s",contact,d.groupId);s.header(b);
     if(item)s.text(item->outgoing?"You":d.groupSender,16,165,2,ScreenStyle::white,24,2);
    }
@@ -66,20 +66,20 @@ public:
   }else{
    bool recording=draft && draft->state==Recording,ready=draft && draft->state==DraftReady;
    s.header(recording?"RECORDING":ready?(d.sending?"SENDING":"DRAFT"):"CONTACTS");
-   s.title(d.names[d.selectedContact]);
-   if(d.inGroup()){
+   s.title(d.selectedName());
+   if(d.selected.group()){
     snprintf(b,sizeof(b),"%s %.6s%s",recording?"REC GROUP":ready?"TO GROUP":"GROUP",d.groupId,d.muted?" MUTED":"");
     s.header(b);s.text(d.groupId,16,102,1,ScreenStyle::muted,38);
    }
    if(recording){ScreenStyle::duration(a,d.recordedMs);ScreenStyle::duration(z,am1audio::maxDurationMs);snprintf(b,sizeof(b),"%s / %s",a,z);s.sub(b);s.bar(d.micLevel,144,d.micClipped?ScreenStyle::red:ScreenStyle::green);s.text(d.micClipped?"CLIPPING":"MIC LEVEL",16,159,1,ScreenStyle::muted);s.footer("","","");s.c.fillCircle(22,222,7,ScreenStyle::red);s.text(d.saving?"SAVING":"RELEASE TO FINISH",38,215,2,ScreenStyle::white,22);}
    else if(ready){ScreenStyle::duration(a,d.playback==Idle?0:d.position);ScreenStyle::duration(z,draft->message.duration);snprintf(b,sizeof(b),"%s / %s",a,z);s.sub(b);if(d.sending){s.bar(d.sendPercent,146);s.footer("","CANCEL","");}else{s.text(d.playback==Playing?"PREVIEWING":"Ready to send",16,148,2,ScreenStyle::muted);s.footer("SEND","RETRY",d.playback==Playing?"PAUSE":"PLAY");}}
-   else{int unread=d.unreadFor(d.selectedContact),heard=d.receivedFor(d.selectedContact)-unread;
+   else{int unread=d.selectedUnread(),heard=d.selectedReceived()-unread;
     int heardX=16,heardY=113;
     if(unread){snprintf(b,sizeof(b),"%d new",unread);int width=int(strlen(b))*12+8;s.c.fillRect(16,110,width,22,ScreenStyle::yellow);s.text(b,20,113,2,ScreenStyle::bg,24,1,ScreenStyle::yellow);heardX=16+width+12;}
     snprintf(b,sizeof(b),"%d heard",heard);if(heardX+int(strlen(b))*12>304){heardX=16;heardY=140;}s.text(b,heardX,heardY,2,ScreenStyle::muted,24);
     if(m && d.playback!=Idle){ScreenStyle::duration(a,d.position);ScreenStyle::duration(z,m->duration);snprintf(b,sizeof(b),"%s / %s",a,z);s.sub(b,heardY==140?174:146);}
-    if(d.inGroup() && m)s.text(d.groupSender,16,190,2,ScreenStyle::white,24);
-    s.footer(d.inGroup()?"OPEN":"SEL",d.inGroup() && !d.groupSend?"":"REC",d.playback==Playing?"PAUSE":"PLAY");
+    if(d.selected.group() && m)s.text(d.groupSender,16,190,2,ScreenStyle::white,24);
+    s.footer(d.selected.group()?"OPEN":"SEL",!d.canSend()?"":"REC",d.playback==Playing?"PAUSE":"PLAY");
    }
   }
   if(!cardOK)s.notice(cardDetail[0]?cardDetail:cardStatus);else if(!encoderOK)s.notice("Check dial wiring");else s.notice(d.notice);

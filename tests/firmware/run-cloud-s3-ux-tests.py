@@ -35,9 +35,9 @@ with tempfile.TemporaryDirectory() as tmp:
   if 'display' in name or name=='app-link-test':cmd += [str(gfx/'Adafruit_GFX.cpp')]
   arguments = []
   if name in ('server-wire-test','group-wire-test'):arguments=[str(args.wire_examples)]
-  if name in ('firmware-signature-test','firmware-updater-test'):
+  if name in ('firmware-signature-test','firmware-updater-test','group-wire-test'):
    openssl = Path('/opt/homebrew/opt/openssl@3')
    cmd += ['-iquote', str(tests), '-I', str(openssl/'include'), '-L', str(openssl/'lib'), '-lcrypto']
-   arguments = [str(tests/'fixtures/TEST-ONLY-firmware-release')]
+   if name!='group-wire-test':arguments = [str(tests/'fixtures/TEST-ONLY-firmware-release')]
   subprocess.run(cmd+['-o',str(binary)],check=True)
   subprocess.run([str(binary), *arguments],check=True)

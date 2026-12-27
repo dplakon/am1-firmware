@@ -14,17 +14,17 @@ int main(){
  for(int i=0;i<1000;i++)add(d,0);
  const int received=d.nextId;add(d,1);const int sent=d.nextId;add(d,1,true);
  for(int i=0;i<1000;i++)add(d,0);
- d.contactActive[0]=false;d.contactActive[1]=d.contactActive[2]=true;d.selectedContact=2;
+ d.contactActive[0]=false;d.contactActive[1]=d.contactActive[2]=true;d.selected.slot=2;
  SD.opens.clear();for(int i=0;i<100;i++)assert(!d.current());
  std::cout<<"100 empty-contact lookups: "<<opens()<<" SD opens"<<std::endl;assert(opens()==0);
- d.selectedContact=1;SD.opens.clear();for(int i=0;i<100;i++)assert(d.current()->id==received);
+ d.selected.slot=1;SD.opens.clear();for(int i=0;i<100;i++)assert(d.current()->id==received);
  std::cout<<"100 latest-message lookups: "<<opens()<<" SD opens"<<std::endl;assert(opens()<=3);
  d.view=am1::History;d.historyRow=1;SD.opens.clear();for(int i=0;i<100;i++){auto f=d;f.freeze();assert(f.current()->id==received);}
  std::cout<<"100 history frames: "<<opens()<<" SD opens"<<std::endl;assert(opens()<10);
  assert(store.atContact(1,0)->id==sent);assert(store.atContact(1,1)->id==received);
  d.awake=false;SD.opens.clear();for(int i=0;i<100;i++){auto f=d;f.freeze();assert(!f.hasFrozenCurrent && !f.hasFrozenHistory);}
  std::cout<<"100 sleeping frames: "<<opens()<<" SD opens"<<std::endl;assert(opens()==0);
- d.awake=true;d.view=am1::Contacts;d.selectedContact=1;
+ d.awake=true;d.view=am1::Contacts;d.selected.slot=1;
  assert(store.heard(received));SD.opens.clear();assert(!store.latestReceived(true,1) && opens()==0);
  const int next=d.nextId;add(d,1);assert(store.latestReceived(false,1)->id==next);
  assert(store.eraseHistory(d,false,next,1));assert(store.latestReceived(false,1)->id==received);
