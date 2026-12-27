@@ -9,12 +9,14 @@ namespace am1app {
 enum class LinkState { needs_wifi, waiting_for_time, waiting_for_code, requesting_code, showing_code, waiting_for_app, already_linked, retired, linked, connected, attention };
 struct Frame { LinkState state; Code challenge; const char* notice; unsigned minutesLeft; };
 enum class Outcome { Issued, Waiting, PickedUp, AlreadyLinked, DeadToken, Retired, Revoked,
-  Snapshot, Acked, Heartbeat, Refetch, Retry, RateLimited, Disabled, Protected, Terminal };
+  Snapshot, Acked, Heartbeat, Legacy, Refetch, Retry, RateLimited, Disabled, Protected, Terminal };
 
 // Transport errors never revoke credentials. Only a complete app JSON error
 // identifies a dead token, a retired Box or a revoked operational secret.
 inline Outcome decideResponse(Route route,const Reply& reply,const ServerError& error,Slice json) {
   auto is=[&](const char* code){return error.complete && !strcmp(code,error.code);};
+  if (route==Route::CheckIn && reply.status==404 && !*reply.failure) return Outcome::Legacy;
+  if (route==Route::CheckIn && reply.status>=500) return Outcome::Retry;
   if (!strcmp(reply.failure,"app_unreachable_protected")) return Outcome::Protected;
   if (*reply.failure) return Outcome::Retry;
   if (reply.html) return Outcome::Protected;
@@ -38,6 +40,7 @@ inline Outcome decideResponse(Route route,const Reply& reply,const ServerError& 
     case Route::Pickup: if (reply.status==202) return Outcome::Waiting; if (reply.status==200) return Outcome::PickedUp; break;
     case Route::Snapshot: if (reply.status==200) return Outcome::Snapshot; break;
     case Route::Ack: if (reply.status==204) return Outcome::Acked; break;
+    case Route::CheckIn: if (reply.status==200) return Outcome::Heartbeat; break;
     case Route::Health: if (reply.status==204) return Outcome::Heartbeat; break;
   }
   return Outcome::Terminal;
@@ -78,6 +81,12 @@ class AppLink {
   // Main-task storage. A partial parse or SD write can only touch candidate.
   Allowlist appliedAllowlist, candidate;
   AppHTTP http;
+  LinkScheduler::Polls& polls;
+  Timer retryCheckIn;
+  // The hash is provisional while a fetch is pending. Only a successful
+  // apply at the advertised version can satisfy the request.
+  CheckIn latest;
+  bool snapshotRequested=false;
   const am1::FirmwareUpdateRecord& firmwareUpdate;
   using TrialObserver = void (*)(am1::TrialSyncObservation);
   TrialObserver observeTrial;
@@ -115,6 +124,7 @@ class AppLink {
     return !contactsFailed;
   }
   void resetCheckIn() {
+    polls={}; retryCheckIn={}; latest={}; snapshotRequested=false;
     credentialCheckPending=false;
     failures={}; failuresDirty=false;
     contactsFailed=false;
@@ -164,14 +174,18 @@ class AppLink {
           && (route!=Route::Code || codeBudget[codeSlot].ready(now));
     }
     if (mode!=Mode::Operational) return false;
+    if (polls.legacy && retryCheckIn.ready(now)) {
+      polls={}; heartbeat.clear(); nextHeartbeat={}; healthWork={};
+      Serial.printf("[AM1APP] retrying combined check-in\n");
+    }
     bool canWrite=writeBudget.ready(now);
     bool canAck=ack.key[0] && storageReady && canWrite && ackWork.wait.ready(now) && !ackWork.stopped;
-    bool canFetch=!ack.key[0] && snapshotWork.wait.ready(now) && !snapshotWork.stopped;
+    bool canFetch=(polls.legacy || snapshotRequested) && !ack.key[0] && snapshotWork.wait.ready(now) && !snapshotWork.stopped;
     bool canReport=canWrite && healthWork.wait.ready(now) && !healthWork.stopped
         && (nextHeartbeat.ready(now) || heartbeat.key[0]);
     if (canAck && !ackWork.attempt) route=Route::Ack;
     else if (canFetch && firstFetch) route=Route::Snapshot;
-    else if (canReport) route=Route::Health;
+    else if (canReport) route=polls.legacy ? Route::Health : Route::CheckIn;
     else if (canAck) route=Route::Ack;
     else if (canFetch) route=Route::Snapshot;
     else return false;
@@ -189,7 +203,7 @@ class AppLink {
     const char* body=route==Route::Snapshot ? "" : "{}";
     const char* key="";
     freshUuid(exchangeId);
-    if (route==Route::Health && nextHeartbeat.ready(now)) {
+    if (reporting(route) && (route==Route::CheckIn || nextHeartbeat.ready(now))) {
       // A heartbeat lives only until the next sample, including during backoff.
       heartbeat.clear(); freshUuid(heartbeat.key); strcpy(heartbeat.id,exchangeId);
       uint64_t total=0,used=0;
@@ -197,15 +211,16 @@ class AppLink {
       Band band=storageBand(mounted,ready && total && used<=total,total>=used ? total-used : 0);
       sampledHealthy=!degraded(band,snapshotFailed);
       if (!buildWrite(heartbeat,route,uuid,applied,clock,band,snapshotFailed,firmwareUpdate)) { heartbeat.clear(); return; }
-      nextHeartbeat.after(now,kHealthMs);
+      nextHeartbeat.after(now,route==Route::CheckIn ? kCheckInMs : kHealthMs);
     }
-    if (keyed(route)) {
+    if (route==Route::CheckIn) body=heartbeat.body;
+    else if (keyed(route)) {
       Write& w=route==Route::Ack ? ack : heartbeat;
       if (!work.attempt) strcpy(exchangeId,w.id);
       body=w.body; key=w.key;
     }
     requestBudget.after(now,650); // Below 100 requests/minute even on conflicting responses.
-    if (keyed(route)) writeBudget.after(now,2050); // At most 30 ACKs + health writes/minute.
+    if (route==Route::Ack || reporting(route)) writeBudget.after(now,2050); // At most 30 ACKs + health writes/minute.
     if (route==Route::Code) {
       codeBudget[codeSlot].after(now,kEnrollmentMs); codeSlot=(codeSlot+1)%5;
     }
@@ -255,6 +270,7 @@ class AppLink {
   Result acceptSnapshot(Slice json,bool storageReady) {
     currentKnown=false;
     if (nullSnapshot(json)) {
+      snapshotRequested=false; latest.hash[0]=0;
       snapshotFailed=contactsFailed || !storageReady || !store.ready || store.needsAllowlistRefresh(credentials.binding());
       return {"snapshot_empty",kSnapshotMs};
     }
@@ -271,7 +287,8 @@ class AppLink {
       ack.clear();
       return retry("contacts_unavailable");
     }
-    snapshotFailed=false;
+    snapshotFailed=snapshotRequested=false;
+    if (polls.legacy || latest.version!=version) latest.hash[0]=0;
     if (!(rejectedAck && rejectedVersion==version)) {
       currentKnown=true;
       if (!hasAck || applied!=version) prepareAck(version);
@@ -293,6 +310,17 @@ class AppLink {
   }
   Result handleResponse(Outcome outcome,uint32_t now,time_t clock,bool storageReady) {
     Slice json=http.json();
+    if (outcome==Outcome::Heartbeat && active==Route::CheckIn) {
+      CheckIn reply;
+      if (!readCheckIn(json,reply)) return retry("invalid_checkin");
+      // The store may already have advanced while its ACK is retrying.
+      if (reply.needsSnapshot(store.version(),latest.hash,snapshotFailed,credentialCheckPending)) {
+        snapshotRequested=true;
+        if (!snapshotWork.attempt) snapshotWork.wait={};
+      }
+      latest=reply;
+      polls.accept(reply);
+    }
     if (outcome==Outcome::Snapshot || outcome==Outcome::Heartbeat || outcome==Outcome::Acked) {
       credentialCheckPending=false;
       updateFailures({0,0,failures.pairing});
@@ -318,11 +346,17 @@ class AppLink {
       case Outcome::Snapshot: return acceptSnapshot(json,storageReady);
       case Outcome::Acked:
         applied=pendingVersion; hasAck=true; ack.clear(); return {"snapshot_acked"};
+      case Outcome::Legacy:
+        polls={}; polls.legacy=true;
+        retryCheckIn.after(now,kDisabledMs);
+        writeBudget={}; // A missing route did not consume a health write.
+        heartbeat.clear(); nextHeartbeat={}; latest.hash[0]=0;
+        return {"checkin_legacy_fallback"};
       case Outcome::Heartbeat:
         healthy=sampledHealthy; healthSeen=true;
-        lastHealthy=now; heartbeat.clear(); return {"health_sent"};
+        lastHealthy=now; heartbeat.clear(); return {active==Route::CheckIn ? "checkin_combined" : "health_sent"};
       case Outcome::Refetch:
-        ack.clear(); currentKnown=false; snapshotWork={};
+        ack.clear(); currentKnown=false; snapshotWork={}; snapshotRequested=true;
         snapshotWork.wait.after(now,kPickupMs); return {"refetch_snapshot"};
       case Outcome::Retry:
         return retry(*http.reply.failure ? http.reply.failure : "app_retry");
@@ -366,7 +400,7 @@ class AppLink {
   }
 public:
   explicit AppLink(LinkScheduler& link,const am1::FirmwareUpdateRecord& update, TrialObserver observer = nullptr, ApplyContacts apply = nullptr)
-    : http(link), firmwareUpdate(update), observeTrial(observer), applyContacts(apply) {}
+    : http(link), polls(link.polls), firmwareUpdate(update), observeTrial(observer), applyContacts(apply) {}
   void begin(const char* hardware,const char* identity,bool storageReady) {
     resetCheckIn();
     uuid=identity;
@@ -396,7 +430,7 @@ public:
   // The message endpoints return a plain-text 401. Let authenticated check-in
   // distinguish a revoked credential from a deployment login page before erasing NVS.
   void checkMessageCredential() {
-    credentialCheckPending=true;
+    credentialCheckPending=snapshotRequested=true;
     snapshotWork={};
   }
   bool checkingLink() const { return failures.count!=0; }
@@ -413,7 +447,7 @@ public:
     if (!busy()) return;
     auto& work=schedule(active);
     uint32_t delay=retryDelay(work.attempt,esp_random());
-    if (active==Route::Health) { heartbeat.clear(); nextHeartbeat={}; }
+    if (reporting(active)) { heartbeat.clear(); nextHeartbeat={}; }
     work.wait.after(now,delay);
     log("app_suspended",{},work.attempt,delay);
     http.clear();
@@ -457,7 +491,7 @@ public:
     else if ((mode==Mode::Code || mode==Mode::Pickup) && clock<kValidClock) state=LinkState::waiting_for_time;
     else if (mode==Mode::Pickup) state=LinkState::waiting_for_app;
     else if (mode==Mode::Code) state=http.busy() && active==Route::Code ? LinkState::requesting_code : LinkState::waiting_for_code;
-    else state=currentKnown && hasAck && !ack.key[0] && healthy && now-lastHealthy<30000
+    else state=currentKnown && hasAck && !ack.key[0] && healthy && now-lastHealthy<kConnectedMs
         ? LinkState::connected : LinkState::linked;
     const char* message="";
     if (state==LinkState::attention) {

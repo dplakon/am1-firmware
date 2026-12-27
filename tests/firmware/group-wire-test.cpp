@@ -33,6 +33,7 @@ struct Household {
   Storage storage;
   uint32_t now=0;
   Household() {
+    link.polls.legacy=true;
     assert(storage.begin(device) && groups.begin(box));
     assert(history.begin(groups,device,storage));
   }
@@ -358,6 +359,7 @@ int main(int argc,char** argv) {
   savedPlayback(wav);
   SD.files=original;
   Household reboot;
+  reboot.link.polls.accept({0,0,false,true});
   reboot.exchange("config",config);
   reboot.exchange("next",poll);
   auto confirm=reboot.exchange("confirm",readWire(dir/"group-confirm.http"));

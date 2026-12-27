@@ -213,6 +213,7 @@ struct Receiving {
   uint32_t now=1000;
   char path[64];
   Receiving() {
+    link.polls.legacy=true;
     SD.files.clear(); scripted::requests.clear(); SD.capacity=64*1024*1024;
     assert(storage.begin(device) && contacts.begin(deviceId));
     am1app::Allowlist list;
@@ -301,6 +302,20 @@ void damagedDirectIndex() {
   assert(b.storage.begin(b.device)); b.assertSaved();
 }
 
+void directDrain() {
+  Receiving b;
+  b.link.polls={};
+  assert(!b.inbox.due(b.now));
+  am1app::CheckIn reply;
+  reply.directWaiting=true;
+  b.link.polls.accept(reply);
+  b.exchange(audio()); b.assertSaved();
+  b.exchange(delivered());
+  assert(b.inbox.due(b.now));
+  b.exchange(response(204));
+  assert(!b.inbox.due(b.now+60000));
+}
+
 void damagedGroupIndex() {
   Receiving b;
   GroupBook groups;
@@ -315,16 +330,34 @@ void damagedGroupIndex() {
   const string bad=dir+"/0.msg";
   SD.open(bad.c_str(),FILE_WRITE).close();
   SD.files.at(bad)->bytes={1,2,3};
-  auto exchange=[&](string route,string reply){
+  am1app::CheckIn reply;
+  b.link.polls.accept(reply); // Unknown sync requires config even at revision zero.
+  auto tick=[&] { service.service(++b.now,groups,b.device,history,true,deviceId,secret.c_str()); };
+  auto exchange=[&](string route,string reply,bool error=false){
     scripted::response=reply;
     auto before=scripted::requests.size();
-    for(int i=0;i<2500 && scripted::requests.size()==before;++i)
-      service.service(++b.now,groups,b.device,history,true,deviceId,secret.c_str());
-    assert(scripted::requests.size()==before+1 && !*service.error());
+    for(int i=0;i<2500 && scripted::requests.size()==before;++i) tick();
+    assert(scripted::requests.size()==before+1 && bool(*service.error())==error);
     assert(scripted::requests.back().find("/api/device/box/groups/"+route+" HTTP")!=string::npos);
   };
-  exchange("config",response(200,R"({"revision":1,"offset":0,"more":false,"groups":[{"groupId":")"+group+
-      R"(","membershipId":")"+period+R"(","name":"Sibs","memberCount":3,"canSend":true,"muted":false,"muteRevision":1}]})"));
+  const auto config=response(200,R"({"revision":1,"offset":0,"more":false,"groups":[{"groupId":")"+group+
+      R"(","membershipId":")"+period+R"(","name":"Sibs","memberCount":3,"canSend":true,"muted":false,"muteRevision":1}]})");
+  exchange("config",config);
+  reply.groupVersion=1;
+  b.link.polls.accept(reply);
+  b.now+=30000; tick();
+  assert(!service.busy() && !scripted::open);
+  reply.groupWaiting=true;
+  b.link.polls.accept(reply);
+  // Combined mode must allow group-only work before any direct poll.
+  bool ranGroup=false;
+  auto turn=b.link.next(false,true,b.inbox.due(b.now),false,false);
+  b.link.service(turn,[](bool run){ assert(!run); return false; },
+      [](bool run){ assert(run); return false; },[&](bool run){ ranGroup=run; });
+  assert(ranGroup);
+  exchange("next",response(409),true);
+  b.now+=30000;
+  exchange("config",config);
   string poll=audio();
   replace(poll,key,delivery+"\r\nX-AM1-Group: "+group+"\r\nX-AM1-Membership: "+period+
       "\r\nX-AM1-Recording: "+deviceId+"\r\nX-AM1-Label: QWxleA");
@@ -335,6 +368,17 @@ void damagedGroupIndex() {
   assert(string(bytes.begin(),bytes.end())==wav());
   exchange("ack",response(204));
   assert(scripted::requests.back().find("X-AM1-Delivery: "+delivery)!=string::npos);
+  exchange("next",response(204));
+  b.now+=30000; tick();
+  assert(!service.busy() && !b.link.polls.group);
+  reply.groupWaiting=false; reply.groupVersion=2;
+  b.link.polls.accept(reply);
+  auto updated=config;
+  replace(updated,"revision\":1","revision\":2");
+  exchange("config",updated);
+  assert(groups.revision==2 && !service.busy());
+  assert(groups.toggle(0,b.device));
+  exchange("mute",response(200));
   assert(SD.files.at(bad)->bytes==std::vector<uint8_t>({1,2,3}));
 }
 
@@ -467,7 +511,7 @@ void pollErrors() {
   b.now+=10001; b.exchange(response(401)); assert(b.inbox.takeCredentialCheck());
 }
 int main() {
-  damagedGroupIndex(); damagedDirectIndex();
+  directDrain(); damagedGroupIndex(); damagedDirectIndex();
   protocol(); uploadRecovery(); sendResults(); saveAndAck(); deletedReplay(); rejectBeforeAck(); startupPolling(false); startupPolling(true); groupResponseBounds(); pollErrors();
   assert(Serial.lines.find(secret)==string::npos && Serial.lines.find(deviceId)==string::npos
       && Serial.lines.find(owner)==string::npos);

@@ -84,7 +84,9 @@ class AppHTTP {
       }
       line=end+2;
     }
-    if ((reply.status>=300 && reply.status<400) || reply.html) finish("app_unreachable_protected");
+    // Old deployments can serve a generic HTML or chunked 404 page.
+    if (route==Route::CheckIn && reply.status==404) finish();
+    else if ((reply.status>=300 && reply.status<400) || reply.html) finish("app_unreachable_protected");
     else if (unsupported) finish("unsupported_transfer_encoding");
     else if (encoded) finish("unsupported_content_encoding");
     else if (length>kSnapshotBytes) finish(oversize());

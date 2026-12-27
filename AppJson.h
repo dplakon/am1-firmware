@@ -122,7 +122,7 @@ class JsonReader {
     }
     return true;
   }
-  bool object(unsigned depth, Field* fields, size_t count) {
+  bool object(unsigned depth, Field* fields, size_t count, bool strict=false) {
     unsigned start=keyCount;
     whitespace();
     if (take('}')) return true;
@@ -140,9 +140,15 @@ class JsonReader {
       if (!value(depth+1)) return false;
       if (count) {
         char label[64];
+        bool known=false;
         if (ascii(name,label,sizeof(label))) {
-          for (size_t i=0;i<count;i++) if (!strcmp(label,fields[i].name)) fields[i].value={first,p};
+          for (size_t i=0;i<count;i++) {
+            if (strcmp(label,fields[i].name)) continue;
+            fields[i].value={first,p};
+            known=true;
+          }
         }
+        if (strict && !known) return false;
       }
       whitespace();
     } while (take(','));
@@ -210,10 +216,10 @@ public:
     length=uint8_t(n);
     return TextResult::Ok;
   }
-  template<size_t N> bool fields(Field (&wanted)[N]) {
+  template<size_t N> bool fields(Field (&wanted)[N],bool strict=false) {
     if (!p || size_t(end-p)>UINT16_MAX) return false;
     whitespace();
-    if (!take('{') || !object(0,wanted,N)) return false;
+    if (!take('{') || !object(0,wanted,N,strict)) return false;
     whitespace(); return p==end;
   }
   static bool ascii(Slice s,char* dest,size_t cap,bool allowLineFeeds=false) {

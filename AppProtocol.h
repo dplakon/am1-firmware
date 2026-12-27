@@ -10,17 +10,19 @@
 
 namespace am1app {
 constexpr uint64_t kMaxVersion = 9007199254740991ULL;
+constexpr uint32_t kCheckInMs=30000, kConnectedMs=75000;
 constexpr uint32_t kPickupMs=5000, kHealthMs=10000, kSnapshotMs=30000;
 constexpr uint32_t kDisabledMs=300000, kEnrollmentMs=600000;
 constexpr unsigned kLowStorageRecordingsThreshold=10;
 
-enum class Route { Code, Pickup, Snapshot, Ack, Health };
+enum class Route { Code, Pickup, Snapshot, Ack, Health, CheckIn };
 inline const char* path(Route route) {
   constexpr const char* paths[]={"/api/device/box/link-code","/api/device/box/link-credential",
-    "/api/device/box/config-snapshot","/api/device/box/ack","/api/device/box/health"};
+    "/api/device/box/config-snapshot","/api/device/box/ack","/api/device/box/health","/api/device/box/checkin"};
   return paths[unsigned(route)];
 }
 inline bool enrollment(Route r) { return r==Route::Code || r==Route::Pickup; }
+inline bool reporting(Route r) { return r==Route::Health || r==Route::CheckIn; }
 inline bool keyed(Route r) { return r==Route::Ack || r==Route::Health; }
 inline bool validRequestId(const char* s) {
   size_t n=strlen(s);
@@ -88,7 +90,7 @@ inline bool buildWrite(Write& write,Route route,const char* uuid,uint64_t versio
     n=snprintf(write.body,sizeof(write.body),"{\"device_id\":\"%s\",\"snapshot_version\":%" PRIu64 ",\"request_id\":\"%s\"}",uuid,version,write.id);
   } else {
     char date[21];
-    if (route!=Route::Health || !formatUtc(now,date) || !am1::validUpdateRecord(update)) return false;
+    if (!reporting(route) || !formatUtc(now,date) || !am1::validUpdateRecord(update)) return false;
     const char* quote=update.lastUpdateError[0] ? "\"" : "";
     n=snprintf(write.body,sizeof(write.body),"{\"device_id\":\"%s\",\"reported_at\":\"%s\",\"request_id\":\"%s\",\"status\":\"%s\",\"applied_snapshot_version\":%" PRIu64 ",\"storage_band\":\"%s\","
       "\"firmware_version\":\"%s\",\"update_state\":\"%s\",\"last_update_error\":%s%s%s}",
@@ -97,6 +99,30 @@ inline bool buildWrite(Write& write,Route route,const char* uuid,uint64_t versio
       quote,update.lastUpdateError[0] ? update.lastUpdateError : "null",quote);
   }
   return n>0 && size_t(n)<sizeof(write.body);
+}
+
+struct CheckIn {
+  uint64_t version=0, groupVersion=0;
+  bool directWaiting=false, groupWaiting=false;
+  char hash[65]{};
+
+  bool needsSnapshot(uint64_t applied,const char* appliedHash,bool failed,bool checking) const {
+    return checking || failed || version!=applied || strcmp(hash,appliedHash)!=0;
+  }
+};
+
+inline bool readCheckIn(Slice json,CheckIn& out) {
+  Field f[]={{"config_version"},{"group_config_version"},{"direct_waiting"},{"group_waiting"},{"snapshot_hash"}};
+  auto boolean=[](Slice value,bool& flag) {
+    flag=value.equals("true");
+    return flag || value.equals("false");
+  };
+  return JsonReader(json).fields(f,true)
+      && unsignedInteger(f[0].value,kMaxVersion,out.version)
+      && unsignedInteger(f[1].value,kMaxVersion,out.groupVersion)
+      && boolean(f[2].value,out.directWaiting) && boolean(f[3].value,out.groupWaiting)
+      && JsonReader::ascii(f[4].value,out.hash,sizeof(out.hash))
+      && strspn(out.hash,"0123456789abcdef")==64;
 }
 
 struct Code { char code[12]{}, box[11]{}, expires[40]{}; int64_t until=0; };
