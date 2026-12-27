@@ -312,6 +312,7 @@ public:
         return refresh();
       }
     }
+    card->space(*home); // Include the staged group WAV in admission.
     if(!index.ready || !card->canFit(8192+GroupFormat::size) || home->nextId>=2000000000)return false;
     auto& m=r.message;m={};
     memset(r.label,0,sizeof(r.label));

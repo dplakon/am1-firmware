@@ -41,8 +41,9 @@ public:
   std::string unreadablePath;
   bool failRename=false;
   uint64_t capacity=64*1024*1024;
-  uint64_t totalBytes(){return capacity;}
-  uint64_t usedBytes(){uint64_t n=0;for(auto& f:files)n+=f.second->bytes.size();return n;}
+  unsigned spaceReads=0;
+  uint64_t totalBytes(){++spaceReads;return capacity;}
+  uint64_t usedBytes(){++spaceReads;uint64_t n=0;for(auto& f:files)n+=f.second->bytes.size();return n;}
   bool remove(const char* path){++writeOperations;return files.erase(path)>0;}
   File open(const char* path,int mode){
     ++readOperations;++opens[path];

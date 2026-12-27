@@ -116,14 +116,6 @@ public:
     d=recovered;error=clean?"":"Some files kept";
     return true;
   }
-  int unusedId(int start){
-    for(int id=start;id<2000000000;id++){
-      if(betweenCardRecords)betweenCardRecords();
-      char path[64],temp[72];am1store::pathFor(id,path,sizeof(path));snprintf(temp,sizeof(temp),"%s.part",path);
-      if(!SD.exists(path) && !SD.exists(temp))return id;
-    }
-    return -1;
-  }
   bool writeRecording(int id,const int16_t* pcm,uint32_t frames,uint32_t rate,char* path,size_t pathSize){
     am1store::pathFor(id,path,pathSize);char temp[72];snprintf(temp,sizeof(temp),"%s.part",path);
     if(SD.exists(path) || SD.exists(temp)){error="Audio name in use";return false;}

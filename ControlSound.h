@@ -34,6 +34,7 @@ inline int16_t sample(Kind kind,uint32_t frame,int volume){
 struct Pending {
   char input=0;
   bool released=false;
+  bool recordPendingOrActive(bool capturing) const{return input=='c' || capturing;}
   void queue(char value){input=value;released=false;}
   void recordReleased(){if(input=='c')released=true;}
   char take(bool& finishRecording){

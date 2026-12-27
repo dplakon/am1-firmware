@@ -20,6 +20,8 @@ class Storage : public LegacyStorage, public am1::HistoryStore, private am1store
  using Index::slots;
  using Index::active;
  using Index::generation;
+ uint64_t freeBytes=0;
+ int nextProbe=100,checkedId=-1;
  int total=0,newCount=0,received=0,newest=-1,maxId=99;
  int contactTotal[am1::Experience::contactCapacity]={},contactReceived[am1::Experience::contactCapacity]={},contactNew[am1::Experience::contactCapacity]={};
  int contactNewest[am1::Experience::contactCapacity];
@@ -81,9 +83,38 @@ public:
  using Index::error;
  static constexpr uint64_t reserveBytes=65536;
  static constexpr uint64_t recordingAdmissionBytes=am1audio::maxWavBytes+8192;
- bool canFit(uint64_t payload){uint64_t capacity=SD.totalBytes(),used=SD.usedBytes();return capacity>used && payload<=capacity-used && capacity-used-payload>=reserveBytes;}
- void space(am1::Experience& d){d.diskTotal=SD.totalBytes();uint64_t used=SD.usedBytes();d.diskFree=d.diskTotal>used?d.diskTotal-used:0;}
+ // Skip orphan recordings in bounded batches. Recheck even a preflighted
+ // name at admission. An unreadable entry is never a free destination.
+ int unusedId(int start){
+  nextProbe=std::max(start,nextProbe);
+  checkedId=-1;
+  for(int n=0;n<4 && !idsExhausted();++n,++nextProbe){
+   char path[64],temp[72];
+   am1store::pathFor(nextProbe,path,sizeof(path));
+   snprintf(temp,sizeof(temp),"%s.part",path);
+   if(am1store::messagePathState(path)==am1store::PathState::Missing &&
+      am1store::messagePathState(temp)==am1store::PathState::Missing){
+    checkedId=nextProbe;
+    return checkedId;
+   }
+  }
+  return -1;
+ }
+ bool idsExhausted() const{return nextProbe>=2000000000;}
+ void prepareId(int start){
+  if(checkedId<start && !idsExhausted())unusedId(start);
+ }
+ bool canFit(uint64_t payload) const{
+  return freeBytes>=reserveBytes && payload<=freeBytes-reserveBytes;
+ }
+ // Refresh on mount, after transfers/deletes and at idle checkpoints.
+ void space(am1::Experience& d){
+  d.diskTotal=SD.totalBytes();
+  const uint64_t used=SD.usedBytes();
+  freeBytes=d.diskFree=d.diskTotal>used?d.diskTotal-used:0;
+ }
  bool begin(am1::Experience& d){
+  freeBytes=0;nextProbe=100;checkedId=-1;
   Index::storage=this;
   ready=false;
   auto& scratch=recovered; // Import first, then reuse for checkpoint validation.
@@ -130,7 +161,7 @@ public:
   const bool repair=!valid[0] || !valid[1] || gens[0]!=gens[1] || lengths[0]!=lengths[1];
   ready=true;
   if(!save(d,repair)){ready=false;return false;}
-  space(d);return true;
+  space(d);prepareId(d.nextId);return true;
  }
  bool save(const am1::Experience& d,bool force=false){
   if(!ready){error="SD state unavailable";return false;}

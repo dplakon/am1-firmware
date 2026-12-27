@@ -11,7 +11,7 @@
 #include <cstdlib>
 #include <cerrno>
 constexpr int ESP_TLS_ERR_SSL_WANT_READ=-0x6900,ESP_TLS_ERR_SSL_WANT_WRITE=-0x6880;
-struct esp_tls_cfg_t {bool non_block=false;int timeout_ms=0;int (*crt_bundle_attach)(void*)=nullptr;};
+struct esp_tls_cfg_t {const char* common_name=nullptr;bool non_block=false;int timeout_ms=0;int (*crt_bundle_attach)(void*)=nullptr;};
 struct esp_tls_t {SSL_CTX* ctx=nullptr;SSL* ssl=nullptr;int fd=-1;bool connected=false;};
 inline esp_tls_t* esp_tls_init(){return new esp_tls_t;}
 inline int esp_tls_conn_new_async(const char* hostname,int,int port,const esp_tls_cfg_t* config,esp_tls_t* t){
@@ -19,7 +19,7 @@ inline int esp_tls_conn_new_async(const char* hostname,int,int port,const esp_tl
  if(!t->ssl){
   t->ctx=SSL_CTX_new(TLS_client_method());SSL_CTX_set_verify(t->ctx,SSL_VERIFY_PEER,nullptr);
   assert(SSL_CTX_load_verify_locations(t->ctx,getenv("AM1_TEST_CA"),nullptr)==1);
-  t->ssl=SSL_new(t->ctx);SSL_set_tlsext_host_name(t->ssl,hostname);SSL_set1_host(t->ssl,hostname);
+  t->ssl=SSL_new(t->ctx);SSL_set_tlsext_host_name(t->ssl,config->common_name);SSL_set1_host(t->ssl,config->common_name);
   t->fd=socket(AF_INET,SOCK_STREAM,0);assert(t->fd>=0);fcntl(t->fd,F_SETFL,O_NONBLOCK);
 #ifdef SO_NOSIGPIPE
   int on=1;setsockopt(t->fd,SOL_SOCKET,SO_NOSIGPIPE,&on,sizeof(on));
