@@ -25,7 +25,37 @@ void directGolden(){
    assert(hex(checkpoint)=="414d314341524431591a4c4801000000414d314e45543032020000002e0000008f7840d7007c5c3e65000000320000000000000000000000000000000000");
  SD.files.clear();
 }
+void recordAdmission(){
+ Storage card;am1::Experience home;assert(card.begin(home));
+ const auto payload=Storage::recordingAdmissionBytes;
+ SD.capacity=SD.usedBytes()+Storage::reserveBytes+payload;
+ card.space(home);
+ const unsigned reads=SD.spaceReads;
+ for(int i=0;i<100;++i)assert(card.canFit(payload) && !card.canFit(payload+1));
+ assert(SD.spaceReads==reads);
+ char path[64];
+ for(int id=100;id<112;++id){
+  am1store::pathFor(id,path,sizeof(path));
+  if(id%2)strcat(path,".part");
+  File file=SD.open(path,FILE_WRITE);uint8_t sample=1;
+  assert(file.write(&sample,1)==1);file.close();
+ }
+ card.space(home);assert(!card.canFit(payload));
+ const auto before=readOperations;
+ assert(card.unusedId(100)<0 && readOperations-before<=8 && !card.idsExhausted());
+ assert(card.unusedId(100)<0 && card.unusedId(100)<0 && card.unusedId(100)==112);
+ assert(card.unusedId(2000000000)<0 && card.idsExhausted());
+ for(int id=100;id<112;++id){
+  am1store::pathFor(id,path,sizeof(path));
+  if(id%2)strcat(path,".part");
+  assert(SD.remove(path));
+ }
+ card.space(home);assert(card.canFit(payload));
+ SD.capacity=1;card.space(home);assert(!card.canFit(0));
+ SD.capacity=64*1024*1024;SD.files.clear();
+}
 int main(){
+ recordAdmission();
  directGolden();
  const char* box="11111111-1111-4111-8111-111111111111";
  const char* epoch="22222222-2222-4222-8222-222222222222";
@@ -76,9 +106,9 @@ int main(){
  static_assert(sizeof(Storage)<20000 && sizeof(am1::Experience)<5000,
                "Keep duplicate manifest buffers out of the Wi-Fi heap budget");
  // Physical capacity, not history count, is the admission limit.
- SD.capacity=SD.usedBytes()+Storage::reserveBytes+100;assert(!reboot.canFit(1000));
+ SD.capacity=SD.usedBytes()+Storage::reserveBytes+100;reboot.space(r);assert(!reboot.canFit(1000));
  am1::Message extra={r.nextId++,0,1000,true,true,0,true};am1store::pathFor(extra.id,extra.path,sizeof(extra.path));assert(!r.append(extra) && r.count==2024);
- SD.capacity=64*1024*1024;assert(r.append(extra));assert(r.count==2025);
+ SD.capacity=64*1024*1024;reboot.space(r);assert(r.append(extra));assert(r.count==2025);
  // A torn catalog record is outside the committed length and can be overwritten.
  extra.id=r.nextId++;am1store::pathFor(extra.id,extra.path,sizeof(extra.path));writeBudget=20;assert(!r.append(extra));writeBudget=-1;
  Storage afterTorn;am1::Experience t;assert(afterTorn.begin(t) && t.count==2025);assert(t.append(extra));

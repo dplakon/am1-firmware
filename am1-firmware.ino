@@ -71,6 +71,7 @@ am1app::AppLinkUI appLinkUI(canvas);
 am1app::Frame screenLink; bool showLink=false;
 am1::Draft previousDraft;
 int displayRow=240;
+uint32_t lastFrame=0;
 am1::Experience screenDevice;
 am1wifi::Model screenWiFi;
 am1wifi::NetworkPrompt networkPrompt;
@@ -86,6 +87,19 @@ int32_t encoderPosition=0;
 #include "ButtonInput.h"
 Button playKey,recordKey,knobKey;
 am1sound::Pending pendingControl;
+bool recordPendingOrActive(){
+  return pendingControl.recordPendingOrActive(recorder.active() || device.recording());
+}
+struct LoopStage {
+  const char* name;
+  uint32_t start=millis();
+  void finish() const{
+    const uint32_t elapsed=millis()-start;
+    if(elapsed>250)Serial.printf("[LOOP] stall_ms=%lu stage=%s\n",(unsigned long)elapsed,name);
+  }
+  void next(const char* stage){finish();name=stage;start=millis();}
+  ~LoopStage(){finish();}
+};
 void hushAlert(uint32_t now){
   if(alertSound.active()){alertSound.stop();alerts.attempted(now);}
   alerts.interact(now);
@@ -163,6 +177,7 @@ void restoreDraft(const char* reason){
   recorder.release();*device.draft()=previousDraft;
   device.finishRequested=false;device.saving=false;device.lastInteraction=millis();
   device.notify(reason,millis());Serial.println(reason);displayRow=240;
+  storage.space(device); // A failed or short capture leaves a .part on the card.
 }
 void finishCapture(){
   recorder.stop();
@@ -187,6 +202,7 @@ void finishCapture(){
   device.notify(quiet?"Saved; check mic":"Recording saved",millis());displayRow=240;
 }
 void recordPressAction(uint32_t now){
+  LoopStage timing{"recordStart"};
   hushAlert(now);
   if(uploader.busy()){uploader.cancel();return;}
   if(groupStorageFailed(now) || routeWiFi('c',0,now))return;
@@ -201,7 +217,7 @@ void recordPressAction(uint32_t now){
   if(!contacts.ready){device.notify("Contacts unavailable",now);return;}
   if(!storage.canFit(Storage::recordingAdmissionBytes)){device.notify("SD full; free space",now);return;}
   int id=storage.unusedId(device.nextId);
-  if(id<0){device.notify("Audio IDs exhausted",now);return;}
+  if(id<0){device.notify(storage.idsExhausted()?"Audio IDs exhausted":"Checking IDs; retry",now);return;}
   previousDraft=*device.draft();
   wifi.prepareAudio(now);
   if(firmwareTrial.blocksNewCapture(esp_timer_get_time()/1000)){
@@ -216,6 +232,7 @@ void recordPressAction(uint32_t now){
   }
   device.nextId=id;device.record(millis());
   if(!device.recording())recorder.release();
+  else{displayRow=240;lastFrame=millis()-150;} // Render the first recording band this pass.
 }
 void mountUSB(uint32_t now){
   device.usbRequested=false;
@@ -332,15 +349,18 @@ void dialPressAction(uint32_t now){
   }
 }
 void finishControl(uint32_t now){
+  LoopStage timing{"finishControl"};
   bool released=false;char input=pendingControl.take(released);
   if(!input)return;
   alertSound.stop(); // Release I2S0 before the microphone or WAV player claims it.
   if(input=='p')playPressAction(now);
   else if(input=='c')recordPressAction(now);
   else if(input=='k')dialPressAction(now);
-  if(input=='c' && released && device.recording())device.finishRequested=true;
+  if(input=='c' && device.recording() && recordKey.finishAfterCue(released,digitalRead(board::record)==LOW))
+    device.finishRequested=true;
 }
 void control(char input,int delta,uint32_t now){
+  LoopStage timing{"control"};
   firmwareUpdater.suspend();groupService.suspend();
   appLink.suspend(now); // Release TLS before any explicit contact/send/audio/USB action.
   finishControl(now);
@@ -547,7 +567,7 @@ void serviceFirmwareTrial(am1::TrialSyncObservation observation){
   if (!firmwareTrial.pendingVerification()) return;
   // Only the main loop may finish a recording. Card callbacks must never
   // reboot midway through draining audio or committing the draft.
-  if(recorder.active() || device.recording() || device.saving)return;
+  if(recordPendingOrActive() || device.saving)return;
   // SD writes run on this task. Long card walks also call here between records,
   // so clearing a large history cannot hold rollback past the whole grace period.
   const bool busy = device.deleteRequested
@@ -655,6 +675,7 @@ void setup(){
   help();
 }
 void loop(){
+  LoopStage timing{"loop"};
   am1::loopProgress();
   serviceFirmwareTrial({});
   uint32_t now=millis();
@@ -666,7 +687,7 @@ void loop(){
   player.progress(device);device.tick(now);
   if(playKey.poll(digitalRead(board::play)==LOW,now,"PLAY",Serial))control('p',0,now);
   bool wasRecordDown=recordKey.down;
-  if(recordKey.poll(digitalRead(board::record)==LOW,now,"REC",Serial))control('c',0,now);
+  if(recordKey.poll(digitalRead(board::record)==LOW,now,"REC",Serial) && !recordPendingOrActive())control('c',0,now);
   if(wasRecordDown && !recordKey.down){
     pendingControl.recordReleased();
     if(device.recording())device.finishRequested=true;
@@ -690,7 +711,14 @@ void loop(){
   if(recorder.active() && (device.finishRequested || recorder.full() ||
       firmwareTrial.mustFinishCapture(esp_timer_get_time()/1000)))finishCapture();
   digitalWrite(board::led,device.light(millis())?HIGH:LOW);
-  if(!device.recording() && !alertSound.active() && !pendingControl.input)player.service(device);
+  // Also protect the 30 ms before the press debounces.
+  if(!recordPendingOrActive() && !(recordKey.raw && !recordKey.down))serviceBackground();
+  if(pendingControl.input!='c')serviceDisplay();
+  delay(1);
+}
+void serviceBackground(){
+  if(!alertSound.active() && !pendingControl.input)player.service(device);
+  LoopStage timing{"network"};
   const bool uploading=uploader.busy();
   serviceUpload(millis());
   bool audioBusy=device.recording() || device.playback==am1::Playing || alertSound.active() || pendingControl.input;
@@ -737,6 +765,7 @@ void loop(){
     contacts.attach(device);
     displayRow=240;
   }
+  timing.next("groupRefresh");
   if(groups.ready && storage.ready && appLink.operational()){
     // A directory-level I/O failure can still prevent a complete scan.
     static bool retryHistory=false;
@@ -749,6 +778,7 @@ void loop(){
       }
     }
   }
+  timing.next("network");
   static const char* lastReceiveError="";
   if(strcmp(lastReceiveError,inbox.error())){
     lastReceiveError=inbox.error();
@@ -775,10 +805,16 @@ void loop(){
     device.wake(millis());
     device.notify(wifi.model.notice,millis());
   }
-  static uint32_t lastPersist=0;
+  timing.next("storage");
+  static uint32_t lastPersist=0,lastSpace=0;
   if(!uploader.busy() && !inbox.busy() && !audioBusy && storage.ready && millis()-lastPersist>=3000){
-    lastPersist=millis();if(!storage.save(device))device.notify(storage.error,millis());
+    lastPersist=millis();
+    if(!storage.save(device))device.notify(storage.error,millis());
+    storage.prepareId(device.nextId);
+    // Reconcile smaller metadata writes and interrupted transfers while idle.
+    if(millis()-lastSpace>=30000){storage.space(device);lastSpace=millis();}
   }
+  timing.next("ota");
   // Existing services have first use of the TLS slot between firmware ranges.
   const am1::BoxActivity activity{
     recorder.active() || device.recording(), device.playback==am1::Playing || alertSound.active() || bool(pendingControl.input),
@@ -788,12 +824,13 @@ void loop(){
   am1::loopProgress(); // Audio and network work completed. OTA advances one step.
   if(firmwareTrial.updates.readable())firmwareUpdater.service(millis(),activity,online,networkAllowed && !appLink.busy() && !groupService.busy(),identity.uuid,appLink.messageCredential());
   if (firmwareUpdater.currentState()==am1firmware::InstallerState::ReadyToReboot) ESP.restart();
-  static uint32_t lastFrame=0;
+}
+void serviceDisplay(){
+  LoopStage timing{"display"};
   if(displayRow>=240 && millis()-lastFrame>=150){drawScreen(millis());lastFrame=millis();}
   if(displayRow<240){
     drawBand();
-    if(!device.recording() && !alertSound.active() && !pendingControl.input)player.service(device);
+    if(!recordPendingOrActive() && !alertSound.active() && !pendingControl.input)player.service(device);
     alertSound.service(millis());
   }
-  delay(1);
 }

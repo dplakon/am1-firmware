@@ -146,10 +146,11 @@ class MessageReceiver {
         fail("Receive save failed",now); return;
       }
       ownsTemp=false;
+      storage.space(device); // Include the WAV before the index admission check.
     }
     if (!existing) {
       int id=storage.unusedId(device.nextId);
-      if (id<0 || id>=2000000000) { fail("Message IDs full",now); return; }
+      if (id<0 || id>=2000000000) { fail(storage.idsExhausted()?"Message IDs full":"Checking audio IDs",now); return; }
       am1::Message message={id,contact,metadata.duration,false,true,contact,false};
       strcpy(message.path,path); storage.stamp(message,uint32_t(time(nullptr)));
       device.nextId=id+1;

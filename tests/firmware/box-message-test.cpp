@@ -243,7 +243,7 @@ void saveAndAck() {
   // Power loss after the server received the ACK request but before its reply.
   assert(b.storage.begin(b.device)); b.contacts.attach(b.device);
   MessageReceiver restarted{b.link};
-  SD.capacity=SD.usedBytes()+10;
+  SD.capacity=SD.usedBytes()+10;b.storage.space(b.device);
   scripted::response=audio();
   for (int i=0;i<2500;++i) {
     restarted.service(++b.now,b.device,b.storage,b.contacts,true,deviceId,secret.c_str());
@@ -510,7 +510,26 @@ void pollErrors() {
   b.now+=370000; b.tick(); assert(!b.inbox.busy());
   b.now+=10001; b.exchange(response(401)); assert(b.inbox.takeCredentialCheck());
 }
+void deferredDns(){
+  DeviceTransport transport;
+  fakeDns::defer=true;
+  assert(transport.begin("old.example",443) && transport.connect()==0);
+  const int calls=fakeDns::calls;
+  assert(transport.begin("new.example",443) && transport.connect()==0 && fakeDns::calls==calls);
+  ip_addr_t ip{};
+  fakeDns::pending("old.example",&ip,nullptr);
+  assert(transport.connect()==0 && fakeDns::calls==calls+1);
+  fakeDns::pending("new.example",nullptr,nullptr);
+  assert(transport.connect()<0);
+  assert(transport.begin("new.example",443) && transport.connect()==0);
+  fakeDns::pending("new.example",&ip,nullptr);
+  assert(transport.connect()==1);
+  transport.close();
+  assert(scripted::hosts.back()=="new.example");
+  fakeDns::defer=false;
+}
 int main() {
+  deferredDns();
   directDrain(); damagedGroupIndex(); damagedDirectIndex();
   protocol(); uploadRecovery(); sendResults(); saveAndAck(); deletedReplay(); rejectBeforeAck(); startupPolling(false); startupPolling(true); groupResponseBounds(); pollErrors();
   assert(Serial.lines.find(secret)==string::npos && Serial.lines.find(deviceId)==string::npos

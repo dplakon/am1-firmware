@@ -1,5 +1,7 @@
 #include "../../NotificationSound.h"
 #include "../../Wav.h"
+#include "../../ButtonInput.h"
+#include "../../StreamingWav.h"
 #include <cassert>
 #include <iostream>
 
@@ -38,8 +40,24 @@ int main(){
     failStage=6;sound.service(7001);assert(!currentChannel);failStage=0;
   }
   Pending pending;bool released=false;
-  pending.queue('c');pending.recordReleased();
+  assert(!pending.recordPendingOrActive(false));
+  pending.queue('c');
+  assert(pending.recordPendingOrActive(false));
+  pending.recordReleased();
+  assert(pending.recordPendingOrActive(false));
   assert(pending.take(released)=='c' && released && !pending.input);
+  Button key;
+  assert(!key.finishAfterCue(released,true) && key.down);
+  assert(pending.recordPendingOrActive(true));
+  assert(!key.pressed(true,100) && key.down); // Re-press doesn't toggle off.
+  assert(!key.pressed(false,101) && key.down);
+  assert(!key.pressed(false,131) && !key.down);
+  assert(!pending.recordPendingOrActive(false));
+  pending.queue('c');pending.recordReleased();
+  assert(pending.take(released)=='c' && key.finishAfterCue(released,false));
+  StreamingWav tap;char path[64];
+  assert(tap.begin(100) && !tap.finish(path,sizeof(path)));
+  assert(!strcmp(tap.error,"Too short; try again"));tap.abort();
   assert(pending.take(released)==0 && !released); // No second recording action.
   pending.queue('p');pending.recordReleased();
   assert(pending.take(released)=='p' && !released);
