@@ -1,5 +1,5 @@
 #pragma once
-#include "DeviceTransport.h"
+#include "LinkScheduler.h"
 #include "MessageProtocol.h"
 #if defined(ARDUINO_ARCH_ESP32)
 #include <esp_heap_caps.h>
@@ -10,7 +10,7 @@ class MessageUploader {
   enum Stage { Idle, Hash, Connect, Header, Body, Response, Backoff, Success, Failure };
   Stage stage=Idle;
   File file;
-  DeviceTransport transport;
+  DeviceTransport& transport;
   uint8_t (&chunk)[2048];
   char (&response)[4096];
   char header[768]{},recipient[65]{},membership[37]{};
@@ -94,14 +94,15 @@ class MessageUploader {
     } else if (!n) retry(now,"No send receipt");
   }
 public:
-  explicit MessageUploader(am1message::TransferBuffers& buffers):chunk(buffers.chunk),response(buffers.response){}
-  ~MessageUploader(){ close(); }
+  explicit MessageUploader(LinkScheduler& link):transport(link.transport),chunk(link.buffers.chunk),response(link.buffers.response){}
+  ~MessageUploader() { if (busy()) close(); }
   bool busy() const { return stage>=Hash && stage<=Backoff; }
   bool waitingToRetry() const { return stage==Backoff; }
   bool finished() const { return stage==Success || stage==Failure; }
   bool delivered() const { return stage==Success; }
   bool unauthorized() const { return status==401; }
   const char* error() const { return failure; }
+  void notifyFailure(am1::Experience& device,uint32_t now) const { device.notify(error(),now); }
   bool groupUpload() const { return membership[0]!=0; }
   int contact() const { return message.contact; }
   int id() const { return message.id; }

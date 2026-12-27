@@ -8,6 +8,8 @@ struct GroupEntry {
   bool active=false,canSend=false,muted=false,pending=false;
 };
 
+enum class GroupSync { Unknown, Synced, Unsupported };
+
 class GroupBook {
 public:
   static constexpr int capacity=128;
@@ -108,10 +110,12 @@ public:
   int count=0;
   uint64_t revision=0;
   uint32_t generation=0;
-  bool ready=false,available=false,full=false;
+  GroupSync sync=GroupSync::Unknown;
+  bool ready=false,full=false;
+  bool available() const { return sync==GroupSync::Synced; }
   bool begin(const char* uuid) {
     staging.close(); activate(0,{});
-    available=ready=full=false;
+    sync=GroupSync::Unknown; ready=full=false;
     if (!validUUID(uuid)) return false;
     strcpy(owner,uuid);
     Index a,b;
@@ -197,7 +201,7 @@ public:
   bool finishSnapshot(am1::Experience& device,uint32_t now) {
     if (generation!=baseGeneration || !staging || !publish()) return false;
     if (conflict) device.notify("Group mute updated",now);
-    available=true;
+    sync=GroupSync::Synced;
     return true;
   }
   void discard() { staging.close(); }

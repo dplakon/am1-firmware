@@ -1,4 +1,5 @@
 #include <CapturedSerial.h>
+#include "../../AppHTTP.h"
 #include "../../MessageReceiver.h"
 #include "../../MessageUploader.h"
 #include "../../GroupService.h"
@@ -74,8 +75,8 @@ void protocol() {
 struct Sending {
   uint32_t now=100;
   am1::Message draft;
-  am1message::TransferBuffers buffers{};
-  MessageUploader uploader{buffers};
+  LinkScheduler link;
+  MessageUploader uploader{link};
   Sending() {
     SD.files.clear(); scripted::requests.clear();
     draft.id=100; strcpy(draft.path,"/am1-box/rec-00000100.wav");
@@ -207,8 +208,8 @@ struct Receiving {
   am1::Experience device;
   ContactBook contacts;
   Storage storage;
-  am1message::TransferBuffers buffers{};
-  MessageReceiver inbox{buffers};
+  LinkScheduler link;
+  MessageReceiver inbox{link};
   uint32_t now=1000;
   char path[64];
   Receiving() {
@@ -240,7 +241,7 @@ void saveAndAck() {
   b.exchange(""); assertRequest(scripted::requests.back(),"POST","/"+key+"/ack");
   // Power loss after the server received the ACK request but before its reply.
   assert(b.storage.begin(b.device)); b.contacts.attach(b.device);
-  MessageReceiver restarted{b.buffers};
+  MessageReceiver restarted{b.link};
   SD.capacity=SD.usedBytes()+10;
   scripted::response=audio();
   for (int i=0;i<2500;++i) {
@@ -304,7 +305,7 @@ void damagedGroupIndex() {
   Receiving b;
   GroupBook groups;
   GroupHistory history;
-  GroupService service;
+  GroupService service(b.link);
   assert(groups.begin(deviceId) && history.begin(groups,b.device,b.storage));
   const string group="dddddddd-1234-4123-8123-123456789000";
   const string period="cccccccc-1234-4123-8123-123456789000";
@@ -337,40 +338,125 @@ void damagedGroupIndex() {
   assert(SD.files.at(bad)->bytes==std::vector<uint8_t>({1,2,3}));
 }
 
-void startupPolling() {
+void startupPolling(bool failFirstPoll) {
   Receiving b;
   GroupBook groups;
   GroupHistory history;
-  GroupService service;
+  GroupService service(b.link);
+  MessageUploader upload(b.link);
+  am1app::AppHTTP app(b.link);
   assert(groups.begin(deviceId) && history.begin(groups,b.device,b.storage));
-  auto tick=[&](bool connected,time_t clock){
-    const bool ready=am1app::networkReady(connected,clock);
+  bool appDue=true,ready=true,audioBusy=false;
+  uint32_t idle=2000;
+  auto tick=[&](){
     ++b.now;
-    b.inbox.service(b.now,b.device,b.storage,b.contacts,ready && !service.busy(),deviceId,secret.c_str());
-    service.service(b.now,groups,b.device,history,ready && !b.inbox.busy(),deviceId,secret.c_str());
+    const bool uploading=upload.busy();
+    upload.service(b.now);
+    auto turn=b.link.next(uploading,b.link.backgroundAllowed(ready,audioBusy,idle),
+        b.inbox.due(b.now),app.busy(),service.inExchange());
+    b.link.service(turn,[&](bool allowed){
+      b.inbox.service(b.now,b.device,b.storage,b.contacts,allowed,deviceId,secret.c_str());
+      return b.inbox.busy();
+    },[&](bool allowed){
+      if (allowed && appDue) {
+        appDue=false;
+        app.begin(am1app::Route::Snapshot,deviceId,secret.c_str(),deviceId,"","",b.now);
+      } else if (allowed) app.service(b.now);
+      if (app.finished()) app.clear();
+      return app.busy();
+    },[&](bool allowed){
+      service.service(b.now,groups,b.device,history,allowed,deviceId,secret.c_str());
+    });
+    assert(scripted::open<=1);
   };
-  tick(false,am1app::kValidClock);
-  for(int i=0;i<100;++i)tick(true,am1app::kValidClock-1);
-  assert(!b.inbox.busy() && !service.busy() && !scripted::open && scripted::requests.empty());
-  assert(!*b.inbox.error() && !*service.error());
-  // Neither poll should inherit a retry delay from the initial clock wait.
+  ready=am1app::networkReady(false,am1app::kValidClock);tick();
+  ready=am1app::networkReady(true,am1app::kValidClock-1);
+  for(int i=0;i<100;++i)tick();
+  ready=am1app::networkReady(true,am1app::kValidClock);
+  idle=1999;tick();idle=2000;
+  assert(!scripted::open && scripted::requests.empty());
+
+  if (!failFirstPoll) {
+    appDue=false;
+    scripted::response=response(204);
+    tick();
+    assert(b.inbox.busy() && !service.busy());
+    for(int i=0;i<100 && b.inbox.busy();++i)tick();
+    assert(!*b.inbox.error() && !scripted::open && scripted::requests.size()==1);
+    assertRequest(scripted::requests.back(),"GET","/next");
+    tick();
+    assert(service.busy() && scripted::open);
+    tick();tick(); // Partial request, including a credential in the workspace.
+    idle=0;tick();
+    assert(!service.busy() && !scripted::open && groups.sync==GroupSync::Unknown);
+    for(char c:b.link.buffers.response)assert(!c);
+    return;
+  }
+
+  am1::Message draft;
+  draft.id=100;strcpy(draft.path,"/am1-box/rec-00000100.wav");
+  auto bytes=wav();
+  assert(SD.open(draft.path,FILE_WRITE).write(reinterpret_cast<const uint8_t*>(bytes.data()),bytes.size())==bytes.size());
+  assert(upload.beginGroup(draft,deviceId,secret.c_str(),deviceId,deviceId,b.now));
+  scripted::response=response(403);
+  for(int i=0;i<2500 && upload.busy();++i)tick();
+  assert(upload.finished() && !upload.delivered() && appDue && !b.inbox.busy());
+  assert(scripted::requests.size()==1 && scripted::requests.back().find("POST /api/device/box/groups/send ")==0);
+  upload.notifyFailure(b.device,b.now);
+  assert(string(b.device.notice)=="Could not deliver");
+
+  tick();assert(b.inbox.busy() && scripted::open && appDue);
+  audioBusy=true;tick();audioBusy=false;
+  assert(!scripted::open && !service.busy());
+  // Cancellation does not qualify as a completed inbox exchange. App work
+  // can still run while the direct poll is waiting to retry.
   scripted::response=response(204);
-  tick(true,am1app::kValidClock);
-  assert(b.inbox.busy() && !service.busy());
-  for(int i=0;i<100 && b.inbox.busy();++i)tick(true,am1app::kValidClock);
-  assert(!*b.inbox.error() && service.busy());
-  scripted::response=response(200,R"({"revision":1,"offset":0,"more":false,"groups":[]})");
-  for(int i=0;i<100 && service.busy();++i)tick(true,am1app::kValidClock);
-  assert(!*service.error() && !service.busy() && groups.revision==1);
-  assert(scripted::requests.size()==2 && !scripted::open);
-  // Real handshake failures after time sync still report both endpoints.
-  b.now+=30000;
+  for(int i=0;i<100;++i)tick();
+  assert(!appDue && scripted::requests.size()==3 && !scripted::open);
+  assert(scripted::requests.back().find("GET /api/device/box/config-snapshot ")==0);
+  assert(!service.busy() && groups.sync==GroupSync::Unknown);
+  b.now+=am1message::pollInterval;
   scripted::failConnect=true;
-  for(int i=0;i<5;++i)tick(true,am1app::kValidClock);
-  scripted::failConnect=false;
+  tick();tick();
+  assert(!b.inbox.busy() && !service.busy() && !scripted::open);
   assert(Serial.lines.find("[INBOX] stage=connect")!=string::npos);
-  assert(Serial.lines.find("[GROUP] stage=connect")!=string::npos);
-  assert(!scripted::open);
+  tick();assert(service.busy() && scripted::open);
+  tick();scripted::failConnect=false;
+  assert(Serial.lines.find("[GROUP] stage=connect clock=ready")!=string::npos);
+  assert(string(b.device.notice)=="Could not deliver" && !scripted::open);
+  assert(groups.sync==GroupSync::Unknown && string(service.error())=="Group link failed");
+  for(char c:b.link.buffers.response)assert(!c);
+  auto count=scripted::requests.size();
+  b.now+=am1message::pollInterval-2;tick();
+  assert(scripted::requests.size()==count && !service.busy());
+  b.now+=5000;
+  tick();assert(b.inbox.busy());
+  for(int i=0;i<100 && b.inbox.busy();++i)tick();
+  assert(!service.busy() && !scripted::open && !*b.inbox.error());
+  scripted::response=response(200,R"({"revision":1,"offset":0,"more":false,"groups":[]})");
+  for(int i=0;i<100;++i)tick();
+  assert(!*service.error() && !service.busy() && groups.sync==GroupSync::Synced);
+  assert(scripted::requests.size()==count+2 && !scripted::open);
+}
+
+void groupResponseBounds() {
+  for(size_t length:{4096u,4097u,8192u,8193u}) {
+    Receiving b;
+    GroupBook groups;
+    GroupHistory history;
+    GroupService service(b.link);
+    assert(groups.begin(deviceId) && history.begin(groups,b.device,b.storage));
+    string json=R"({"revision":1,"offset":0,"more":false,"groups":[]})";
+    json.insert(1,length-json.size(),' ');
+    auto wire=response(200,json,"X-Pad: \r\n");
+    wire.insert(wire.find("X-Pad: ")+7,4096-(wire.size()-json.size()),'x');
+    scripted::response=wire;
+    for(int i=0;i<300 && scripted::requests.empty();++i)
+      service.service(++b.now,groups,b.device,history,true,deviceId,secret.c_str());
+    assert(!scripted::open && scripted::requests.size()==1);
+    assert((groups.sync==GroupSync::Synced)==(length<=8192));
+    assert(bool(*service.error())==(length>8192));
+  }
 }
 void pollErrors() {
   Receiving b; b.exchange(response(404));
@@ -382,7 +468,7 @@ void pollErrors() {
 }
 int main() {
   damagedGroupIndex(); damagedDirectIndex();
-  protocol(); uploadRecovery(); sendResults(); saveAndAck(); deletedReplay(); rejectBeforeAck(); startupPolling(); pollErrors();
+  protocol(); uploadRecovery(); sendResults(); saveAndAck(); deletedReplay(); rejectBeforeAck(); startupPolling(false); startupPolling(true); groupResponseBounds(); pollErrors();
   assert(Serial.lines.find(secret)==string::npos && Serial.lines.find(deviceId)==string::npos
       && Serial.lines.find(owner)==string::npos);
   std::cout<<"Device message requests, receipts, errors, retry pacing, SD faults and reboot replay passed\n";

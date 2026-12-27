@@ -204,7 +204,7 @@ public:
   }
   // Availability changes send permission without invalidating saved cards.
   bool stale()const{return !index.ready || !complete || version!=book->generation;}
-  bool changed()const{return home && (stale() || available!=book->available);}
+  bool changed()const{return home && (stale() || available!=book->available());}
   bool matches(const GroupEntry& e)const{
     if(!focus || changed() || !home->selected.group() || strcmp(home->groupId,e.groupId))return false;
     const auto current=book->get(home->selected.slot);
@@ -213,7 +213,7 @@ public:
   bool refresh(bool force=false){
     if(!home || (!force && !changed()))return true;
     if(!force && !stale()){
-      available=book->available;
+      available=book->available();
       updateCounts();
       return true;
     }
@@ -223,7 +223,7 @@ public:
       home->notify("Group read failed",millis());
       return false;
     }
-    version=book->generation;available=book->available;complete=true;
+    version=book->generation;available=book->available();complete=true;
     updateCounts();
     return true;
   }
@@ -247,7 +247,7 @@ public:
   am1::ThreadInfo info(am1::ThreadRef ref)const override{
     if(ref.slot>=slots())return {ref,"",false,false,false};
     const auto& item=itemAt(ref.slot).view;
-    return {ref,item.name,item.active,item.active && book->available && item.canSend,item.muted};
+    return {ref,item.name,item.active,item.active && book->available() && item.canSend,item.muted};
   }
   am1::Notifications notifications(int index)const override{
     const auto& s=itemAt(index).summary;
@@ -334,7 +334,7 @@ public:
     if(home->onDial({am1::ThreadKind::Group,uint8_t(slot)}) && eligibleForPlayback(e,r))home->lightStart=millis();
     if(home->view==am1::History && home->selected.group() && home->selected.slot==slot && rows)++home->historyRow;
     if(stale())return refresh(true);
-    available=book->available;
+    available=book->available();
     include(itemAt(slot),e,r,index.slots-1);
     updateCounts();
     return true;

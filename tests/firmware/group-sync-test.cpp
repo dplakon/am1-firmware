@@ -32,13 +32,13 @@ int main() {
   string first;
   for (int i=0;i<8;++i) first+=(i?",":"")+row(i,200+i);
   assert(parse(page(1,0,true,first)));
-  assert(book.count==0);
+  assert(book.count==0 && book.sync==GroupSync::Unknown);
   assert(!parse(page(2,8,false,row(8,208))));
-  assert(book.count==0);
+  assert(book.count==0 && book.sync==GroupSync::Unknown);
   snapshot={};
   assert(parse(page(2,0,true,first)));
   assert(parse(page(2,8,false,row(8,208))));
-  assert(book.count==9 && book.find(identity(8).c_str())==8);
+  assert(book.sync==GroupSync::Synced && book.count==9 && book.find(identity(8).c_str())==8);
   assert(book.toggle(8,device));
   string key=book.get(8)->key;
   snapshot={};

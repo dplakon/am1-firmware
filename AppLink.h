@@ -365,8 +365,8 @@ class AppLink {
     http.clear();
   }
 public:
-  explicit AppLink(const am1::FirmwareUpdateRecord& update, TrialObserver observer = nullptr, ApplyContacts apply = nullptr)
-    : firmwareUpdate(update), observeTrial(observer), applyContacts(apply) {}
+  explicit AppLink(LinkScheduler& link,const am1::FirmwareUpdateRecord& update, TrialObserver observer = nullptr, ApplyContacts apply = nullptr)
+    : http(link), firmwareUpdate(update), observeTrial(observer), applyContacts(apply) {}
   void begin(const char* hardware,const char* identity,bool storageReady) {
     resetCheckIn();
     uuid=identity;

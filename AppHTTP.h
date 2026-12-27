@@ -1,6 +1,6 @@
 #pragma once
 #include "AppProtocol.h"
-#include "DeviceTransport.h"
+#include "LinkScheduler.h"
 #include <strings.h>
 
 namespace am1app {
@@ -29,10 +29,11 @@ struct Reply {
 };
 
 class AppHTTP {
-  DeviceTransport tls;
+  DeviceTransport& tls;
   enum class Stage { Idle, Connect, Write, Headers, Body, Finished } stage=Stage::Idle;
   Route route=Route::Code;
-  char request[1024]{}, headers[2048]{}, body[kSnapshotBytes+1]{};
+  char request[1024]{}, headers[2048]{};
+  char (&body)[kSnapshotBytes+1];
   size_t sent=0, requestSize=0, usedHeaders=0, received=0;
   uint64_t length=0;
   bool hasLength=false;
@@ -116,7 +117,7 @@ class AppHTTP {
     if (stage==Stage::Body && (reply.status==204 || (hasLength && received==length))) finish();
   }
 public:
-  AppHTTP()=default;
+  explicit AppHTTP(LinkScheduler& link):tls(link.transport),body(link.snapshot) {}
   AppHTTP(const AppHTTP&)=delete;
   AppHTTP& operator=(const AppHTTP&)=delete;
   Reply reply;

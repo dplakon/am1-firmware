@@ -52,13 +52,13 @@ bool usbReady=false,usbMode=false;
 ContactsUI ui(canvas);
 WiFiSettings wifi;
 WiFiUI wifiUI(canvas);
-am1message::TransferBuffers messageBuffers;
-MessageUploader uploader(messageBuffers);
-MessageReceiver inbox(messageBuffers);
+LinkScheduler links;
+MessageUploader uploader(links);
+MessageReceiver inbox(links);
 GroupBook groups;
 GroupHistory groupHistory;
 GroupControls groupControls(groups,groupHistory,device);
-GroupService groupService;
+GroupService groupService(links);
 ContactBook contacts,screenBook;
 ContactSettingsUI contactUI(canvas);
 int contactRow=0,screenContactRow=0;
@@ -68,7 +68,7 @@ am1::FirmwareTrialRuntime firmwareTrial;
 am1firmware::FirmwareInstallDevice firmwareFlash;
 am1firmware::DeviceFirmwareUpdater firmwareUpdater(firmwareTrial.updates, firmwareFlash, am1firmware::runningFirmware());
 bool applyContacts(const am1app::Allowlist& list);
-am1app::AppLink appLink(firmwareTrial.updates.record(),serviceFirmwareTrial,applyContacts);
+am1app::AppLink appLink(links,firmwareTrial.updates.record(),serviceFirmwareTrial,applyContacts);
 am1app::AppLinkUI appLinkUI(canvas);
 am1app::Frame screenLink; bool showLink=false;
 am1::Draft previousDraft;
@@ -315,8 +315,10 @@ void dialPressAction(uint32_t now){
     if(!player.cardOK || !storage.ready){device.notify("SD unavailable",now);return;}
     if(!contacts.ready){device.notify("Contacts unavailable",now);return;}
     if(appLink.checkingLink()){device.notify("Checking app link",now);return;}
-    if(WiFi.status()!=WL_CONNECTED){device.notify("Connect Wi-Fi first",now);return;}
-    if(time(nullptr)<am1app::kValidClock){device.notify("Syncing clock",now);return;}
+    const bool connected=WiFi.status()==WL_CONNECTED;
+    if(!am1app::networkReady(connected,time(nullptr))){
+      device.notify(connected?"Syncing clock":"Connect Wi-Fi first",now);return;
+    }
     if(!device.canSend()){device.notify(device.selected.group()?"Group unavailable":"Could not deliver",now);return;}
     const auto group=device.selected.group()?groups.get(device.selected.slot):nullptr;
     if(device.selected.group() && (!group || !groupHistory.matches(*group))){device.notify("Group unavailable",now);return;}
@@ -327,7 +329,7 @@ void dialPressAction(uint32_t now){
         group->groupId,group->membershipId,millis()):
         uploader.begin(device.draft()->message,identity.uuid,appLink.messageCredential(),contacts.items[device.selected.slot].userId,millis());
     if(!started){
-      device.notify(uploader.error(),millis());uploader.reset();return;
+      uploader.notifyFailure(device,millis());uploader.reset();return;
     }
     device.sending=true;device.sendPercent=0;device.sendPhase=uploader.phase();device.wake(millis());
   }
@@ -406,7 +408,7 @@ void serviceUpload(uint32_t now){
       storage.space(device);
     }else device.notify(storage.error[0]?storage.error:"Queued; draft kept",millis());
     Serial.println("Message queued");
-  }else{if(uploader.unauthorized())appLink.checkMessageCredential();device.notify(uploader.error(),now);Serial.println(uploader.error());}
+  }else{if(uploader.unauthorized())appLink.checkMessageCredential();uploader.notifyFailure(device,now);Serial.println(uploader.error());}
   uploader.reset();
 }
 void printReceiver(){
@@ -692,9 +694,9 @@ void loop(){
       firmwareTrial.mustFinishCapture(esp_timer_get_time()/1000)))finishCapture();
   digitalWrite(board::led,device.light(millis())?HIGH:LOW);
   if(!device.recording() && !alertSound.active() && !pendingControl.input)player.service(device);
+  const bool uploading=uploader.busy();
   serviceUpload(millis());
   bool audioBusy=device.recording() || device.playback==am1::Playing || alertSound.active() || pendingControl.input;
-  bool backgroundQuiet=millis()-device.lastInteraction>=2000;
   const time_t wallTime=time(nullptr);
   const bool connected=WiFi.status()==WL_CONNECTED;
   const bool online=am1app::networkReady(connected,wallTime);
@@ -702,14 +704,24 @@ void loop(){
   if(connected && !online && !waitingForClock)Serial.println("[NET] waiting for clock");
   if(online && waitingForClock)Serial.println("[NET] clock ready");
   waitingForClock=connected && !online;
-  bool networkAllowed=backgroundQuiet && online && !audioBusy && !uploader.busy()
-      && device.view!=am1::WiFiSettings && !device.confirmingDeletion();
-  inbox.service(millis(),device,storage,contacts,networkAllowed && !groupService.busy() && !firmwareUpdater.ownsConnection() && !appLink.busy() && contacts.ready
-      && appLink.messageAllowlist(),identity.uuid,appLink.messageCredential());
-  if(inbox.takeCredentialCheck())appLink.checkMessageCredential();
-  bool appAllowed=networkAllowed && !recorder.active() && !inbox.busy() && !groupService.busy();
+  const uint32_t linkNow=millis();
+  const bool networkAllowed=LinkScheduler::backgroundAllowed(online,audioBusy || recorder.active(),linkNow-device.lastInteraction)
+      && !uploader.busy() && device.view!=am1::WiFiSettings && !device.confirmingDeletion();
   const bool linkedBefore=appLink.operational();
-  if (!firmwareUpdater.ownsConnection()) appLink.service(millis(),wallTime,appAllowed,player.cardOK,storage.ready);
+  const bool inboxReady=storage.ready && contacts.ready && appLink.messageAllowlist() && *appLink.messageCredential();
+  const auto turn=links.next(uploading,networkAllowed && !firmwareUpdater.ownsConnection(),
+      inboxReady && inbox.due(linkNow),appLink.busy(),groupService.inExchange());
+  links.service(turn,[&](bool allowed){
+    inbox.service(linkNow,device,storage,contacts,allowed,identity.uuid,appLink.messageCredential());
+    if(inbox.takeCredentialCheck())appLink.checkMessageCredential();
+    return inbox.busy();
+  },[&](bool allowed){
+    if(!firmwareUpdater.ownsConnection())appLink.service(linkNow,wallTime,allowed,player.cardOK,storage.ready);
+    return appLink.busy();
+  },[&](bool allowed){
+    groupService.service(linkNow,groups,device,groupHistory,allowed && storage.ready && appLink.operational(),
+        identity.uuid,appLink.messageCredential());
+  });
   static bool checkingLink=false;
   if(checkingLink!=appLink.checkingLink()){
     checkingLink=appLink.checkingLink();
@@ -729,9 +741,6 @@ void loop(){
     displayRow=240;
   }
   if(groups.ready && storage.ready && appLink.operational()){
-    groupService.service(millis(),groups,device,groupHistory,
-        networkAllowed && !appLink.busy() && !inbox.busy() && !firmwareUpdater.ownsConnection(),
-        identity.uuid,appLink.messageCredential());
     // A directory-level I/O failure can still prevent a complete scan.
     static bool retryHistory=false;
     static uint32_t failedAt=0;
@@ -742,11 +751,6 @@ void loop(){
         device.notify("Group read failed",failedAt);
       }
       groupControls.menuLabel();
-    }
-    static const char* priorError="";
-    if(strcmp(priorError,groupService.error())){
-      priorError=groupService.error();
-      if(*priorError)device.notify(priorError,millis());
     }
   }
   static const char* lastReceiveError="";

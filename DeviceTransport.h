@@ -13,7 +13,8 @@
 class DeviceTransport {
   esp_tls_t* tls=nullptr;
   esp_tls_cfg_t config={};
-  char host[128]={};int port=443;
+  // Keep the shared workspace in zero-initialized RAM. begin validates port 443.
+  char host[128]={};int port=0;
   int lastIO=0;
   int result(ssize_t n){
     lastIO=int(n);
@@ -21,6 +22,9 @@ class DeviceTransport {
     if(n<0)errno=EIO;return int(n);
   }
 public:
+  DeviceTransport()=default;
+  DeviceTransport(const DeviceTransport&)=delete;
+  DeviceTransport& operator=(const DeviceTransport&)=delete;
   int lastResult() const {return lastIO;}
   static bool waiting(){return errno==EAGAIN || errno==EWOULDBLOCK || errno==EINPROGRESS;}
   ~DeviceTransport(){close();}

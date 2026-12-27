@@ -1,8 +1,6 @@
 #pragma once
-#include "DeviceTransport.h"
+#include "LinkScheduler.h"
 #include "GroupProtocol.h"
-#include <memory>
-#include <new>
 
 // One non-blocking exchange at a time. A snapshot must finish before polling.
 // No group data enters the direct receiver, including on a downgraded server.
@@ -10,7 +8,7 @@ class GroupService {
   enum Action { Config, Mute, Poll, Confirm, Ack };
   enum Phase { Idle, Start, Connect, Write, Header, Body, Verify };
   static constexpr const char* temporary="/am1-box/group.part";
-  DeviceTransport socket;
+  DeviceTransport& socket;
   File file;
   Phase phase=Idle;
   Action action=Config;
@@ -23,21 +21,25 @@ class GroupService {
   bool ackPending=false,staged=false;
   const char* failure="";
   // Reuse the same bounded workspace for request, headers, JSON and SD verification.
-  std::unique_ptr<char[]> buffer;
-  uint8_t wav[44]{},bytes[768]{};
+  char (&buffer)[4096];
+  uint8_t (&bytes)[2048];
+  char (&largePage)[am1app::kSnapshotBytes+1];
+  uint8_t wav[44]{};
   size_t filled=0,sent=0;
 
   void close() {
-    socket.close(); file.close();
-    if (buffer && (phase==Write || phase==Connect || phase==Start)) {
-      volatile char* p=buffer.get();
-      for (size_t i=0;i<1024;++i) p[i]=0;
-    }
+    if (inExchange()) socket.close();
+    file.close();
+    if (phase==Write || phase==Connect) am1app::clearSensitiveBuffer(buffer);
   }
   void schedule(Action next) {
     close(); action=next; phase=Start;
   }
-  void finish(uint32_t now,const char* reason="",uint32_t minimum=am1message::pollInterval) {
+  void finish(uint32_t now,const char* reason="",uint32_t minimum=am1message::pollInterval,const char* step="reply") {
+    if (*reason) {
+      socket.logFailure(Serial,"GROUP",step);
+      Serial.printf("[GROUP] reason=%s\n",reason);
+    }
     suspend(); failure=reason; last=now;
     if (*reason) {
       if (failures<16) ++failures;
@@ -45,12 +47,9 @@ class GroupService {
     } else { failures=0; delayMs=minimum; }
   }
   void linkFailure(uint32_t now,const char* step,const char* reason) {
-    socket.logFailure(Serial,"GROUP",step);
-    finish(now,reason);
+    finish(now,reason,am1message::pollInterval,step);
   }
   void start(GroupBook& groups,uint32_t now,const char* uuid,const char* secret) {
-    if (!buffer) buffer.reset(new(std::nothrow) char[8193]);
-    if (!buffer) { linkFailure(now,"buffer","Group memory full"); return; }
     const char* names[]={"config","mute","next","confirm","ack"};
     char fields[320]{};
     if (action==Config && snapshot.offset) {
@@ -69,14 +68,15 @@ class GroupService {
       snprintf(fields,sizeof(fields),"X-AM1-Delivery: %s\r\nX-AM1-Membership: %s\r\n"
                "X-AM1-Revision: %" PRIu64 "\r\n",delivery.id,delivery.membership,groups.revision);
     }
-    int n=snprintf(buffer.get(),1024,"%s /api/device/box/groups/%s HTTP/1.1\r\nHost: %s\r\n"
+    phase=Connect; // Wipe even a partial request if formatting or TLS setup fails.
+    int n=snprintf(buffer,1024,"%s /api/device/box/groups/%s HTTP/1.1\r\nHost: %s\r\n"
         "X-AM1-Device: %s\r\nAuthorization: Bearer %s\r\nX-AM1-Groups: 1\r\n%s"
         "Content-Length: 0\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n",
         action==Poll || action==Config ? "GET" : "POST",names[action],am1app::host,uuid,secret,fields);
     filled=0; sent=received=0; started=progress=now;
     if (n<=0 || n>=1024) { finish(now,"Group request error"); return; }
     if (!socket.begin(am1app::host,am1app::port)) { linkFailure(now,"setup","Group link failed"); return; }
-    filled=n; phase=Connect;
+    filled=n;
   }
   void afterConfig(GroupBook& groups,uint32_t now) {
     generation=groups.generation;
@@ -90,14 +90,14 @@ class GroupService {
     else schedule(Poll);
   }
   void afterHeader(GroupBook& groups,uint32_t now) {
-    if (!am1group::headers(buffer.get(),action==Poll,status,delivery,length)) {
+    if (!am1group::headers(buffer,action==Poll,status,delivery,length)) {
       finish(now,"Invalid group reply"); return;
     }
     if (action==Ack && (status==204 || status==404)) {
       ackPending=false; finish(now,"",1000); return;
     }
     if (action==Config && status==404) {
-      groups.available=false; finish(now,"",am1app::kDisabledMs); return;
+      groups.sync=GroupSync::Unsupported; finish(now,"",am1app::kDisabledMs); return;
     }
     if (action==Mute && (status==200 || status==409 || status==404)) {
       // Fetch the authoritative revision, including any edit made after the reply.
@@ -126,11 +126,12 @@ class GroupService {
   void body(GroupBook& groups,am1::Experience& device,const uint8_t* bytes,size_t n,uint32_t now) {
     if (n>length-received) { finish(now,"Invalid group size"); return; }
     if (action==Config) {
-      memcpy(buffer.get()+received,bytes,n);
+      char* page=length<=sizeof(buffer) ? buffer : largePage;
+      memcpy(page+received,bytes,n);
       received+=n;
       if (received==length) {
         socket.close();
-        if (!snapshot.parse({buffer.get(),buffer.get()+received},groups,device,now)) {
+        if (!snapshot.parse({page,page+received},groups,device,now)) {
           groups.discard(); finish(now,groups.full ? "Group list full" : "Group sync failed"); return;
         }
         afterConfig(groups,now);
@@ -146,8 +147,7 @@ class GroupService {
     received=0; crc=~uint32_t(0); phase=Verify;
   }
   void verify(uint32_t now) {
-    auto bytes=reinterpret_cast<uint8_t*>(buffer.get());
-    size_t n=file.read(bytes,2048);
+    size_t n=file.read(bytes,sizeof(bytes));
     if (n) {
       if (received<44) memcpy(wav+received,bytes,std::min<size_t>(n,44-received));
       crc=am1message::crcUpdate(crc,bytes,n);
@@ -161,10 +161,13 @@ class GroupService {
     schedule(Confirm);
   }
 public:
+  explicit GroupService(LinkScheduler& link)
+    :socket(link.transport),buffer(link.buffers.response),bytes(link.buffers.chunk),largePage(link.snapshot) {}
+  bool inExchange() const { return busy() && phase!=Start; }
   bool busy() const { return phase!=Idle; }
   const char* error() const { return failure; }
   void suspend() {
-    close(); phase=Idle; snapshot={}; buffer.reset();
+    close(); phase=Idle; snapshot={};
     if (staged) { SD.remove(temporary); staged=false; }
   }
   void clearAssignment() { suspend(); ackPending=false; delivery={}; last=delayMs=failures=0; failure=""; }
@@ -192,10 +195,10 @@ public:
       return;
     }
     if (phase==Write) {
-      int n=socket.write(buffer.get()+sent,filled-sent);
+      int n=socket.write(buffer+sent,filled-sent);
       if (n<0 && !DeviceTransport::waiting()) { linkFailure(now,"write","Group link lost"); return; }
       if (n>0) { sent+=n; progress=now; }
-      if (sent==filled) { memset(buffer.get(),0,filled); filled=0; phase=Header; }
+      if (sent==filled) { am1app::clearSensitiveBuffer(buffer); filled=0; phase=Header; }
       return;
     }
     if (phase==Verify) { verify(now); return; }
@@ -204,10 +207,12 @@ public:
     progress=now;
     size_t pos=0;
     while (phase==Header && pos<size_t(n)) {
-      if (!bytes[pos] || filled>=4096) { finish(now,"Group header error"); return; }
-      char* data=buffer.get();
-      data[filled++]=char(bytes[pos++]); data[filled]=0;
+      if (!bytes[pos] || filled>=sizeof(buffer)) { finish(now,"Group header error"); return; }
+      char* data=buffer;
+      data[filled++]=char(bytes[pos++]);
       if (filled<4 || memcmp(data+filled-4,"\r\n\r\n",4)) continue;
+      // Keep the final CR sentinel for headers(), replacing only the final LF.
+      data[filled-1]=0;
       if (action==Confirm && am1group::headers(data,false,status,delivery,length)) {
         if (status!=204 || pos!=size_t(n)) { finish(now,"Group changed"); return; }
         socket.close();

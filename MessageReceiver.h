@@ -1,6 +1,6 @@
 #pragma once
 #include "ContactBook.h"
-#include "DeviceTransport.h"
+#include "LinkScheduler.h"
 #include "MessageProtocol.h"
 
 class MessageReceiver {
@@ -8,7 +8,7 @@ class MessageReceiver {
   enum Stage { Idle,Connect,Request,Header,Body,Verify };
   Stage stage=Idle;
   Operation operation=Operation::Poll;
-  DeviceTransport transport;
+  DeviceTransport& transport;
   File file;
   char (&header)[4096];
   char request[512]{},path[64]{},temp[72]{};
@@ -151,8 +151,9 @@ class MessageReceiver {
     queueAck(now);
   }
 public:
-  explicit MessageReceiver(am1message::TransferBuffers& buffers):header(buffers.response),chunk(buffers.chunk){}
-  ~MessageReceiver() { close(); }
+  explicit MessageReceiver(LinkScheduler& link):transport(link.transport),header(link.buffers.response),chunk(link.buffers.chunk){}
+  ~MessageReceiver() { if (busy()) close(); }
+  bool due(uint32_t now) const { return busy() || now-lastPoll>=delayMs; }
   bool savingMessage() const { return ownsTemp || stage==Verify; }
   bool busy() const { return stage!=Idle; }
   const char* error() const { return failure; }
@@ -164,7 +165,7 @@ public:
   void service(uint32_t now,am1::Experience& device,Storage& storage,const ContactBook& book,
                bool allowed,const char* uuid,const char* secret) {
     if (!allowed || !storage.ready || !*secret) { suspend(now); return; }
-    if (stage==Idle) { if (now-lastPoll>=delayMs) start(now,uuid,secret); return; }
+    if (stage==Idle) { if (due(now)) start(now,uuid,secret); return; }
     if (now-started>am1audio::transferTimeoutMs || now-progress>20000) { linkFailure(now,"timeout","Receive timed out"); return; }
     if (stage==Connect) {
       int ready=transport.connect();

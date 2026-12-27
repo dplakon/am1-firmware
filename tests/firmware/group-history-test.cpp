@@ -71,7 +71,7 @@ void damagedHistory(bool unreadable){
   assert(std::string(box.history.sender())=="Jeanne");
   std::map<std::string,std::vector<uint8_t>> original;
   for(const auto& item:SD.files)original[item.first]=item.second->bytes;
-  box.book.available=true;
+  box.book.sync=GroupSync::Synced;
   // Availability alone no longer rescans files. Force the damage scan.
   assert(box.history.changed() && box.history.refresh(true) && !box.history.changed());
   assert(box.history.select(0) && box.history.rows==2 && box.history.unread==2);
@@ -93,7 +93,7 @@ void damagedHistory(bool unreadable){
       assert(SD.files.at(item.first)->bytes==item.second);
   Box reboot;
   assert(reboot.history.select(0) && reboot.history.rows==3 && reboot.history.row(2)->id==100);
-  reboot.book.available=true;
+  reboot.book.sync=GroupSync::Synced;
   assert(reboot.history.refresh() && reboot.history.select(0));
   reboot.home.record(10);
   char path[64];
