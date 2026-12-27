@@ -24,13 +24,7 @@ public:
    s.header("DISK > USB");s.title("Read-only USB");s.sub("Copy WAVs from am1-box",112);
    s.sub("Eject on computer before Done",154);s.footer("DONE","","");return;
   }
-  if(d.groupMenu()){
-   s.header(d.view==GroupSettings?"SETTINGS > GROUPS":"GROUP HISTORY");
-   s.title(d.groupName);s.sub(d.view==GroupSettings?(d.muted?"Muted":"Audible"):"Read only",112);
-   s.text(d.groupId,16,152,1,ScreenStyle::muted,38);
-   snprintf(b,sizeof(b),"Group %d",d.groupRow+1);s.text(b,16,173,2);
-   s.footer(d.view==GroupSettings?"TOGGLE":"OPEN","BACK","");
-  }else if(d.view==DiskMenu){
+  if(d.view==DiskMenu){
    s.header("SETTINGS > DISK");s.choice("Mount USB",64,d.diskItem==0);s.choice("Clear history",100,d.diskItem==1);s.choice("Erase & set up again",136,d.diskItem==2);s.choice("Back",172,d.diskItem==3);s.footer("SEL","BACK","");
   }else if(d.confirmingDeletion()){
    s.title(d.view==ClearConfirm?"Clear history?":"Delete message?");
@@ -38,7 +32,7 @@ public:
    s.text("Unsent drafts are kept",16,176,2,ScreenStyle::muted);
    s.footer("SEL","BACK","");
   }else if(d.view==SettingsMenu){
-   const char* names[]={"Volume","Wi-Fi","Disk","Contacts","AM-1 app"};s.title(d.settingsItem<5?names[d.settingsItem]:d.settingsItem==d.lastSetting()?"Back":d.muteSetting()?"Groups":"Group history");
+   s.title(d.settings[d.settingsItem].label);
    if(d.settingsItem==0){snprintf(b,sizeof(b),"%d%%",d.volumePercent);s.sub(b);}
    if(d.settingsItem==1)s.sub(network);
    if(d.settingsItem==3)s.sub("Managed in AM-1 app");
@@ -46,6 +40,13 @@ public:
    s.footer("OPEN","BACK","");
   }else if(d.view==VolumeEdit){
    s.header("SETTINGS > VOLUME");snprintf(b,sizeof(b),"%d%%",d.volumePercent);s.text(b,16,56,5);s.bar(d.volumePercent,123);s.sub("Turn to adjust",148);s.footer("DONE","BACK","");
+  }else if(d.view==History && d.onMuteRow()){
+   s.header("HISTORY");
+   s.title(d.muteLabel());
+   s.sub(d.selectedName(),100);
+   s.text(d.groupId,16,146,1,ScreenStyle::muted,38);
+   snprintf(b,sizeof(b),"%d messages",d.selectedCount());s.text(b,16,168,2,ScreenStyle::muted);
+   s.footer("TOGGLE","BACK","");
   }else if(d.view==History){
    int total=d.selectedCount();auto item=d.selectedRow(d.historyRow);
    const char* name=d.selectedName();char contact[12]={};

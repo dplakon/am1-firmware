@@ -42,7 +42,7 @@ int main(int argc,char** argv){
   for(int i=0;i<24;i++){am1::Message v;v.id=i;v.duration=20000;v.outgoing=i%2;d.append(v);}
   d.view=am1::Contacts;compare(contacts);
   d.view=am1::History;for(int i=0;i<24;i++){d.historyRow=i;compare(contacts);}
-  d.view=am1::SettingsMenu;for(int i=0;i<4;i++){d.settingsItem=i;compare(contacts);}
+  d.view=am1::SettingsMenu;for(int i=0;i<=d.lastSetting();i++){d.settingsItem=i;compare(contacts);}
   d.sleep();compare(contacts);
   // Empty sleep animation uses frozen time and band clipping. Check several
   // poses, the loop seam and millis rollover against a full-frame reference.

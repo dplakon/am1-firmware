@@ -202,8 +202,8 @@ Date labels show local queue acceptance time for sent messages and local receipt
 | `ContactsUI.h`, `WiFiUI.h`, `ScreenStyle.h` | Screens, typography, controls and short status headers |
 | `SmoothFont.h`, `SmoothFontData.h`, `tools/fonts/` | Native-size antialiased font renderer, flash atlas, source font, license and generator |
 | `GroupBook.h`, `GroupProtocol.h`, `GroupService.h` | Group snapshots, offline mute, streaming delivery, confirmation and ACK |
-| `GroupHistory.h`, `GroupControls.h` | Group recordings, archive access, playback eligibility and Settings controls |
-| `ContactBook.h`, `ContactSettingsUI.h` | Stable user slots for the Allowlist, draft and history navigation |
+| `GroupHistory.h` | Group recordings, playback eligibility and mute updates |
+| `ContactBook.h`, `ContactSettingsUI.h` | Stable Allowlist slots and the shared Contacts and Groups list |
 | `IdleShapes.h` | Procedurally shaded campaign shapes for the empty sleep screen; no image assets or extra framebuffer |
 | `DisplayCanvas.h` | Eight-row RGB565 rendering buffer, 5,120 bytes |
 | `Catalog.h` | Shared append, checkpoint, record cache and receipt operations |
@@ -426,9 +426,9 @@ A direct poll returning 204 leaves the history untouched. On a 200 the Box match
 
 ### Household groups
 
-Create groups and change membership in the Config App. The dial lists active contacts, then saved active groups in slot order, then Settings. Saved groups stay playable at boot, offline and after a group configuration 404. Until the server confirms sending is available, recording and sending to those groups are paused. A group does not grant private sending rights. Click the dial to open history and choose a message manually. Settings → Group history retains read-only conversations, including solo groups and groups you left. The shared group name and the sender label come from the server for this household.
+Create groups and change membership in the Config App. The dial lists active contacts, then saved active groups in slot order, then Settings. Saved groups stay playable at boot, offline and after a group configuration 404. Until the server confirms sending is available, recording and sending to those groups are paused. A group does not grant private sending rights. Click the dial to open history and choose a message manually. The shared group name and the sender label come from the server for this household.
 
-In Settings → Groups, turn to an active group and press the dial to toggle Audible or Muted. Press Record to go back. Muting suppresses outstanding unread messages and muted arrivals from lights, reminders, global counts and autoplay. They stay unread in that group. Unmuting leaves the suppression cutoff in place. The Box saves the desired setting and its membership, revision and retry key on the card. It synchronizes before polling group audio. A newer server edit wins a conflict and a new membership discards the previous edit.
+In Settings → Groups, press the dial to open a conversation. Muted groups show “Muted”. Active groups start on “Mute group” or “Unmute group”. Press the dial to toggle it, or turn to browse messages newest first. Groups you left show ~ and open directly on saved messages. Press Play to listen or press the dial on a message to confirm deletion. Record returns to the list. Muting suppresses outstanding unread messages and muted arrivals from lights, reminders, global counts and autoplay. They stay unread in that group. Unmuting leaves the suppression cutoff in place. The Box saves the desired setting and its membership, revision and retry key on the card. It synchronizes before polling group audio. A newer server edit wins a conflict and a new membership discards the previous edit.
 
 **2026-12-15 storage and transport decision.** Keep direct slots and files unchanged. Revision 1 requests use `X-AM1-Groups: 1` under `/api/device/box/groups/`. Config pages hold at most eight groups and 8,192 JSON bytes. Group names fit 64 UTF-8 bytes and incoming sender labels fit 96 bytes. Each group uses one stable slot regardless of member count. The paired archive supports 128 distinct group IDs including archives. A full index logs a group sync failure and retains the last verified generation. No slots are recycled. The Box checks each 193-byte record and 60-byte index header before replacing a generation. Interrupted writes leave the prior index readable. Direct contacts still have their own 16 slots.
 

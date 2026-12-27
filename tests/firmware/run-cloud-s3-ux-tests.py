@@ -32,7 +32,7 @@ with tempfile.TemporaryDirectory() as tmp:
   if name=='usb-drive-test':cmd+=['-I',str(tests/'usb-support')]
   for inc in [tests/'cloud-support',tests/'v2-support',tests/'v2-gfx-support',gfx]:cmd+=['-I',str(inc)]
   cmd += [str(source)]
-  if 'display' in name or name=='app-link-test':cmd += [str(gfx/'Adafruit_GFX.cpp')]
+  if 'display' in name or name in ('app-link-test','group-history-test'):cmd += [str(gfx/'Adafruit_GFX.cpp')]
   arguments = []
   if name in ('server-wire-test','group-wire-test'):arguments=[str(args.wire_examples)]
   if name in ('firmware-signature-test','firmware-updater-test','group-wire-test'):
