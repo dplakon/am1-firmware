@@ -931,11 +931,11 @@ void appLinkScreen(const char* preview) {
   assert(home.finishRecording(1000,"test.wav",19000) && !showAppLinkFrame(home,false,28000));
   home.play(30000); assert(!showAppLinkFrame(home,false,40000));
   home.browse(1,41000); assert(!showAppLinkFrame(home,false,41000)); // Settings tile is usable immediately.
-  home.click(41001); home.browse(4,41002); home.click(41003);
+  home.click(41001); home.browse(5,41002); home.click(41003);
   assert(home.view==am1::AppLinkSettings && showAppLinkFrame(home,true,41003));
   home.click(41004); assert(home.view==am1::SettingsMenu);
   home.click(41005); home.record(41006); assert(home.view==am1::SettingsMenu);
-  home.browse(-3,41007); home.click(41008);
+  home.browse(-4,41007); home.click(41008);
   assert(home.view==am1::WiFiSettings && !showAppLinkFrame(home,false,60000));
 }
 

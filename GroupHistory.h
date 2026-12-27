@@ -2,7 +2,7 @@
 #include "GroupCatalog.h"
 #include <memory>
 
-class GroupHistory : public am1::GroupInbox {
+class GroupHistory : public am1::ThreadDirectory {
   GroupBook* book=nullptr;
   Storage* card=nullptr;
   am1::Experience* home=nullptr;
@@ -229,17 +229,15 @@ public:
   }
 private:
   void updateCounts(){
-    total=active=archives=0;
+    total=0;
     for(int i=0;i<book->count;++i){
       auto& item=itemAt(i);
-      if(item.view.active)++active;
-      if(!canSend(i))++archives;
       const auto& s=item.summary;
       total+=s.visible;
       if(home->selected.group() && home->selected.slot==i)describe(item);
     }
     if(home->view==am1::Contacts && home->isContact() && !home->onDial(home->selected))home->selectFirst();
-    home->settingsItem=std::min(home->settingsItem,home->lastSetting());
+    if(home->onMuteRow() && !home->onDial(home->selected))home->historyRow=0;
     home->lightCount=home->unread();
   }
 public:
@@ -253,8 +251,8 @@ public:
     const auto& s=itemAt(index).summary;
     return {s.eligible,s.last};
   }
-  bool canSend(int index)const{
-    return index>=0 && index<slots() && info({am1::ThreadKind::Group,uint8_t(index)}).canSend;
+  bool toggleMute(int slot)override{
+    return book->toggle(slot,*home) && refresh();
   }
   bool select(int index)override{
     if(index<0 || index>=slots())return false;
@@ -332,7 +330,7 @@ public:
     if(!saveAudio(stagedPath,m.path))return false;
     if(!index.append(r,slot))return false;
     if(home->onDial({am1::ThreadKind::Group,uint8_t(slot)}) && eligibleForPlayback(e,r))home->lightStart=millis();
-    if(home->view==am1::History && home->selected.group() && home->selected.slot==slot && rows)++home->historyRow;
+    if(home->view==am1::History && home->selected.group() && home->selected.slot==slot && rows && !home->onMuteRow())++home->historyRow;
     if(stale())return refresh(true);
     available=book->available();
     include(itemAt(slot),e,r,index.slots-1);
@@ -351,13 +349,20 @@ public:
       if(!index.markDeleted(m.path)){ok=false;break;}
     }
     home->stop();
-    bool refreshed=refresh(true);home->historyRow=std::max(0,std::min(home->historyRow,rows-1));
+    bool refreshed=refresh(true);
+    home->historyRow=std::max(home->firstHistoryRow(),std::min(home->historyRow,rows-1));
     return refreshed && ok;
   }
   const char* sender()const override{return cached.label;}
-  am1::Message* row(int n)override{return n>=0 && n<rows?lookup(n,-1):nullptr;}
+  am1::Message* atContact(int slot,int n)override{
+    return slot==home->selected.slot?row(n):nullptr;
+  }
+  am1::Message* latestReceived(bool eligible,int slot)override{
+    return slot==home->selected.slot?latest(eligible):nullptr;
+  }
+  am1::Message* row(int n){return n>=0 && n<rows?lookup(n,-1):nullptr;}
   am1::Message* byId(int id)override{return lookup(-1,id);}
-  am1::Message* latest(bool eligible)override{
+  am1::Message* latest(bool eligible){
     if(!focus || stale())return nullptr;
     if(eligible && !focus->summary.eligible)return nullptr;
     const auto& s=focus->summary;
@@ -380,7 +385,7 @@ public:
     strcpy(cached.label,preview.label);
     return &cached.message;
   }
-  bool markHeard(int id)override{
+  bool heard(int id)override{
     auto m=byId(id);
     if(!m || stale() || !index.markHeardReceipt(m->path))return false;
     if(m->listened)return true;

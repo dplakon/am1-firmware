@@ -1,6 +1,9 @@
 #include <CapturedSerial.h>
-#include "../../GroupControls.h"
+#include "../../GroupHistory.h"
 #include "../../MessageAlert.h"
+#include "../../ContactSettingsUI.h"
+#include "../../ContactsUI.h"
+#include "../../DisplayCanvas.h"
 #include <iostream>
 
 
@@ -13,7 +16,6 @@ struct Box {
   am1::Experience home;
   GroupBook book;
   GroupHistory history;
-  GroupControls controls{book,history,home};
   Box(){
     assert(card.begin(home) && book.begin(own) && history.begin(book,home,card));
     home.contactCount=16;
@@ -160,7 +162,7 @@ void interruptedAppend(){
     assert(SD.files.at(audio)==original && SD.files.at(GroupFormat::history)->bytes.size()==256);
     assert(retry.history.select(0));
     const int id=retry.history.row(0)->id;
-    assert(retry.history.markHeard(id));
+    assert(retry.history.heard(id));
     Box heard;
     assert(!heard.home.unread() && heard.history.select(0) && heard.history.row(0)->listened);
     assert(heard.history.erase(false,id));
@@ -290,10 +292,10 @@ void cachedCards(){
     assert(h.select(1) && !d.canSend() && !h.latest(true) && !h.latest(false));
   }
   assert(readOperations==reads);
-  assert(h.select(0) && h.markHeard(100) && h.markHeard(100));
+  assert(h.select(0) && h.heard(100) && h.heard(100));
   assert(h.unread==2 && d.unread()==3 && h.latest(true)->id==101);
-  assert(h.markHeard(102) && h.latest(false)->listened && d.unread()==2);
-  assert(h.select(2) && h.markHeard(103) && d.newestIncoming()==101);
+  assert(h.heard(102) && h.latest(false)->listened && d.unread()==2);
+  assert(h.select(2) && h.heard(103) && d.newestIncoming()==101);
   assert(h.select(0) && h.unread==1 && h.latest(false)->listened);
   std::map<std::string,std::vector<uint8_t>> original;
   for(auto& item:SD.files)original[item.first]=item.second->bytes;
@@ -415,14 +417,130 @@ void dialNotifications(){
   assert(!d.isContact() && !d.unread() && d.newestIncoming()==-1);
   assert(!d.lightCount && !d.light(70000) && !alerts.due(d,130000,false));
   d.wake(70001);d.browse(-1,70002);assert(!d.isContact());
-  d.click(70003);d.settingsItem=5;d.click(70004);
-  assert(d.view==am1::GroupArchives && box.controls.route('k',0,70005));
+  d.click(70003);d.settingsItem=4;d.click(70004);
+  assert(d.view==am1::GroupSettings);d.click(70005);
   assert(d.view==am1::History && d.selectedCount()==2 && d.selectedUnread()==2);
   d.record(70006);assert(!d.isContact() && !d.unread());
   SD.files.clear();
 }
 
+void openGroups(am1::Experience& d){
+  d.browse(200,1);assert(!d.isContact());
+  d.click(2);assert(d.view==am1::SettingsMenu);
+  const char* expected[]={"Volume","Wi-Fi","Disk","Contacts","Groups","AM-1 app","Back"};
+  assert(d.lastSetting()==6);
+  for(int i=0;i<=d.lastSetting();++i)assert(!strcmp(d.settings[i].label,expected[i]));
+  d.browse(4,3);d.click(4);
+  assert(d.view==am1::GroupSettings && !d.listRow);
+}
+
+void playAndDelete(Box& box,int id){
+  auto& d=box.home;
+  assert(d.current() && d.current()->id==id);
+  d.play(100);
+  assert(d.playback==am1::Playing && d.playbackId==id);
+  d.audioProgress(1100,1200,true);
+  assert(d.playback==am1::Idle && d.current()->listened);
+  d.click(1201);
+  assert(d.view==am1::DeleteConfirm && d.deleteId==id && !d.deleteRequested);
+  d.browse(1,1202);d.click(1203);
+  assert(d.deleteRequested && box.history.erase(false,d.deleteId));
+  d.cancelDeletion();
+  assert(d.view==am1::History && !d.find(id));
+}
+
+void checkSettingsFrame(am1::Experience frame){
+  frame.freeze();
+  GFXcanvas16 full(320,240);
+  DisplayCanvas band;
+  ContactSettingsUI list(full),stripes(band);
+  if(frame.threadList()){
+    list.capture(frame);stripes.capture(frame);
+    list.draw(0,240,false);
+  }else ContactsUI(full).draw(frame,0,true,true);
+  const auto reads=readOperations;
+  for(int y=0;y<240;y+=DisplayCanvas::bandRows){
+    band.beginBand(y);
+    if(frame.threadList())stripes.draw(y,y+DisplayCanvas::bandRows,false);
+    else ContactsUI(band).draw(frame,0,true,true,"","","",y,y+DisplayCanvas::bandRows);
+    assert(!memcmp(full.getBuffer()+320*y,band.getBuffer(),320*DisplayCanvas::bandRows*sizeof(uint16_t)));
+  }
+  assert(readOperations==reads);
+}
+
+void settingsHistory(){
+  Box box;
+  box.config(1,membership);
+  auto& d=box.home;
+  assert(box.arrival(1) && box.arrival(2) && d.unread()==2);
+  d.health=am1::Offline;
+  openGroups(d);
+  assert(d.listCount()==1 && d.listItem(0).onDial && !d.listItem(0).muted);
+  d.click(5);
+  assert(d.view==am1::History && d.onMuteRow() && !strcmp(d.muteLabel(),"Mute group"));
+  checkSettingsFrame(d);
+  assert(box.arrival(3) && d.onMuteRow() && !d.current());
+  d.play(6);assert(d.playback==am1::Idle);
+  writeBudget=25;d.click(7);writeBudget=-1;
+  assert(!strcmp(d.notice,"Mute save failed") && !d.muted && d.unread()==3);
+  d.click(8);
+  assert(d.onMuteRow() && !strcmp(d.muteLabel(),"Unmute group") && !d.unread());
+  auto pending=*box.book.get(0);
+  assert(pending.pending && pending.muted && d.selectedUnread()==3);
+
+  Box reboot;
+  auto& home=reboot.home;
+  home.health=am1::Offline;
+  openGroups(home);
+  checkSettingsFrame(home);
+  char label[32];
+  ContactSettingsUI::label(label,home.listItem(0));
+  assert(!strcmp(label,"Muted Sibs") && !home.unread());
+  assert(reboot.book.get(0)->pending && !strcmp(reboot.book.get(0)->key,pending.key));
+  home.click(10);assert(!strcmp(home.muteLabel(),"Unmute group"));
+  checkSettingsFrame(home);
+  home.click(11);assert(!home.muted && !home.unread() && reboot.book.get(0)->pending);
+  assert(reboot.arrival(4) && home.unread()==1 && home.onMuteRow());
+  home.browse(1,12);assert(home.current()->id==103);
+  home.browse(1,13);assert(home.current()->id==102);
+  home.browse(-1,14);playAndDelete(reboot,103);
+  assert(home.selectedCount()==3 && home.current()->id==102 && !home.unread());
+  home.record(1300);assert(home.view==am1::GroupSettings && home.listRow==0);
+
+  Box left;
+  auto& saved=left.home;
+  assert(!left.book.get(0)->muted && !saved.unread());
+  assert(left.book.startSnapshot(2));
+  auto other=*left.book.get(0);
+  other.groupId[0]='a';strcpy(other.name,"Other");
+  assert(left.book.stage(other,0) && left.book.finishSnapshot(saved,0) && left.history.refresh());
+  saved.browse(1,1);assert(saved.selected.group() && saved.selected.slot==1);
+  openGroups(saved);
+  assert(saved.listCount()==2 && saved.listItem(1).onDial);
+  ContactSettingsUI::label(label,saved.listItem(0));
+  assert(!strcmp(label,"~ Sibs") && !saved.listItem(0).canSend);
+  checkSettingsFrame(saved);
+  saved.click(20);saved.browse(-1,21);
+  checkSettingsFrame(saved);
+  assert(saved.view==am1::History && !saved.onMuteRow() && !saved.canSend());
+  assert(saved.current()->id==102 && !saved.sendRequested);
+  saved.browse(1,22);playAndDelete(left,101);
+  assert(saved.selectedCount()==2 && saved.current()->id==100);
+  saved.record(1400);assert(saved.view==am1::GroupSettings);
+  saved.browse(1,1401);saved.click(1402);assert(saved.onMuteRow());
+  left.config(3,nullptr);
+  assert(!saved.onMuteRow() && !saved.canSend() && !saved.current());
+  saved.record(1403);assert(saved.view==am1::GroupSettings && saved.listRow==1);
+  saved.browse(1,1404);saved.click(1405);
+  assert(saved.view==am1::SettingsMenu && saved.settingsItem==4);
+  saved.browse(-1,1406);saved.click(1407);saved.click(1408);
+  assert(saved.view==am1::History && !saved.selected.group() && !saved.onMuteRow());
+  SD.files.clear();
+  std::cout<<"Settings lists, offline mute reboot, active and left group play/delete and Back passed\n";
+}
+
 int main(){
+  settingsHistory();
   dialNotifications();
   fullGroupBook();
   cachedCards();
@@ -434,7 +552,7 @@ int main(){
   interruptedAppend();
   catalogDamage();
   Box box;auto& d=box.home;
-  assert(d.lastSetting()==5);
+  assert(d.lastSetting()==6);
   box.config(1,membership);
   assert(d.lastSetting()==6);
   for(int i=0;i<3;i++){
@@ -443,9 +561,10 @@ int main(){
   }
   am1alert::Schedule alerts;
   alerts.observe(d,100);alerts.attempted(6000);
-  d.view=am1::SettingsMenu;d.settingsItem=5;d.click(6100);assert(d.view==am1::GroupSettings);
-  assert(box.controls.route('k',0,6200) && d.muted);
-  assert(box.controls.route('c',0,6300));d.record(6400);assert(d.view==am1::Contacts);
+  d.view=am1::SettingsMenu;d.settingsItem=4;d.click(6100);assert(d.view==am1::GroupSettings);
+  d.click(6150);assert(d.onMuteRow());d.click(6200);assert(d.muted);
+  d.record(6300);d.record(6350);d.record(6400);assert(d.view==am1::Contacts);
+  d.browse(-2,6401);assert(d.selected.slot==15);
   for(int i=0;i<14;i++)assert(box.arrival(i));
   assert(box.arrival(8));
   alerts.observe(d,6500);

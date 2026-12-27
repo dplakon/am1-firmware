@@ -1,22 +1,38 @@
 #pragma once
-#include "ContactBook.h"
+#include "Experience.h"
 #include "ScreenStyle.h"
 
+// Snapshot only the three visible rows for the entire banded display frame.
 class ContactSettingsUI {
   ScreenStyle screen;
+  char labels[3][32]{};
+  int selected=0,count=0;
+  bool groups=false;
 public:
   explicit ContactSettingsUI(Adafruit_GFX& canvas):screen(canvas){}
-  void draw(int row,const ContactBook& book,int top,int bottom,bool online) {
-    screen.clipTop=top; screen.clipBottom=bottom;
-    screen.start("SETTINGS > CONTACTS",online);
-    screen.header("CONVERSATIONS");
-    int first=std::max(0,row-2);
-    for (int i=first;i<=book.count && i<first+3;++i) {
-      char label[32]="Back";
-      if (i<book.count) snprintf(label,sizeof(label),"%s%s",book.items[i].active ? "" : "~ ",book.items[i].name);
-      screen.choice(label,60+(i-first)*34,i==row);
+  static void label(char (&out)[32],am1::ThreadInfo item){
+    const char* status=item.muted?"Muted ":"";
+    const char* mark=item.onDial?"":"~ ";
+    snprintf(out,sizeof(out),"%s%s%s",mark,status,item.name);
+  }
+  void capture(const am1::Experience& device){
+    groups=device.view==am1::GroupSettings;
+    const int end=device.listCount();
+    const int row=std::min(device.listRow,end);
+    const int first=std::max(0,row-2);
+    selected=row-first;
+    count=std::min(3,end-first+1);
+    for(int i=0;i<count;++i){
+      if(first+i==end)strcpy(labels[i],"Back");
+      else label(labels[i],device.listItem(first+i));
     }
-    screen.sub("Managed in AM-1 app",170);
+  }
+  void draw(int top,int bottom,bool online) {
+    screen.clipTop=top; screen.clipBottom=bottom;
+    screen.start(groups?"SETTINGS > GROUPS":"SETTINGS > CONTACTS",online);
+    if(!groups)screen.header("CONVERSATIONS");
+    for(int i=0;i<count;++i)screen.choice(labels[i],60+i*34,i==selected);
+    screen.sub(groups?"~ Read only":"Managed in AM-1 app",170);
     screen.footer("OPEN","BACK","");
   }
 };

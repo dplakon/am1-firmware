@@ -29,7 +29,7 @@
 #include "WiFiUI.h"
 #include "MessageUploader.h"
 #include "MessageReceiver.h"
-#include "GroupControls.h"
+#include "GroupHistory.h"
 #include "GroupService.h"
 #include "NotificationSound.h"
 #include "USBDrive.h"
@@ -57,11 +57,9 @@ MessageUploader uploader(links);
 MessageReceiver inbox(links);
 GroupBook groups;
 GroupHistory groupHistory;
-GroupControls groupControls(groups,groupHistory,device);
 GroupService groupService(links);
-ContactBook contacts,screenBook;
+ContactBook contacts;
 ContactSettingsUI contactUI(canvas);
-int contactRow=0,screenContactRow=0;
 DeviceIdentity identity;
 void serviceFirmwareTrial(am1::TrialSyncObservation observation);
 am1::FirmwareTrialRuntime firmwareTrial;
@@ -92,16 +90,11 @@ void hushAlert(uint32_t now){
   if(alertSound.active()){alertSound.stop();alerts.attempted(now);}
   alerts.interact(now);
 }
-bool routeContacts(char input,int delta,uint32_t now){
-  if(groupControls.route(input,delta,now))return true;
-  if(device.view!=am1::ContactSettings)return false;
-  bool asleep=!device.awake;device.wake(now);if(asleep)return true;
-  if(input=='b')contactRow=std::clamp(contactRow+delta,0,contacts.count);
-  if(input=='c' || (input=='k' && contactRow==contacts.count)){
-    device.view=am1::SettingsMenu;device.settingsItem=3;
-  }else if(input=='k'){
-    device.selectDirect(contactRow);device.historyRow=0;device.view=am1::History;
-  }
+bool groupStorageFailed(uint32_t now){
+  if(!device.groups || !device.awake || device.recording() || groups.ready ||
+     (!device.selected.group() && device.view!=am1::GroupSettings))return false;
+  device.fromGroups=false;
+  device.selectFirst();device.view=am1::Contacts;device.notify("Check group storage",now);
   return true;
 }
 bool routeWiFi(char input,int delta,uint32_t now){
@@ -121,13 +114,14 @@ bool routeWiFi(char input,int delta,uint32_t now){
 void browseAction(int delta,uint32_t now){
   hushAlert(now);
   if(uploader.busy()){device.wake(now);return;}
-  if(!routeContacts('b',delta,now) && !routeWiFi('b',delta,now))device.browse(delta,now);
+  if(!groupStorageFailed(now) && !routeWiFi('b',delta,now))device.browse(delta,now);
   if(device.view==am1::SettingsMenu && device.settingsItem==2 && player.cardOK)storage.space(device);
 }
 void playPressAction(uint32_t now){
   hushAlert(now);
   if(uploader.busy()){device.wake(now);Serial.println("[PLAY] upload busy");return;}
-  if(routeContacts('p',0,now)){Serial.println("[PLAY] contact menu");return;}
+  if(groupStorageFailed(now))return;
+  if(device.threadList()){device.play(now);return;}
   if(routeWiFi('p',0,now)){Serial.println("[PLAY] Wi-Fi menu");return;}
   inbox.suspend(now);
   if(device.current() && !device.recording())wifi.prepareAudio(now);
@@ -141,7 +135,9 @@ void drawScreen(uint32_t now){
   static const char* wifiNotice="";static uint32_t wifiNoticeSince=0;
   if(strcmp(wifiNotice,wifi.model.notice)){wifiNotice=wifi.model.notice;wifiNoticeSince=now;}
   if(wifi.model.notice[0] && now-wifiNoticeSince>=2200){wifi.model.notice="";wifiNotice="";}
-  screenDevice=device;screenDevice.freeze();screenContactRow=contactRow;screenBook=contacts;screenWiFi=wifi.model;screenTime=now;
+  screenDevice=device;screenDevice.freeze();
+  if(screenDevice.threadList())contactUI.capture(screenDevice);
+  screenWiFi=wifi.model;screenTime=now;
   showNetworkPrompt=networkPrompt.visible;
   showLink=am1app::showAppLinkFrame(screenDevice,appLink.operational(),now);
   if(showLink)screenLink=appLink.frame(now,time(nullptr),screenWiFi.connected);
@@ -155,7 +151,7 @@ void drawBand(){
   if(showNetworkPrompt)wifiUI.prompt(displayRow,displayRow+DisplayCanvas::bandRows);
   else if(screenDevice.view==am1::WiFiSettings && screenDevice.awake)wifiUI.draw(screenWiFi,screenTime,displayRow,displayRow+DisplayCanvas::bandRows);
   else if(showLink)appLinkUI.draw(screenLink,screenWiFi.connected,screenDevice.view==am1::AppLinkSettings,displayRow,displayRow+DisplayCanvas::bandRows);
-  else if(screenDevice.view==am1::ContactSettings && screenDevice.awake)contactUI.draw(screenContactRow,screenBook,displayRow,displayRow+DisplayCanvas::bandRows,strstr(screenNetwork,"connected") && !strstr(screenNetwork,"disconnected"));
+  else if(screenDevice.threadList() && screenDevice.awake)contactUI.draw(displayRow,displayRow+DisplayCanvas::bandRows,strstr(screenNetwork,"connected") && !strstr(screenNetwork,"disconnected"));
   else ui.draw(screenDevice,screenTime,screenEncoder,screenCard,screenNetwork,screenSDStatus,screenSDDetail,displayRow,displayRow+DisplayCanvas::bandRows);
   tft.drawRGBBitmap(0,displayRow,canvas.getBuffer(),320,DisplayCanvas::bandRows);
   displayRow+=DisplayCanvas::bandRows;
@@ -193,7 +189,8 @@ void finishCapture(){
 void recordPressAction(uint32_t now){
   hushAlert(now);
   if(uploader.busy()){uploader.cancel();return;}
-  if(routeContacts('c',0,now) || routeWiFi('c',0,now))return;
+  if(groupStorageFailed(now) || routeWiFi('c',0,now))return;
+  if(device.threadList()){device.record(now);return;}
   inbox.suspend(now);
   if(device.view==am1::History || device.view==am1::DiskMenu || device.view==am1::SettingsMenu || device.view==am1::VolumeEdit || device.view==am1::AppLinkSettings || device.confirmingDeletion()){device.record(now);player.stop();return;}
   if(device.view!=am1::Contacts || !device.isContact())return;
@@ -280,9 +277,10 @@ void confirmBoxReset(bool interrupted){
 void dialPressAction(uint32_t now){
   hushAlert(now);
   if(uploader.busy()){device.wake(now);return;}
-  if(routeContacts('k',0,now) || routeWiFi('k',0,now))return;
+  if(groupStorageFailed(now) || routeWiFi('k',0,now))return;
+  if(device.threadList()){device.click(now);return;}
   inbox.suspend(now);
-  device.click(now);groupControls.menuLabel();
+  device.click(now);
   if(device.view==am1::ResetWarning){
     device.view=am1::DiskMenu;
     if(firmwareTrial.pendingVerification() || recorder.active() || inbox.busy() || usbDrive.mounted()){
@@ -296,7 +294,6 @@ void dialPressAction(uint32_t now){
   }
   if(device.usbRequested){mountUSB(now);return;}
   if(device.view==am1::WiFiSettings)wifi.model.open();
-  if(device.view==am1::ContactSettings)contactRow=0;
   if(device.playback!=am1::Playing)player.stop();
   if(device.deleteRequested){
     player.stop();
@@ -750,7 +747,6 @@ void loop(){
         failedAt=millis();
         device.notify("Group read failed",failedAt);
       }
-      groupControls.menuLabel();
     }
   }
   static const char* lastReceiveError="";
@@ -760,7 +756,7 @@ void loop(){
     if(!strcmp(lastReceiveError,"Messages unavailable"))device.notify(lastReceiveError,millis());
   }
   alerts.observe(device,millis());
-  if(alerts.due(device,millis(),!storage.ready || !player.cardOK || device.confirmingDeletion() || device.view==am1::ContactSettings || recorder.active() || uploader.busy() || inbox.busy() || groupService.busy() || alertSound.active())){
+  if(alerts.due(device,millis(),!storage.ready || !player.cardOK || device.confirmingDeletion() || device.threadList() || recorder.active() || uploader.busy() || inbox.busy() || groupService.busy() || alertSound.active())){
     player.stop();wifi.prepareAudio(millis());inbox.suspend(millis());
     firmwareUpdater.suspend();
     appLink.suspend(millis());

@@ -67,7 +67,6 @@ void checkOfflineDraft(const path& dir,const string& wav,bool connected,time_t c
     sender.transfer.service(++sender.now,sender.groups,home,sender.history,run,box,secret.c_str());
   });
   assert(sender.groups.available() && home.onDial(home.selected) && home.canSend());
-  assert(sender.history.canSend(0) && sender.history.archives==0);
   home.record(1);
   assert(home.recording());
   char draftPath[64];
@@ -77,7 +76,7 @@ void checkOfflineDraft(const path& dir,const string& wav,bool connected,time_t c
   file.close();
   assert(home.finishRecording(1000,draftPath,1001));
   assert(sender.storage.save(home) && sender.history.saveDraft());
-  assert(sender.history.refresh() && sender.history.archives==0);
+  assert(sender.history.refresh() && home.onDial(home.selected));
   assert(home.draft()->state==am1::DraftReady && scripted::requests.size()==requests);
 
   sender.transfer.suspend();
@@ -186,7 +185,7 @@ void prepareSavedCard(const string& wav){
     const auto path=dir+"/"+std::to_string(i)+".msg";
     assert(SD.open(path.c_str(),FILE_WRITE).write(data,sizeof(data))==sizeof(data));
   }
-  assert(h.markHeard(h.row(0)->id));
+  assert(h.heard(h.row(0)->id));
   assert(h.erase(false,h.row(1)->id));
   am1::Message direct={d.nextId++,0,500,false,true,0,false};
   snprintf(direct.path,sizeof(direct.path),"/am1-box/m-%048x.wav",direct.id);
@@ -268,6 +267,18 @@ void savedPlayback(const string& wav){
   home.browse(1,2);
   assert(home.selected.group() && home.selected.slot==1 && home.draft()->state==am1::DraftReady);
   home.browse(1,3);assert(!home.isContact());
+  home.click(3);home.browse(4,3);home.click(3);
+  assert(home.view==am1::GroupSettings && home.listCount()==2);
+  home.browse(1,3);home.browse(-1,3);home.click(3);
+  assert(home.onMuteRow() && before==cardHashes() && readOperations==reads);
+  home.browse(1,3);home.play(3);
+  assert(home.playback==am1::Playing && home.current()->listened);
+  home.audioProgress(500,503,true);
+  assert(before==cardHashes() && writeOperations==writes);
+  std::cout<<"Settings > Groups boot, browse and playback: "<<before.size()<<" SHA-256 entries unchanged, zero writes\n";
+  home.record(504);home.record(505);home.record(506);
+  assert(home.view==am1::Contacts && !home.isContact());
+  reads=readOperations;
   home.browse(-2,4);
   assert(home.selected.group() && home.selected.slot==0 && readOperations==reads);
   home.play(5);
@@ -289,7 +300,7 @@ void savedPlayback(const string& wav){
   assert(saved.groups.sync==GroupSync::Synced && saved.history.refresh() && home.canSend());
   saved.exchange("next",success);
   home.health=am1::Offline;
-  assert(saved.history.refresh() && home.canSend() && saved.history.archives==0 && home.onDial(home.selected) && home.unread()==1);
+  assert(saved.history.refresh() && home.canSend() && home.onDial(home.selected) && home.unread()==1);
   home.play(610);assert(home.playback==am1::Playing);home.stop();
   home.health=am1::Ready;
   assert(saved.history.refresh() && home.canSend() && before==cardHashes());
