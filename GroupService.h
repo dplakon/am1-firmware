@@ -21,12 +21,28 @@ class GroupService {
   uint32_t length=0,crc=0,received=0;
   unsigned failures=0;
   bool ackPending=false,staged=false;
+  enum class Startup : uint8_t { Waiting, Settling, FirstHandshake, Running };
+  Startup startup=Startup::Waiting;
+
   const char* failure="";
   // Reuse the same bounded workspace for request, headers, JSON and SD verification.
   std::unique_ptr<char[]> buffer;
   uint8_t wav[44]{},bytes[768]{};
   size_t filled=0,sent=0;
 
+  // Reuse the transfer timestamp until the first request owns the socket.
+  bool initialWindowReady(uint32_t now,bool allowed) {
+    if (startup==Startup::Running || startup==Startup::FirstHandshake) return allowed;
+    if (!allowed) { startup=Startup::Waiting; return false; }
+    if (startup==Startup::Waiting) {
+      started=now;
+      startup=Startup::Settling;
+      Serial.printf("[GROUP] config deferred: clock ready, waiting for 1s idle after TLS handoff\n");
+    }
+    if (now-started<1000) return false;
+    startup=Startup::FirstHandshake;
+    return true;
+  }
   void close() {
     socket.close(); file.close();
     if (buffer && (phase==Write || phase==Connect || phase==Start)) {
@@ -47,6 +63,15 @@ class GroupService {
   void linkFailure(uint32_t now,const char* step,const char* reason) {
     socket.logFailure(Serial,"GROUP",step);
     finish(now,reason);
+  }
+  void handshakeFailure(uint32_t now,const char* step) {
+    linkFailure(now,step,"Group link failed");
+    if (startup==Startup::FirstHandshake) {
+      startup=Startup::Running;
+      // Keep the real failure and backoff in diagnostics. Notify on recurrence.
+      failure="";
+      Serial.printf("[GROUP] first handshake failed, retry in %u ms\n",unsigned(delayMs));
+    }
   }
   void start(GroupBook& groups,uint32_t now,const char* uuid,const char* secret) {
     if (!buffer) buffer.reset(new(std::nothrow) char[8193]);
@@ -75,7 +100,7 @@ class GroupService {
         action==Poll || action==Config ? "GET" : "POST",names[action],am1app::host,uuid,secret,fields);
     filled=0; sent=received=0; started=progress=now;
     if (n<=0 || n>=1024) { finish(now,"Group request error"); return; }
-    if (!socket.begin(am1app::host,am1app::port)) { linkFailure(now,"setup","Group link failed"); return; }
+    if (!socket.begin(am1app::host,am1app::port)) { handshakeFailure(now,"setup"); return; }
     filled=n; phase=Connect;
   }
   void afterConfig(GroupBook& groups,uint32_t now) {
@@ -97,7 +122,7 @@ class GroupService {
       ackPending=false; finish(now,"",1000); return;
     }
     if (action==Config && status==404) {
-      groups.available=false; finish(now,"",am1app::kDisabledMs); return;
+      groups.sync=GroupBook::Sync::Unavailable; finish(now,"",am1app::kDisabledMs); return;
     }
     if (action==Mute && (status==200 || status==409 || status==404)) {
       // Fetch the authoritative revision, including any edit made after the reply.
@@ -167,11 +192,14 @@ public:
     close(); phase=Idle; snapshot={}; buffer.reset();
     if (staged) { SD.remove(temporary); staged=false; }
   }
-  void clearAssignment() { suspend(); ackPending=false; delivery={}; last=delayMs=failures=0; failure=""; }
+  void clearAssignment() {
+    suspend(); ackPending=false; delivery={}; last=delayMs=failures=0; failure="";
+    startup=Startup::Waiting;
+  }
   template<class History>
   void service(uint32_t now,GroupBook& groups,am1::Experience& device,History& history,
                bool allowed,const char* uuid,const char* secret) {
-    if (!allowed || !groups.ready || !validUUID(uuid) || !am1app::validSecret(secret)) {
+    if (!initialWindowReady(now,allowed && groups.ready && validUUID(uuid) && am1app::validSecret(secret))) {
       if (busy()) { groups.discard(); suspend(); }
       return;
     }
@@ -187,8 +215,8 @@ public:
     if (now-started>am1audio::transferTimeoutMs || now-progress>20000) { linkFailure(now,"timeout","Group timeout"); return; }
     if (phase==Connect) {
       int result=socket.connect();
-      if (result<0) linkFailure(now,"connect","Group link failed");
-      if (result>0) { phase=Write; progress=now; }
+      if (result<0) handshakeFailure(now,"connect");
+      if (result>0) { startup=Startup::Running; phase=Write; progress=now; }
       return;
     }
     if (phase==Write) {

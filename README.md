@@ -415,7 +415,7 @@ A direct poll returning 204 leaves the history untouched. On a 200 the Box match
 
 ### Household groups
 
-Create groups and change membership in the Config App. Turn the dial to the group to record a message or reply to everyone. A group does not grant private sending rights. Click the dial to open history and choose a message manually. Settings → Group history retains read-only conversations, including solo groups and groups you left. The shared group name and the sender label come from the server for this household.
+Create groups and change membership in the Config App. Turn the dial to the group to record a message or reply to everyone. A group does not grant private sending rights. Click the dial to open history and choose a message manually. Saved active groups appear immediately, even offline. Solo groups and groups awaiting initial sync are read-only. If you have a draft while offline or in a read-only group, click to open history or press Play to preview the draft. Settings → Group history retains groups you left and conversations archived by a group config 404. The shared group name and the sender label come from the server for this household.
 
 In Settings → Groups, turn to an active group and press the dial to toggle Audible or Muted. Press Record to go back. Muting suppresses outstanding unread messages and muted arrivals from lights, reminders, global counts and autoplay. They stay unread in that group. Unmuting leaves the suppression cutoff in place. The Box saves the desired setting and its membership, revision and retry key on the card. It synchronizes before polling group audio. A newer server edit wins a conflict and a new membership discards the previous edit.
 

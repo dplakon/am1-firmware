@@ -133,6 +133,6 @@ int main(int argc,char** argv) {
   Household twice;
   assert(!twice.groups.get(0)->muted && twice.history.ambient==0);
   twice.exchange("config","HTTP/1.1 404 Not Found\r\n\r\n");
-  assert(!twice.groups.available && twice.history.total==1);
+  assert(twice.groups.sync==GroupBook::Sync::Unavailable && twice.history.total==1);
   std::cout<<"Group wire: streamed "<<wav.size()<<" bytes, stale confirmation, restart, replay, ACK and offline preferences passed\n";
 }

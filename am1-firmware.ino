@@ -320,7 +320,7 @@ void dialPressAction(uint32_t now){
     if(!device.contactActive[device.selectedContact]){device.notify("Could not deliver",now);return;}
     wifi.prepareAudio(now); // Keep scans/reconnects out of this transfer as well.
     const auto group=device.inGroup()?groups.get(device.groupIndex):nullptr;
-    if(device.inGroup() && (!group || !groups.available || !group->active || !group->canSend ||
+    if(device.inGroup() && (!group || groups.sync!=GroupBook::Sync::Confirmed || !group->active || !group->canSend ||
        !groupHistory.matches(*group))){device.notify("Group unavailable",now);return;}
     inbox.suspend(now); // Hand off the shared message buffers until the send finishes.
     bool started=group?uploader.beginGroup(device.draft()->message,identity.uuid,appLink.messageCredential(),
@@ -698,6 +698,7 @@ void loop(){
   const time_t wallTime=time(nullptr);
   const bool connected=WiFi.status()==WL_CONNECTED;
   const bool online=am1app::networkReady(connected,wallTime);
+  device.offline=!online;
   static bool waitingForClock=false;
   if(connected && !online && !waitingForClock)Serial.println("[NET] waiting for clock");
   if(online && waitingForClock)Serial.println("[NET] clock ready");

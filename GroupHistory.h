@@ -11,7 +11,8 @@ class GroupHistory : public am1::GroupInbox {
   GroupBook* book=nullptr;
   Storage* card=nullptr;
   am1::Experience* home=nullptr;
-  uint32_t version=0;bool available=false;
+  uint32_t version=0;
+  GroupBook::Sync sync=GroupBook::Sync::Pending;
   static constexpr int slot=am1::Experience::contactCapacity;
   struct Record {
     am1::Message message;
@@ -229,11 +230,15 @@ class GroupHistory : public am1::GroupInbox {
     const auto& s=focus->summary;
     rows=s.visible;incoming=s.received;unread=s.fresh;cachedRow=-1;cached={};
   }
+  bool visible(const Card& item)const{
+    return item.active && sync!=GroupBook::Sync::Unavailable;
+  }
   void describe(Card& item){
     focus=&item;counts();
     strcpy(home->groupName,item.name);strcpy(home->groupId,item.groupId);home->muted=item.muted;
     home->names[slot]=home->groupName;
-    home->groupSend=home->contactActive[slot]=item.active && item.canSend && book->available;
+    home->contactActive[slot]=visible(item);
+    home->groupSend=visible(item) && item.canSend && sync==GroupBook::Sync::Confirmed;
     auto& draft=home->groupDraft;
     if(draft.state==am1::Recording)return;
     draft={};
@@ -265,18 +270,24 @@ public:
     book=&groups;card=&storage;home=&device;device.groups=this;
     return refresh(true);
   }
-  bool changed()const{return home && (!complete || version!=book->generation || available!=book->available);}
+  bool changed()const{return home && (!complete || version!=book->generation || sync!=book->sync);}
   bool matches(const GroupEntry& e)const{
     return focus && !changed() && !strcmp(focus->membership,e.membershipId) && !strcmp(home->groupId,e.groupId);
   }
   bool refresh(bool force=false){
     if(!home || (!force && !changed()))return true;
+    // Confirmation or a config 404 changes presentation only. Reuse the SD scan.
+    if(!force && complete && version==book->generation){
+      sync=book->sync;
+      updateCounts();
+      return true;
+    }
     complete=false;
     for(int i=0;i<book->count;++i){
       auto e=book->get(i);
       if(!e || !rebuild(i,*e)){home->notify("Group read failed",millis());return false;}
     }
-    version=book->generation;available=book->available;complete=true;
+    version=book->generation;sync=book->sync;complete=true;
     updateCounts();
     return true;
   }
@@ -285,19 +296,24 @@ private:
     ambient=total=active=archives=0;newest=-1;
     for(int i=0;i<book->count;++i){
       auto& item=*cards[i];
-      if(item.active)++active;
-      if(!canSend(i))++archives;
       const auto& s=item.summary;
-      total+=s.visible;ambient+=s.eligible;newest=std::max(newest,s.last);
-      if(home->groupIndex==i)describe(item);
+      total+=s.visible;
+      if(visible(item)){
+        ++active;
+        ambient+=s.eligible;
+        newest=std::max(newest,s.last);
+      }else ++archives;
+      if(home->groupIndex==i){
+        describe(item);
+        if(!visible(item) && home->view==am1::Contacts)home->selectFirst();
+      }
     }
     home->settingsItem=std::min(home->settingsItem,home->lastSetting());
     home->lightCount=home->unread();
   }
 public:
-  bool canSend(int index)const{
-    return !changed() && book->available && index>=0 && index<book->count &&
-      cards[index]->active && cards[index]->canSend;
+  bool onDial(int index)const{
+    return !changed() && index>=0 && index<book->count && visible(*cards[index]);
   }
   bool select(int index) {
     if(!book->ready || changed() || index<0 || index>=book->count)return false;
@@ -412,13 +428,14 @@ public:
       focus->latest->listened=true;focus->latest->eligible=false;
     }
     if(cachedEligible){
-      --ambient;--s.eligible;cachedEligible=false;
+      if(visible(*focus))--ambient;
+      --s.eligible;cachedEligible=false;
       if(!s.eligible){focus->first.reset();s.last=-1;}
       else if(focus->first->data.id==id || s.last==id){
         if(!advanceEligible(id))complete=false;
       }
       newest=-1;
-      for(int i=0;i<book->count;++i)newest=std::max(newest,cards[i]->summary.last);
+      for(int i=0;i<book->count;++i)if(onDial(i))newest=std::max(newest,cards[i]->summary.last);
     }
     home->lightCount=home->unread();
     return true;

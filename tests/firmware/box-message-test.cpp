@@ -2,7 +2,8 @@
 #include "../../MessageReceiver.h"
 #include "../../MessageUploader.h"
 #include "../../GroupService.h"
-#include "../../GroupHistory.h"
+#include "../../GroupControls.h"
+#include "../../MessageAlert.h"
 #include <cassert>
 #include <iostream>
 
@@ -338,6 +339,7 @@ void damagedGroupIndex() {
 }
 
 void startupPolling() {
+  const auto logStart=Serial.lines.size();
   Receiving b;
   GroupBook groups;
   GroupHistory history;
@@ -358,7 +360,13 @@ void startupPolling() {
   tick(true,am1app::kValidClock);
   assert(b.inbox.busy() && !service.busy());
   for(int i=0;i<100 && b.inbox.busy();++i)tick(true,am1app::kValidClock);
-  assert(!*b.inbox.error() && service.busy());
+  assert(!*b.inbox.error() && !service.busy() && !scripted::open);
+  assert(Serial.lines.find("[GROUP] config deferred",logStart)!=string::npos);
+  b.now+=998;
+  tick(true,am1app::kValidClock);
+  assert(!service.busy() && !scripted::open);
+  tick(true,am1app::kValidClock);
+  assert(service.busy() && scripted::open==1);
   scripted::response=response(200,R"({"revision":1,"offset":0,"more":false,"groups":[]})");
   for(int i=0;i<100 && service.busy();++i)tick(true,am1app::kValidClock);
   assert(!*service.error() && !service.busy() && groups.revision==1);
@@ -368,9 +376,110 @@ void startupPolling() {
   scripted::failConnect=true;
   for(int i=0;i<5;++i)tick(true,am1app::kValidClock);
   scripted::failConnect=false;
-  assert(Serial.lines.find("[INBOX] stage=connect")!=string::npos);
-  assert(Serial.lines.find("[GROUP] stage=connect")!=string::npos);
+  assert(Serial.lines.find("[INBOX] stage=connect",logStart)!=string::npos);
+  assert(Serial.lines.find("[GROUP] stage=connect",logStart)!=string::npos);
   assert(!scripted::open);
+}
+string saveGroupMessages(Receiving& b) {
+  auto& device=b.device;
+  const string json=R"({"revision":1,"offset":0,"more":false,"groups":[{
+    "groupId":"dddddddd-1234-4123-8123-123456789000",
+    "membershipId":"cccccccc-1234-4123-8123-123456789000",
+    "name":"Sibs","memberCount":3,"canSend":true,"muted":false,"muteRevision":1}]})";
+  GroupBook saved;
+  GroupHistory history;
+  am1group::Snapshot snapshot;
+  assert(saved.begin(deviceId) && snapshot.parse({json.data(),json.data()+json.size()},saved,device,0));
+  assert(history.begin(saved,device,b.storage));
+  const auto entry=*saved.get(0);
+  for(int i=0;i<2;++i){
+    const char* temp="/am1-box/group.part";
+    auto file=SD.open(temp,FILE_WRITE);
+    const auto bytes=wav();
+    assert(file.write(reinterpret_cast<const uint8_t*>(bytes.data()),bytes.size())==bytes.size());
+    file.close();
+    const char* delivery=i?"ffffffff-1234-4123-8123-123456789001":"ffffffff-1234-4123-8123-123456789000";
+    assert(history.receive(0,delivery,entry.membershipId,"Alex",1000,temp));
+  }
+  device.groups=nullptr;
+  return response(200,json);
+}
+void savedGroupDuringStartup(bool persistent) {
+  Receiving b;
+  auto& device=b.device;
+  const string config=saveGroupMessages(b);
+  std::map<string,std::vector<uint8_t>> original;
+  for(const auto& file:SD.files)
+    if(file.first.find(".msg")!=string::npos || file.first.find(".wav")!=string::npos)
+      original[file.first]=file.second->bytes;
+  assert(original.size()==4);
+  GroupBook groups;
+  GroupHistory history;
+  GroupControls controls(groups,history,device);
+  GroupService service;
+  assert(groups.begin(deviceId) && history.begin(groups,device,b.storage));
+  auto tick=[&](bool allowed=true){
+    service.service(++b.now,groups,device,history,allowed,deviceId,secret.c_str());
+    assert(history.refresh());
+  };
+  auto exchange=[&](const string& reply){
+    scripted::response=reply;
+    const auto before=scripted::requests.size();
+    for(int i=0;i<100 && scripted::requests.size()==before;++i)tick();
+    assert(scripted::requests.size()==before+1 && !scripted::open);
+  };
+  const auto logStart=Serial.lines.size();
+  b.now=UINT32_MAX-500;
+  tick();
+  b.now+=900;
+  tick(false); // Direct or app TLS reclaimed the connection during the quiet window.
+  tick();
+  b.now+=998;
+  tick();
+  assert(!service.busy() && !scripted::open && !*service.error());
+  assert(Serial.lines.find("failed",logStart)==string::npos && Serial.lines.find("stage=",logStart)==string::npos);
+  assert(controls.route('b',1,1) && device.readOnlyGroup() && device.unread()==2);
+  scripted::failConnect=true;
+  exchange("");
+  assert(!*service.error() && Serial.lines.find("first handshake failed",logStart)!=string::npos);
+  assert(history.onDial(0) && device.unread()==2 && history.latest(true)->id==100);
+  b.now+=14998;
+  tick();
+  assert(!scripted::open && !service.busy());
+  b.now+=4000;
+  if(persistent){
+    exchange("");
+    assert(string(service.error())=="Group link failed" && history.onDial(0));
+    assert(device.unread()==2 && device.readOnlyGroup());
+    b.now+=38000;
+  }
+  scripted::failConnect=false;
+  exchange(config);
+  assert(device.groupSend && device.unread()==2);
+  exchange(response(204));
+  assert(!*service.error());
+  am1alert::Schedule alerts;
+  alerts.observe(device,0);
+  assert(alerts.due(device,6000,false));
+  b.now+=16000;
+  exchange(response(404));
+  assert(!history.onDial(0) && !device.inGroup() && !device.unread() && !device.lightCount);
+  assert(history.newest==-1 && history.archives==1 && !history.active && history.total==2);
+  alerts.observe(device,7000);
+  assert(!alerts.due(device,70000,false));
+  device.view=am1::GroupArchives;
+  assert(controls.route('k',0,7001) && device.view==am1::History && device.readOnlyGroup());
+  device.play(7002);
+  device.audioProgress(1000,8002,true);
+  assert(device.unread()==0 && history.unread==1 && history.newest==-1);
+  device.record(8003);
+  assert(!device.inGroup());
+  b.now+=am1app::kDisabledMs;
+  exchange(config);
+  assert(history.onDial(0) && history.active==1 && !history.archives && device.unread()==1);
+  assert(controls.route('b',1,8004) && device.groupSend && history.latest(true)->id==100);
+  service.suspend();
+  for(const auto& file:original)assert(SD.files.at(file.first)->bytes==file.second);
 }
 void pollErrors() {
   Receiving b; b.exchange(response(404));
@@ -382,6 +491,7 @@ void pollErrors() {
 }
 int main() {
   damagedGroupIndex(); damagedDirectIndex();
+  savedGroupDuringStartup(false); savedGroupDuringStartup(true);
   protocol(); uploadRecovery(); sendResults(); saveAndAck(); deletedReplay(); rejectBeforeAck(); startupPolling(); pollErrors();
   assert(Serial.lines.find(secret)==string::npos && Serial.lines.find(deviceId)==string::npos
       && Serial.lines.find(owner)==string::npos);

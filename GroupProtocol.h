@@ -47,7 +47,7 @@ struct Snapshot {
       return offset<=start+8 && parseEntry(element,entry)
           && (unchanged || book.stage(entry,device.nextId-1));
     }) || (more && offset==start)) return false;
-    if (unchanged) { more=false; book.available=true; return true; }
+    if (unchanged) { more=false; book.sync=GroupBook::Sync::Confirmed; return true; }
     return more || book.finishSnapshot(device,now);
   }
 };

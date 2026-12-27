@@ -108,10 +108,13 @@ public:
   int count=0;
   uint64_t revision=0;
   uint32_t generation=0;
-  bool ready=false,available=false,full=false;
+  // Session state only. The saved membership remains authoritative for local playback.
+  enum class Sync : uint8_t { Pending, Confirmed, Unavailable };
+  Sync sync=Sync::Pending;
+  bool ready=false,full=false;
   bool begin(const char* uuid) {
     staging.close(); activate(0,{});
-    available=ready=full=false;
+    sync=Sync::Pending; ready=full=false;
     if (!validUUID(uuid)) return false;
     strcpy(owner,uuid);
     Index a,b;
@@ -197,7 +200,7 @@ public:
   bool finishSnapshot(am1::Experience& device,uint32_t now) {
     if (generation!=baseGeneration || !staging || !publish()) return false;
     if (conflict) device.notify("Group mute updated",now);
-    available=true;
+    sync=Sync::Confirmed;
     return true;
   }
   void discard() { staging.close(); }

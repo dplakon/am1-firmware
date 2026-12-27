@@ -51,9 +51,11 @@ struct Experience {
   GroupInbox* groups=nullptr;
   int groupIndex=-1,groupRow=0;
   char groupName[65]{},groupId[37]{},groupSender[97]{};
-  bool muted=false,groupSend=false;
+  bool muted=false,groupSend=false,offline=false;
   Draft groupDraft;
   bool inGroup()const{return groupIndex>=0;}
+  bool readOnlyGroup()const{return inGroup() && !groupSend;}
+  bool groupDraftOpensHistory()const{return inGroup() && (!groupSend || offline);}
   int lastSetting()const{return 5+(groups && groups->active)+(groups && groups->archives);}
   bool muteSetting()const{return settingsItem==5 && groups && groups->active;}
   bool groupMenu()const{return view==GroupSettings || view==GroupArchives;}
@@ -185,7 +187,7 @@ struct Experience {
     if(view==History){auto item=historyAt(selectedContact,historyRow);if(!item){view=Contacts;if(!contactActive[selectedContact])selectFirst();return;}deleteId=item->id;stop();confirmChoice=0;view=DeleteConfirm;return;}
     if(!isContact()){stop();view=SettingsMenu;settingsItem=0;return;}
     auto d=draft();
-    if(d->state==DraftReady) {
+    if(d->state==DraftReady && !groupDraftOpensHistory()) {
       if(!contactActive[selectedContact]){notify("Could not deliver",now);return;}
       if(health!=Ready){notify("Send unavailable",now);return;}
       if(!history && count>=legacyCapacity){notify("History full",now);return;}
@@ -209,7 +211,7 @@ struct Experience {
     if(view==History){stop();view=Contacts;if(!contactActive[selectedContact])selectFirst();return;} // Back only; never starts recording here.
     if(view==VolumeEdit || view==AppLinkSettings){view=SettingsMenu;return;}
     if(view==SettingsMenu){view=Contacts;return;}
-    if(view!=Contacts || !isContact() || !contactActive[selectedContact])return;
+    if(view!=Contacts || !isContact() || !contactActive[selectedContact] || readOnlyGroup())return;
     auto d=draft();
     if(d->state==Recording){finishRequested=true;return;}
     if(health==Missing || health==Full){notify("Storage unavailable",now);return;}

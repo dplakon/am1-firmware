@@ -72,6 +72,10 @@ public:
     s.header(b);s.text(d.groupId,16,102,1,ScreenStyle::muted,38);
    }
    if(recording){ScreenStyle::duration(a,d.recordedMs);ScreenStyle::duration(z,am1audio::maxDurationMs);snprintf(b,sizeof(b),"%s / %s",a,z);s.sub(b);s.bar(d.micLevel,144,d.micClipped?ScreenStyle::red:ScreenStyle::green);s.text(d.micClipped?"CLIPPING":"MIC LEVEL",16,159,1,ScreenStyle::muted);s.footer("","","");s.c.fillCircle(22,222,7,ScreenStyle::red);s.text(d.saving?"SAVING":"RELEASE TO FINISH",38,215,2,ScreenStyle::white,22);}
+   else if(ready && !d.sending && d.groupDraftOpensHistory()){
+    s.sub(d.playback==Playing?"Previewing draft":"Draft saved",148);
+    s.footer("OPEN",d.groupSend?"RETRY":"",d.playback==Playing?"PAUSE":"PLAY");
+   }
    else if(ready){ScreenStyle::duration(a,d.playback==Idle?0:d.position);ScreenStyle::duration(z,draft->message.duration);snprintf(b,sizeof(b),"%s / %s",a,z);s.sub(b);if(d.sending){s.bar(d.sendPercent,146);s.footer("","CANCEL","");}else{s.text(d.playback==Playing?"PREVIEWING":"Ready to send",16,148,2,ScreenStyle::muted);s.footer("SEND","RETRY",d.playback==Playing?"PAUSE":"PLAY");}}
    else{int unread=d.unreadFor(d.selectedContact),heard=d.receivedFor(d.selectedContact)-unread;
     int heardX=16,heardY=113;
@@ -79,7 +83,7 @@ public:
     snprintf(b,sizeof(b),"%d heard",heard);if(heardX+int(strlen(b))*12>304){heardX=16;heardY=140;}s.text(b,heardX,heardY,2,ScreenStyle::muted,24);
     if(m && d.playback!=Idle){ScreenStyle::duration(a,d.position);ScreenStyle::duration(z,m->duration);snprintf(b,sizeof(b),"%s / %s",a,z);s.sub(b,heardY==140?174:146);}
     if(d.inGroup() && m)s.text(d.groupSender,16,190,2,ScreenStyle::white,24);
-    s.footer(d.inGroup()?"OPEN":"SEL",d.inGroup() && !d.groupSend?"":"REC",d.playback==Playing?"PAUSE":"PLAY");
+    s.footer(d.inGroup()?"OPEN":"SEL",d.readOnlyGroup()?"":"REC",d.playback==Playing?"PAUSE":"PLAY");
    }
   }
   if(!cardOK)s.notice(cardDetail[0]?cardDetail:cardStatus);else if(!encoderOK)s.notice("Check dial wiring");else s.notice(d.notice);

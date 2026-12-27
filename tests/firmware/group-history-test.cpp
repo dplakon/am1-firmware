@@ -49,8 +49,8 @@ void damagedHistory(bool unreadable){
   std::map<std::string,std::vector<uint8_t>> original;
   for(const auto& item:SD.files)original[item.first]=item.second->bytes;
   Serial.lines.clear();
-  box.book.available=false;
-  assert(box.history.changed() && box.history.refresh() && !box.history.changed());
+  box.book.sync=GroupBook::Sync::Pending;
+  assert(box.history.changed() && box.history.refresh(true) && !box.history.changed());
   assert(box.history.select(0) && box.history.rows==2 && box.history.unread==2);
   assert(box.history.row(0)->id==102 && box.history.row(1)->id==100);
   assert(!box.history.byId(101) && box.history.byId(100));
@@ -69,7 +69,7 @@ void damagedHistory(bool unreadable){
       assert(SD.files.at(item.first)->bytes==item.second);
   Box reboot;
   assert(reboot.history.select(0) && reboot.history.rows==3 && reboot.history.row(2)->id==100);
-  reboot.book.available=true;
+  reboot.book.sync=GroupBook::Sync::Confirmed;
   assert(reboot.history.refresh() && reboot.history.select(0));
   reboot.home.record(10);
   char path[64];
@@ -170,9 +170,11 @@ void cachedCards(){
     assert(h.latest(true)->id==100 && h.latest(false)->id==102);
     auto screen=d;screen.freeze();
     assert(screen.current()->id==102 && !strcmp(screen.groupSender,"Aunt Jeanne"));
+    assert(box.controls.route('b',1,11) && d.groupIndex==1 && !d.groupSend);
     assert(box.controls.route('b',1,11) && d.groupIndex==2);
     screen=d;screen.freeze();
     assert(screen.current()->id==103 && !strcmp(screen.groupSender,"Sam"));
+    assert(box.controls.route('b',-1,12) && d.groupIndex==1);
     assert(box.controls.route('b',-1,12) && d.groupIndex==0);
     assert(h.select(1) && !d.groupSend && !h.latest(true) && !h.latest(false));
   }
@@ -222,6 +224,23 @@ void draftRecovery(){
   auto& h=afterRename.history;
   assert(h.select(0) && afterRename.home.groupDraft.state==am1::DraftReady);
   assert(afterRename.home.current()->id==id && afterRename.home.current()->duration==950);
+  assert(afterRename.home.readOnlyGroup());
+  afterRename.home.click(1900);
+  assert(afterRename.home.view==am1::History && !afterRename.home.sendRequested);
+  afterRename.home.play(1901);
+  assert(afterRename.home.playbackId==111);
+  afterRename.home.record(1902);
+  assert(afterRename.home.inGroup() && afterRename.home.current()->id==id);
+  afterRename.config(2,membership);
+  assert(afterRename.home.groupSend);
+  afterRename.home.offline=true;
+  afterRename.home.click(1910);
+  assert(afterRename.home.view==am1::History && !afterRename.home.sendRequested);
+  afterRename.home.record(1911);
+  afterRename.home.offline=false;
+  afterRename.home.click(1912);
+  assert(afterRename.home.sendRequested && afterRename.home.current()->id==id);
+  afterRename.home.sendRequested=false;
   SD.failRename=true;
   assert(!h.sent(id,2000) && afterRename.home.current()->id==id);
   SD.failRename=false;
@@ -241,7 +260,50 @@ void draftRecovery(){
   SD.files.clear();
 }
 
+void savedGroupsBeforeSync(){
+  Box original;
+  original.config(1,membership);
+  assert(original.arrival(1));
+  std::map<std::string,std::vector<uint8_t>> saved;
+  for(const auto& file:SD.files)
+    if(file.first.find(".msg")!=std::string::npos || file.first.find(".wav")!=std::string::npos)
+      saved[file.first]=file.second->bytes;
+  assert(saved.size()==2);
+
+  Box reboot;
+  auto& d=reboot.home;
+  auto& h=reboot.history;
+  assert(reboot.book.sync==GroupBook::Sync::Pending && h.active==1 && !h.archives);
+  assert(d.unread()==1 && d.lightCount==1 && h.newest==100);
+  d.sleep();
+  auto sleeping=d;sleeping.freeze();
+  assert(sleeping.unread()==1);
+  d.wake(1);
+  const auto reads=readOperations;
+  assert(reboot.controls.route('b',1,2) && d.groupIndex==0);
+  assert(reboot.controls.route('b',1,3) && !d.isContact());
+  assert(reboot.controls.route('b',-1,4) && d.groupIndex==0);
+  assert(readOperations==reads && d.readOnlyGroup());
+  assert(reboot.controls.route('c',0,5) && !d.recording());
+  d.record(6);
+  assert(!d.recording() && !d.sendRequested);
+  d.play(7);
+  assert(d.playback==am1::Playing && d.playbackId==100);
+  d.audioProgress(1100,1107,true);
+  assert(!d.unread() && !d.lightCount && h.newest==-1);
+  reboot.config(2,membership);
+  assert(d.groupSend);
+  reboot.config(3,nullptr);
+  Box inactive;
+  assert(!inactive.history.active && inactive.history.archives==1);
+  assert(inactive.controls.route('b',1,10) && !inactive.home.isContact());
+  assert(inactive.controls.route('b',-1,11) && !inactive.home.inGroup());
+  for(const auto& file:saved)assert(SD.files.at(file.first)->bytes==file.second);
+  SD.files.clear();
+}
+
 int main(){
+  savedGroupsBeforeSync();
   fullGroupBook();
   cachedCards();
   draftRecovery();
@@ -304,8 +366,9 @@ int main(){
   Box reboot;reboot.config(3,membership);assert(reboot.history.select(0));
   assert(reboot.home.draft()->state==am1::DraftReady);
   reboot.config(4,nullptr);assert(!reboot.home.groupSend && reboot.history.rows==17);
+  assert(!reboot.home.inGroup());
   reboot.config(5,"bbbbbbbb-1234-4123-8123-123456789000");
-  assert(reboot.home.draft()->state==am1::None && !reboot.arrival(99));
+  assert(reboot.history.select(0) && reboot.home.draft()->state==am1::None && !reboot.arrival(99));
   assert(reboot.home.unread()==0 && reboot.home.unreadFor(16)==13);
   assert(reboot.history.erase(true,0) && reboot.history.rows==0);
   assert(!reboot.arrival(99));
@@ -328,6 +391,9 @@ int main(){
   assert(alone.history.sent(id,900));
   assert(alone.history.row(0)->outgoing && std::string(alone.history.sender())=="You");
   alone.config(2,nullptr);alone.home.record(950);assert(!alone.home.recording());
+  assert(!alone.home.inGroup() && alone.history.archives==1);
+  alone.home.view=am1::GroupArchives;
+  assert(alone.controls.route('k',0,951) && alone.home.view==am1::History);
   assert(alone.history.row(0)->id==id);
   std::cout<<"Full direct card, muted arrivals, manual history, cutoff, reboot and rejoin passed\n";
 }
