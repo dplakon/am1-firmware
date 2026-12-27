@@ -221,7 +221,9 @@ struct Experience {
     if(view==History)return selectedRow(historyRow);
     auto d=draft();
     if(d && d->state==DraftReady)return &d->message;
-    return selected.group()?groups->latest(false):latest(selected.slot);
+    if(!selected.group())return latest(selected.slot);
+    auto first=groups->latest(true);
+    return first?first:groups->latest(false);
   }
   int receivedFor(int contact) const {if(frozen)return frozenContactReceived;if(history)return history->receivedFor(contact);int n=0;for(int i=0;i<count;i++)n+=messages[i].contact==contact && !messages[i].outgoing;return n;}
   int unreadFor(int contact) const {if(frozen)return frozenContactNew;if(history)return history->receivedFor(contact,true);int n=0;for(int i=0;i<count;i++)n+=messages[i].contact==contact && !messages[i].outgoing && !messages[i].listened;return n;}

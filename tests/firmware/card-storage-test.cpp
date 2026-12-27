@@ -7,7 +7,26 @@ void append(am1::Experience& d,int id,bool outgoing=false){
  if(outgoing)am1store::pathFor(id,m.path,sizeof(m.path));else{snprintf(m.path,sizeof(m.path),"/am1-box/m-%048x.wav",id);}
  d.nextId=id+1;assert(d.append(m));
 }
+// Byte-for-byte output of the same append on ebb360c.
+void directGolden(){
+ Storage storage;am1::Experience home;assert(storage.begin(home));
+ am1::Message m={100,0,500,false,true,0,false};
+ snprintf(m.path,sizeof(m.path),"/am1-box/m-%048x.wav",m.id);
+ assert(home.append(m));
+ auto hex=[](const char* path){
+   std::string value;
+   for(auto byte:SD.files.at(path)->bytes){
+     char pair[3];snprintf(pair,sizeof(pair),"%02x",byte);value+=pair;
+   }
+   return value;
+ };
+ assert(hex("/am1-box/history.bin")=="64000000f4010000000000002f616d312d626f782f6d2d3030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303036342e77617600a0644b31");
+ for(auto checkpoint:{"/am1-box/card0.bin","/am1-box/card1.bin"})
+   assert(hex(checkpoint)=="414d314341524431591a4c4801000000414d314e45543032020000002e0000008f7840d7007c5c3e65000000320000000000000000000000000000000000");
+ SD.files.clear();
+}
 int main(){
+ directGolden();
  const char* box="11111111-1111-4111-8111-111111111111";
  const char* epoch="22222222-2222-4222-8222-222222222222";
  auto openArchive=[](const char* box,const char* epoch){

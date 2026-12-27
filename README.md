@@ -157,7 +157,13 @@ Files under `/am1-box/`:
 
 | File | Purpose |
 | --- | --- |
-| `history.bin` | Immutable message records in arrival/send order |
+| `history.bin` | Immutable 80-byte direct messages in arrival/send order |
+| `group-history.bin` | Immutable 256-byte group messages by stable group slot, with inline dates and sender labels |
+| `group-card0.bin`, `group-card1.bin` | Verified group catalog length and generation |
+| `group-store.ready` | Presence marks completed group import |
+| `<group UUID>/<n>.msg` | Original GM01 records retained after import |
+| `<group UUID>/<membership UUID>.0`, `.1` | Alternating group draft descriptors |
+| `g-*.wav`, `*.wav.gone` | Incoming group audio and group deletion receipts |
 | `card0.bin`, `card1.bin` | Verified checkpoints for committed catalog length, volume and draft state |
 | `card-store.ready` | Published only after migration completes |
 | `users0.bin`, `users1.bin`, `users.ready` | Verified user IDs and display names for stable on-card conversation slots |
@@ -169,9 +175,11 @@ Files under `/am1-box/`:
 
 Initial migration builds `history.tmp` before publishing the catalog. When the marker is missing, the Box validates existing checkpoints and scans committed records before restoring it. A catalog with no valid checkpoint requires manual recovery. Back up the entire card before repair.
 
-An uncommitted partial catalog tail is ignored and overwritten on retry. Receive acknowledgements follow verified storage commits. A failed checkpoint save blocks further storage changes until restart. The Box skips individual direct catalog entries that fail checksum or field validation and occupied group `.msg` files it cannot read. Their slots stay reserved and their audio stays on the card. Serial reports the first affected direct slot and group filename per boot. A short or inaccessible direct catalog or two invalid checkpoints still stop storage. An interrupted group delivery can reuse an existing WAV only when its bytes match the verified download.
+On the first group boot, the Box reads numbered GM01 files in numeric order within each saved group, including archives. It logs and skips unreadable or damaged files. It verifies records in `group-history.tmp` and both group checkpoints before renaming the catalog and creating `group-store.ready`. A power cut before publication leaves the original files available to retry. **Keep the marker with the catalog.** Removing it requests a fresh import. Older firmware sees the original files only. New group messages have no `.msg` copy, and after publication the Box does not import files added by a downgrade.
 
-Deletion writes and verifies its receipt before removing audio. Clear history operates message by message: an interrupted clear leaves completed deletions intact and remaining messages available for a retry. Small catalog entries and receipts remain after deleting audio and still consume real SD space. Natural filesystem/file-size and identifier limits apply.
+Both catalogs ignore uncommitted partial tails and overwrite them on retry. Receive acknowledgements follow verified storage commits. A checkpoint write failure blocks further appends to that catalog until restart. Serial reports the first damaged record in each catalog. A short or inaccessible catalog or two invalid checkpoints stop the affected store. An interrupted group delivery can reuse an existing WAV only when its bytes match the verified download.
+
+Direct deletion verifies a receipt before removing audio. Group deletion retains the WAV and hides the row with a `.gone` receipt. Clear history operates message by message: an interrupted clear leaves completed deletions intact and remaining messages available for a retry. Small catalog entries and receipts remain after deleting audio and still consume real SD space. Natural filesystem/file-size and identifier limits apply.
 
 Date labels show local queue acceptance time for sent messages and local receipt time for incoming messages, not the sender’s original recording time. Old messages or messages without a reliable clock/date record show **Date unavailable**.
 
@@ -198,7 +206,8 @@ Date labels show local queue acceptance time for sent messages and local receipt
 | `ContactBook.h`, `ContactSettingsUI.h` | Stable user slots for the Allowlist, draft and history navigation |
 | `IdleShapes.h` | Procedurally shaded campaign shapes for the empty sleep screen; no image assets or extra framebuffer |
 | `DisplayCanvas.h` | Eight-row RGB565 rendering buffer, 5,120 bytes |
-| `Storage.h` | Card-backed catalog, checkpoints, receipts and migration orchestration |
+| `Catalog.h` | Shared append, checkpoint, record cache and receipt operations |
+| `Storage.h`, `GroupCatalog.h` | Direct and group formats, boot recovery and import |
 | `LegacyStorage.h`, `Manifest.h` | Legacy index reader/import support and metadata encoding |
 | `MicRecorder.h`, `MicFilter.h`, `StreamingWav.h` | I²S microphone capture, filtering and durable WAV output |
 | `SdPlayer.h`, `Wav.h` | WAV parsing and I²S speaker playback |

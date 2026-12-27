@@ -18,6 +18,8 @@ inline int64_t writeBudget=-1;
 class File {
   std::shared_ptr<FakeFileData> node;size_t pos=0;bool writable=false;
 public:
+  std::string directory,last;
+  std::string getNextFileName();
   File()=default;
   File(std::shared_ptr<FakeFileData> n,bool w):node(n),writable(w){}
   explicit operator bool() const{return bool(node);}
@@ -45,7 +47,12 @@ public:
   File open(const char* path,int mode){
     ++readOperations;++opens[path];
     auto it=files.find(path);
-    if(mode==FILE_READ)return it==files.end() || unreadablePath==path ? File() : File(it->second,false);
+    if(mode==FILE_READ){
+      if(it==files.end() || unreadablePath==path)return {};
+      File f(it->second,false);
+      f.directory=path;
+      return f;
+    }
     ++writeOperations;
     auto n=std::make_shared<FakeFileData>();files[path]=n;return File(n,true);
   }
@@ -55,3 +62,11 @@ public:
   bool rename(const char* from,const char* to){++writeOperations;if(failRename || !exists(from) || exists(to))return false;files[to]=files[from];files.erase(from);return true;}
 };
 inline FakeSD SD;
+
+inline std::string File::getNextFileName(){
+  ++readOperations;
+  const auto prefix=directory+"/";
+  auto it=SD.files.upper_bound(last.empty()?prefix:last);
+  if(it==SD.files.end() || it->first.find(prefix)!=0)return {};
+  return last=it->first;
+}
