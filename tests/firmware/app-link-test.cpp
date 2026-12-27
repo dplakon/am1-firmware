@@ -54,7 +54,8 @@ bool contactsUsable=true;
 bool applyTestContacts(const Allowlist&){return contactsUsable;}
 struct Box {
   am1::FirmwareUpdateRecord update;
-  AppLink client{update, observeOperationalSync, applyTestContacts};
+  LinkScheduler scheduler;
+  AppLink client{scheduler,update, observeOperationalSync, applyTestContacts};
   uint32_t now=0;
   time_t epoch=0;
   bool mounted=true,storageReady=true,allowed=true;
@@ -281,7 +282,7 @@ void credentialPersistence() {
   assert(appNvs.at("operational")=="damaged");
   appNvs["operational"]=saved;
   const am1::FirmwareUpdateRecord idle;
-  AppLink wrongChip(idle); wrongChip.begin("000000000002",device,true);
+  AppLink wrongChip(damaged.scheduler,idle); wrongChip.begin("000000000002",device,true);
   assert(!wrongChip.operational() && appNvs.at("operational")==saved);
   {
     Box b; appNvs["bootstrap"]="untouched legacy value";
@@ -447,7 +448,7 @@ void installedCardUpgrade() {
   old.exchange(Route::Snapshot,response(200,snapshot));
   assert(!SD.exists("/am1-owner.bin"));
   const auto savedPairing=appNvs.at("operational");
-  AppLink upgrade(old.update);
+  AppLink upgrade(old.scheduler,old.update);
   upgrade.begin(chip,device,false);
   auto& mirror=SD.files.at(snapshotFiles[1])->bytes;
   const auto saved=mirror;
@@ -458,7 +459,7 @@ void installedCardUpgrade() {
   am1wav::put32(mirror.data()+88,am1store::crc(mirror.data(),88));
   assert(upgrade.openAssignedArchive()==ArchiveAccess::Legacy);
   mirror=saved;
-  AppLink otherBox(old.update);
+  AppLink otherBox(old.scheduler,old.update);
   otherBox.begin(chip,bensBox,false);
   assert(otherBox.openAssignedArchive()==ArchiveAccess::Legacy);
   assert(!SD.exists("/am1-owner.bin"));
@@ -555,7 +556,7 @@ void durableConfigAndCheckIn() {
   assert(reboot.client.openAssignedArchive()==ArchiveAccess::Ready);
   const auto marker=SD.files.at("/am1-owner.bin")->bytes;
   assert(reboot.client.openAssignedArchive()==ArchiveAccess::Ready);
-  AppLink other(reboot.update);
+  AppLink other(reboot.scheduler,reboot.update);
   other.begin(chip,bensBox,false);
   assert(other.openAssignedArchive()==ArchiveAccess::Locked);
   reboot.exchange(Route::Health,response(409,errorBody("box_not_linked")));
@@ -673,7 +674,8 @@ void timeoutAndRateBudgets() {
     linked.exchange(Route::Health,response(204));
   }
 
-  AppHTTP http;
+  LinkScheduler scheduler;
+  AppHTTP http(scheduler);
   char id[37]; freshUuid(id);
   scripted::response=response(200,code);
   uint32_t nearWrap=UINT32_MAX-500;

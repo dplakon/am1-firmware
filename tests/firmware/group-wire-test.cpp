@@ -26,7 +26,8 @@ string jsonResponse(const string& json) {
 
 struct Household {
   GroupBook groups;
-  GroupService transfer;
+  LinkScheduler link;
+  GroupService transfer{link};
   GroupHistory history;
   am1::Experience device;
   Storage storage;
@@ -63,8 +64,8 @@ void checkUpload(const path& dir,const string& wav) {
   auto file=SD.open(draft.path,FILE_WRITE);
   assert(file.write(reinterpret_cast<const uint8_t*>(wav.data()),wav.size())==wav.size());
   file.close();
-  am1message::TransferBuffers buffers{};
-  MessageUploader uploader{buffers};
+  sender.transfer.suspend();
+  MessageUploader uploader{sender.link};
   scripted::response=readWire(dir/"group-accepted.http");
   assert(uploader.beginGroup(draft,uuid.c_str(),secret.c_str(),entry->groupId,entry->membershipId,0));
   for (uint32_t i=1;i<60000 && !uploader.finished();++i) uploader.service(i);
@@ -203,7 +204,7 @@ void savedPlayback(const string& wav){
   Household saved;
   for(const auto& [file,count]:SD.opens)assert(file.find(".msg")==string::npos);
   auto& home=saved.device;
-  assert(!saved.groups.available && home.unread()==1 && before==cardHashes());
+  assert(saved.groups.sync==GroupSync::Unknown && home.unread()==1 && before==cardHashes());
   home.health=am1::Offline;
   auto reads=readOperations;
   home.browse(1,1);
@@ -227,13 +228,19 @@ void savedPlayback(const string& wav){
   home.record(608);
   assert(home.selected.group());
 
-  // A successful configuration normally enables sending. Simulate its
-  // availability bit, then use the real transport to process the 404.
+  // An unchanged revision confirms availability without rewriting the index.
   home.health=am1::Ready;
-  saved.groups.available=true;
-  assert(saved.history.refresh() && home.canSend());
+  saved.exchange("config",jsonResponse("{\"revision\":"+std::to_string(saved.groups.revision)+
+      R"(,"offset":0,"more":false,"groups":[]})"));
+  assert(saved.groups.sync==GroupSync::Synced && saved.history.refresh() && home.canSend());
+  saved.exchange("next",success);
+  saved.groups.offline=true;
+  assert(saved.history.refresh() && !home.canSend() && home.onDial(home.selected) && home.unread()==1);
+  home.play(610);assert(home.playback==am1::Playing);home.stop();
+  saved.groups.offline=false;
+  assert(saved.history.refresh() && home.canSend() && before==cardHashes());
   saved.exchange("config","HTTP/1.1 404 Not Found\r\n\r\n");
-  assert(!saved.groups.available && !home.canSend() && saved.history.refresh());
+  assert(saved.groups.sync==GroupSync::Unsupported && !home.canSend() && saved.history.refresh());
   home.browse(-1,700);home.browse(1,701);
   assert(home.selected.group() && home.selected.slot==0 && home.unread()==1);
   home.play(702);assert(home.playback==am1::Playing);
@@ -309,6 +316,6 @@ int main(int argc,char** argv) {
   Household twice;
   assert(!twice.groups.get(0)->muted && twice.device.unread()==0);
   twice.exchange("config","HTTP/1.1 404 Not Found\r\n\r\n");
-  assert(!twice.groups.available && twice.history.total==1);
+  assert(twice.groups.sync==GroupSync::Unsupported && twice.history.total==1);
   std::cout<<"Group wire: streamed "<<wav.size()<<" bytes, stale confirmation, restart, replay, ACK and offline preferences passed\n";
 }

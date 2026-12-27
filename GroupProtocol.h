@@ -47,7 +47,7 @@ struct Snapshot {
       return offset<=start+8 && parseEntry(element,entry)
           && (unchanged || book.stage(entry,device.nextId-1));
     }) || (more && offset==start)) return false;
-    if (unchanged) { more=false; book.available=true; return true; }
+    if (unchanged) { more=false; book.sync=GroupSync::Synced; return true; }
     return more || book.finishSnapshot(device,now);
   }
 };
@@ -127,7 +127,7 @@ inline bool headers(char* text,bool expectAudio,int& status,Delivery& item,uint3
   if (headers.unsupported || reply.chunked) return false;
   length=reply.length;
   if (status==204) return !length;
-  if (!expectAudio) return status==200 && reply.hasLength && length<=8192;
+  if (!expectAudio) return status==200 && reply.hasLength && length<=kSnapshotBytes;
   headers.seen|=am1message::MessageKey;
   if (seen!=5 || !headers.validFor(am1message::Operation::Poll,reply)) return false;
   item.duration=reply.duration; item.crc=reply.crc; item.length=reply.length;
