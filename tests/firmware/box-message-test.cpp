@@ -329,7 +329,7 @@ void damagedGroupIndex() {
       "\r\nX-AM1-Recording: "+deviceId+"\r\nX-AM1-Label: QWxleA");
   exchange("next",poll);
   exchange("confirm",response(204));
-  assert(history.select(0) && history.rows==1 && SD.files.count(dir+"/1.msg"));
+  assert(history.select(0) && history.rows==1 && !SD.files.count(dir+"/1.msg") && SD.files.at(GroupFormat::history)->bytes.size()==256);
   auto& bytes=SD.files.at(history.row(0)->path)->bytes;
   assert(string(bytes.begin(),bytes.end())==wav());
   exchange("ack",response(204));

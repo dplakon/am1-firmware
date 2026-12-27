@@ -22,10 +22,13 @@ inline void encodeMessage(uint8_t*& p,const am1::Message& m){
   am1wav::put32(p,m.id);p+=4;am1wav::put32(p,m.duration);p+=4;
   *p++=m.sample;*p++=m.contact;*p++=m.listened;*p++=m.outgoing;memcpy(p,m.path,64);p+=64;
 }
-inline bool decodeMessage(const uint8_t*& p,am1::Message& m){
+inline bool decodeCore(const uint8_t*& p,am1::Message& m){
   m={};m.id=am1wav::u32(p);p+=4;m.duration=am1wav::u32(p);p+=4;m.sample=*p++;m.contact=*p++;
   if(p[0]>1 || p[1]>1)return false;m.listened=*p++;m.outgoing=*p++;memcpy(m.path,p,64);p+=64;
-  return validMessage(m);
+  return true;
+}
+inline bool decodeMessage(const uint8_t*& p,am1::Message& m){
+  return decodeCore(p,m) && validMessage(m);
 }
 // Versioned, explicit little-endian format; no compiler-dependent struct layout.
 inline size_t encode(const am1::Experience& d,uint32_t generation,uint8_t* out){

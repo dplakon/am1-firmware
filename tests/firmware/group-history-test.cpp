@@ -40,16 +40,38 @@ struct Box {
 };
 
 void damagedHistory(bool unreadable){
-  Box box;
-  box.config(1,membership);
-  assert(box.arrival(1) && box.arrival(2) && box.arrival(3));
+  Storage card;am1::Experience home;GroupBook book;
+  assert(card.begin(home) && book.begin(own) && book.startSnapshot(1));
+  GroupEntry entry;
+  strcpy(entry.groupId,group);strcpy(entry.membershipId,membership);strcpy(entry.name,"Sibs");
+  entry.canSend=true;
+  assert(book.stage(entry,0) && book.finishSnapshot(home,0));
+  home.nextId=103;assert(card.save(home));
   const std::string dir=std::string("/am1-box/")+group+"/";
+  SD.mkdir(dir.substr(0,dir.size()-1).c_str());
+  for(int i=0;i<3;++i){
+    uint8_t data[260]{};
+    memcpy(data,"GM01",4);am1wav::put32(data+4,100+i);am1wav::put32(data+8,1100);
+    am1wav::put32(data+12,1704067200+i);
+    memcpy(data+17,membership,37);
+    char delivery[37];snprintf(delivery,sizeof(delivery),"ffffffff-1234-4123-8123-%012d",i+1);
+    memcpy(data+54,delivery,37);memcpy(data+91,"Jeanne",7);
+    am1wav::put32(data+256,am1store::crc(data,256));
+    const auto file=dir+std::to_string(i==2?10:i)+".msg";
+    assert(SD.open(file.c_str(),FILE_WRITE).write(data,260)==260);
+    const auto wav=std::string("/am1-box/g-")+delivery+".wav";
+    uint8_t sample=i+1;
+    assert(SD.open(wav.c_str(),FILE_WRITE).write(&sample,1)==1);
+  }
   if(unreadable)SD.unreadablePath=dir+"1.msg";
   else SD.files.at(dir+"1.msg")->bytes[10]^=1;
+  Serial.lines.clear();
+  Box box;
+  assert(box.history.select(0) && box.history.row(0)->eventTime==1704067202);
+  assert(std::string(box.history.sender())=="Jeanne");
   std::map<std::string,std::vector<uint8_t>> original;
   for(const auto& item:SD.files)original[item.first]=item.second->bytes;
-  Serial.lines.clear();
-  box.book.available=false;
+  box.book.available=true;
   // Availability alone no longer rescans files. Force the damage scan.
   assert(box.history.changed() && box.history.refresh(true) && !box.history.changed());
   assert(box.history.select(0) && box.history.rows==2 && box.history.unread==2);
@@ -62,9 +84,10 @@ void damagedHistory(bool unreadable){
   for(int i=0;i<100;++i)assert(!box.history.changed() && box.history.refresh());
   assert(SD.opens.empty() && SD.files.size()==original.size());
   for(const auto& item:original)assert(SD.files.at(item.first)->bytes==item.second);
+  assert(box.arrival(3) && box.history.rows==2); // Imported delivery replay.
   assert(box.arrival(4) && box.arrival(4) && box.history.rows==3);
-  assert(SD.files.count(dir+"3.msg") && !SD.files.count(dir+"4.msg"));
-  assert(Serial.lines.find("1.msg")!=std::string::npos && std::count(Serial.lines.begin(),Serial.lines.end(),'\n')==1);
+  assert(!SD.files.count(dir+"3.msg") && SD.files.at(GroupFormat::history)->bytes.size()==3*256);
+  assert(Serial.lines.find("1.msg")!=std::string::npos && Serial.lines.find("1.msg")==Serial.lines.rfind("1.msg"));
   for(const auto& item:original)
     if(item.first.find(dir)==0 || item.first.find(".wav")!=std::string::npos)
       assert(SD.files.at(item.first)->bytes==item.second);
@@ -79,9 +102,93 @@ void damagedHistory(bool unreadable){
   SD.open(path,FILE_WRITE).close();
   assert(reboot.home.finishRecording(900,path,910) && reboot.card.save(reboot.home));
   assert(reboot.history.saveDraft() && reboot.history.sent(id,920));
-  assert(SD.files.count(dir+"4.msg") && SD.files.at(dir+"1.msg")->bytes==original.at(dir+"1.msg"));
+  assert(!SD.files.count(dir+"4.msg") && SD.files.at(dir+"1.msg")->bytes==original.at(dir+"1.msg"));
   SD.unreadablePath.clear();
-  if(unreadable)assert(reboot.history.refresh(true) && reboot.history.rows==5);
+  if(unreadable)assert(reboot.history.refresh(true) && reboot.history.rows==4);
+  SD.files.clear();
+}
+
+// A legacy send left its draft descriptors on the card. The newest draft
+// must stay suppressed even if that send was subsequently hidden.
+void importedSentDraft(){
+  Box box;
+  box.config(1,membership);
+  assert(box.history.select(0));
+  for(int i=0;i<2;++i){
+    box.home.record(1000*i);
+    char path[64];
+    am1store::pathFor(box.home.groupDraft.message.id,path,sizeof(path));
+    SD.open(path,FILE_WRITE).close();
+    assert(box.home.finishRecording(900,path,1000*i+900));
+    assert(box.card.save(box.home) && box.history.saveDraft());
+  }
+  const std::string dir=std::string("/am1-box/")+group+"/";
+  const auto descriptor=dir+membership;
+  auto data=SD.files.at(descriptor+".1")->bytes;
+  memcpy(data.data()+91,"You",4);
+  am1wav::put32(data.data()+256,am1store::crc(data.data(),256));
+  const auto source=dir+"0.msg";
+  assert(SD.open(source.c_str(),FILE_WRITE).write(data.data(),data.size())==data.size());
+  for(auto path:{GroupFormat::history,GroupFormat::marker,GroupFormat::checkpoints[0],GroupFormat::checkpoints[1]})
+    SD.files.erase(path);
+  SD.opens.clear();
+  Box imported;
+  assert(SD.opens.at(descriptor+".0")==1 && SD.opens.at(descriptor+".1")==1);
+  assert(imported.history.select(0) && imported.home.groupDraft.state==am1::None);
+  assert(imported.history.row(0)->outgoing && imported.history.row(0)->id==101);
+  assert(imported.history.erase(false,101));
+  Box reboot;
+  assert(reboot.history.select(0) && !reboot.history.rows && reboot.home.groupDraft.state==am1::None);
+  assert(SD.files.at(source)->bytes==data);
+  SD.files.clear();
+}
+
+void interruptedAppend(){
+  const std::string audio="/am1-box/g-ffffffff-1234-4123-8123-000000000001.wav";
+  for(int budget:{40,256+5,256+20+5}){
+    Box box;
+    box.config(1,membership);
+    // ID reservation rotates both direct copies before the WAV rename.
+    writeBudget=2*SD.files.at("/am1-box/card0.bin")->bytes.size()+budget;
+    assert(!box.arrival(1));
+    writeBudget=-1;
+    auto original=SD.files.at(audio);
+    assert(original->bytes==std::vector<uint8_t>{1});
+    Box retry;
+    assert(retry.history.total==(budget>276?1:0));
+    assert(retry.arrival(1) && retry.arrival(1) && retry.history.total==1);
+    assert(SD.files.at(audio)==original && SD.files.at(GroupFormat::history)->bytes.size()==256);
+    assert(retry.history.select(0));
+    const int id=retry.history.row(0)->id;
+    assert(retry.history.markHeard(id));
+    Box heard;
+    assert(!heard.home.unread() && heard.history.select(0) && heard.history.row(0)->listened);
+    assert(heard.history.erase(false,id));
+    Box gone;
+    assert(!gone.history.total && gone.arrival(1) && !gone.history.total);
+    assert(SD.files.at(audio)==original);
+    for(auto& file:SD.files)assert(file.first.find(".msg")==std::string::npos);
+    SD.files.clear();
+  }
+}
+
+void catalogDamage(){
+  Box box;
+  box.config(1,membership);
+  assert(box.arrival(1) && box.arrival(2) && box.arrival(3));
+  auto& bytes=SD.files.at(GroupFormat::history)->bytes;
+  bytes[256+150]^=1;
+  SD.files.at(GroupFormat::checkpoints[0])->bytes[8]^=1;
+  Box fallback;
+  assert(fallback.history.select(0) && fallback.history.rows==2);
+  assert(fallback.history.row(0)->id==102 && fallback.history.row(1)->id==100);
+  assert(fallback.arrival(4) && fallback.history.rows==3);
+  assert(bytes[256+150]!=uint8_t('A') && bytes.size()==4*256);
+  bytes.pop_back();
+  auto before=writeOperations;
+  GroupHistory broken;
+  assert(!broken.begin(fallback.book,fallback.home,fallback.card));
+  assert(before==writeOperations && bytes.size()==4*256-1);
   SD.files.clear();
 }
 
@@ -141,7 +248,7 @@ void fullGroupBook(){
     reboot.home.browse(-1,2);
     assert(reboot.home.selected.group() && reboot.home.selected.slot==i && reboot.history.rows==2);
     assert(reboot.history.latest(true)->id==100+2*i);
-    assert(reboot.history.latest(false)->id==101+2*i);
+    auto frame=reboot.home;frame.freeze();assert(frame.current()->id==100+2*i);
     assert(std::string(reboot.history.sender())=="Group "+std::to_string(i));
   }
   assert(readOperations==reads);
@@ -172,9 +279,9 @@ void cachedCards(){
   d.browse(1,10);assert(d.selected.group() && d.selected.slot==0);
   for(int i=0;i<25;++i){
     assert(h.select(0) && h.rows==3 && h.unread==3 && !strcmp(d.groupName,"First"));
-    assert(h.latest(true)->id==100 && h.latest(false)->id==102);
+    assert(h.latest(true)->id==100);
     auto screen=d;screen.freeze();
-    assert(screen.current()->id==102 && !strcmp(screen.groupSender,"Aunt Jeanne"));
+    assert(screen.current()->id==100 && !strcmp(screen.groupSender,"Aunt Jeanne"));
     d.browse(1,11);assert(d.selected.slot==1 && !d.canSend());
     d.browse(1,11);assert(d.selected.group() && d.selected.slot==2);
     screen=d;screen.freeze();
@@ -228,18 +335,19 @@ void draftRecovery(){
   auto& h=afterRename.history;
   assert(h.select(0) && afterRename.home.groupDraft.state==am1::DraftReady);
   assert(afterRename.home.current()->id==id && afterRename.home.current()->duration==950);
-  SD.failRename=true;
+  writeBudget=100;
   assert(!h.sent(id,2000) && afterRename.home.current()->id==id);
-  SD.failRename=false;
+  writeBudget=-1;
   SD.opens.clear();
   assert(h.sent(id,2100) && h.rows==13 && h.total==13 && h.incoming==12);
   for(auto& item:SD.opens)assert(item.first.find(".msg")==std::string::npos);
   reads=readOperations;
   assert(h.select(0) && afterRename.home.groupDraft.state==am1::None);
-  assert(h.latest(false)->id==111 && h.latest(true)->id==100 && readOperations==reads);
+  assert(h.latest(true)->id==100 && readOperations==reads);
+  assert(h.latest(false)->id==111);
   SD.opens.clear();
   Box reboot;
-  for(auto& item:SD.opens)if(item.first.find(".msg")!=std::string::npos)assert(item.second==1);
+  for(auto& item:SD.opens)assert(item.first.find(".msg")==std::string::npos);
   reads=readOperations;
   assert(reboot.history.select(0) && reboot.home.groupDraft.state==am1::None && readOperations==reads);
   assert(reboot.history.row(0)->id==id && readOperations>reads);
@@ -322,6 +430,9 @@ int main(){
   damagedHistory(false);
   damagedHistory(true);
   interruptedGroupPublish();
+  importedSentDraft();
+  interruptedAppend();
+  catalogDamage();
   Box box;auto& d=box.home;
   assert(d.lastSetting()==5);
   box.config(1,membership);

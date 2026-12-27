@@ -114,17 +114,84 @@ void prepareSavedCard(const string& wav){
     assert(h.receive(0,id,entry.membershipId,"Jeanne",500,"/am1-box/group.part"));
   }
   assert(h.select(0));
+  // Recreate the GM01 directory shared by #21, #24 and #25. Use the
+  // server WAV and real GroupBook, direct storage and draft serializers.
+  const string dir="/am1-box/"+string(entry.groupId);
+  assert(SD.mkdir(dir.c_str()));
+  for(int i=0;i<3;++i){
+    auto m=h.row(2-i);
+    assert(m && !m->outgoing);
+    uint8_t data[260]{};
+    memcpy(data,"GM01",4);
+    am1wav::put32(data+4,m->id);am1wav::put32(data+8,m->duration);
+    am1wav::put32(data+12,1704067200+i);
+    memcpy(data+17,entry.membershipId,37);
+    memcpy(data+54,m->path+strlen("/am1-box/g-"),36);
+    strcpy(reinterpret_cast<char*>(data+91),i?"Other":"Jeanne");
+    am1wav::put32(data+256,am1store::crc(data,256));
+    const auto path=dir+"/"+std::to_string(i)+".msg";
+    assert(SD.open(path.c_str(),FILE_WRITE).write(data,sizeof(data))==sizeof(data));
+  }
   assert(h.markHeard(h.row(0)->id));
   assert(h.erase(false,h.row(1)->id));
   am1::Message direct={d.nextId++,0,500,false,true,0,false};
   snprintf(direct.path,sizeof(direct.path),"/am1-box/m-%048x.wav",direct.id);
   SD.open(direct.path,FILE_WRITE).close();
   assert(d.append(direct) && setup.storage.eraseHistory(d,false,direct.id,1));
+  // The simulated old card predates all four group catalog files.
+  for(auto path:{GroupFormat::history,GroupFormat::marker,GroupFormat::checkpoints[0],GroupFormat::checkpoints[1]})
+    SD.files.erase(path);
 
+}
+
+void verifyMigration(){
+  const auto source=cardHashes();
+  auto unchanged=[&]{
+    const auto current=cardHashes();
+    for(const auto& [file,hash]:source)assert(current.at(file)==hash);
+  };
+  const auto old=SD.files;
+  for(int budget:{-1,300,3*256+7,3*256+27}){
+    SD.files=old;
+    if(budget>=0){
+      Storage card;am1::Experience home;GroupBook groups;GroupHistory history;
+      assert(card.begin(home) && groups.begin(box));
+      writeBudget=budget;
+      assert(!history.begin(groups,home,card) && !SD.exists(GroupFormat::marker));
+      writeBudget=-1;
+      unchanged();
+    }
+    Household migrated;
+    unchanged();
+    const auto& bytes=SD.files.at(GroupFormat::history)->bytes;
+    assert(bytes.size()==3*256 && SD.exists(GroupFormat::marker));
+    for(int i=0;i<3;++i){
+      const auto p=bytes.data()+i*256;
+      assert(am1wav::u32(p+252)==am1store::crc(p,252) && p[251]==0);
+      assert(am1wav::u32(p+247)==1704067200u+i && p[9]==0);
+    }
+    auto& h=migrated.history;
+    assert(h.select(0) && h.rows==2 && h.incoming==2 && h.unread==1 && migrated.device.unread()==1);
+    assert(h.row(0)->listened && h.row(0)->eventTime==1704067202 && string(h.sender())=="Other");
+    assert(!h.row(1)->listened && h.row(1)->eventTime==1704067200 && string(h.sender())=="Jeanne");
+    auto frame=migrated.device;
+    frame.freeze();
+    assert(string(frame.groupSender)=="Jeanne");
+    unchanged();
+  }
+  // Cut immediately after rename. Repeat even if a partial destination exists.
+  SD.files.erase(GroupFormat::marker);
+  SD.files.at(GroupFormat::history)->bytes.resize(100);
+  Household retry;
+  assert(retry.history.total==2 && SD.files.at(GroupFormat::history)->bytes.size()==768);
+  unchanged();
+  std::cout<<"GM01 import, record/checkpoint cuts and pre-marker retry: "<<source.size()<<" original SHA-256 entries unchanged\n";
 }
 
 void savedPlayback(const string& wav){
   prepareSavedCard(wav);
+  verifyMigration();
+  SD.opens.clear();
   const auto before=cardHashes();
   for(auto suffix:{".msg",".wav",".heard",".gone",".deleted","history.bin","card0.bin","card1.bin",
                    "groups0.idx","groups1.idx",".0"}){
@@ -134,6 +201,7 @@ void savedPlayback(const string& wav){
   }
   const auto writes=writeOperations;
   Household saved;
+  for(const auto& [file,count]:SD.opens)assert(file.find(".msg")==string::npos);
   auto& home=saved.device;
   assert(!saved.groups.available && home.unread()==1 && before==cardHashes());
   home.health=am1::Offline;
