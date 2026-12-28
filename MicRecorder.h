@@ -26,7 +26,7 @@ class MicRecorder {
   const char* workerError="";
   int16_t pending[2048];
   StreamingWav wav;
-  static constexpr size_t stageBytes=24*1024;
+  size_t stageBytes=0;
   int16_t* stage=nullptr;
   size_t staged=0;
   std::atomic<bool> opening{false};
@@ -38,7 +38,7 @@ class MicRecorder {
     const uint32_t start=millis();
     if(reserveId)audioId=reserveId(audioId);
     if(audioId<0)openError="Checking IDs; retry";
-    else if(!wav.begin(audioId))openError=wav.error;
+    else if(!wav.begin(audioId,reserveId!=nullptr))openError=wav.error;
     Serial.printf("[MIC] open id=%d ms=%lu result=%s\n",audioId,
                   (unsigned long)(millis()-start),openError[0]?openError:"ok");
   }
@@ -49,7 +49,7 @@ class MicRecorder {
     vTaskDelete(nullptr);
   }
   void freeStage(){
-    heap_caps_free(stage);stage=nullptr;staged=0;
+    heap_caps_free(stage);stage=nullptr;stageBytes=staged=0;
   }
   bool flushStage(){
     if(openError[0]){error=openError;return false;}
@@ -207,21 +207,39 @@ private:
   }
 public:
   void release(){releaseCapture();freeStage();wav.abort();}
+  // A successful reservation must confirm both names missing (Storage::unusedId).
   bool begin(int id,int (*reserve)(int)=nullptr){
     release();error=openError="";captured=0;level=peakLevel=workerLevel=workerPeak=0;
     clipped=workerClipped=false;workerError="";workerDone=true;
     audioId=id;reserveId=reserve;
-    // Leave room for the smallest FIFO, six DMA buffers, both tasks and
-    // 16 KiB of driver, filesystem and network overhead.
-    constexpr size_t minimum=stageBytes+16384+6*dmaFrames*8+2*taskBytes+16384;
-    if(heap_caps_get_free_size(dmaCaps)>=minimum)
-      stage=static_cast<int16_t*>(heap_caps_malloc(stageBytes,MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT));
+    // Minimum FIFO, six stereo DMA blocks, both stacks and 16 KiB
+    // for driver, filesystem and network overhead. Only foreground PCM
+    // can live in PSRAM. DMA and task stacks still need internal memory.
+    constexpr size_t reserveBytes=16384+6*dmaFrames*2*sizeof(int32_t)+2*taskBytes+16384;
+    constexpr size_t tiers[]={24576,16384,12288};
+    const size_t freeBytes=heap_caps_get_free_size(dmaCaps);
+    const size_t largest=heap_caps_get_largest_free_block(dmaCaps);
+    constexpr uint32_t external=MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT;
+    constexpr uint32_t internal=MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT;
+    bool psram=false;
+    if(freeBytes>=reserveBytes && largest>=16384){
+      const size_t externalBlock=heap_caps_get_largest_free_block(external);
+      for(size_t bytes:tiers){
+        if(bytes<=externalBlock)
+          stage=static_cast<int16_t*>(heap_caps_malloc(bytes,external));
+        psram=stage!=nullptr;
+        if(!stage && freeBytes>=reserveBytes+bytes && largest>=bytes)
+          stage=static_cast<int16_t*>(heap_caps_malloc(bytes,internal));
+        if(stage){stageBytes=bytes;break;}
+      }
+    }
     if(stage){
       const auto result=startMic();
       if(result==ESP_OK){
         opening=true;
         if(xTaskCreatePinnedToCore(openTask,"am1-open",taskBytes,this,2,nullptr,0)==pdPASS){
-          Serial.printf("[MIC] async stage=%u bytes\n",unsigned(stageBytes));
+          Serial.printf("[MIC] async stage=%u free=%u largest=%u memory=%s\n",
+                        unsigned(stageBytes),unsigned(freeBytes),unsigned(largest),psram?"PSRAM":"internal");
           return true;
         }
         opening=false;
