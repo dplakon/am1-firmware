@@ -664,7 +664,9 @@ void setup(){
   if(!identity.begin(hardwareID))startupError("Identity error","Service required. Do not erase flash.");
   appLink.begin(hardwareID,identity.uuid,false);
   bootStage(BootHistory);
+  const unsigned long storageStart=millis();
   openAssignedStorage();
+  Serial.printf("[BOOT] storage_open_ms=%lu\n",millis()-storageStart);
   printSDStatus();
   Serial.printf("[BOOT] reset_reason=%d previous_stage=%s\n",int(esp_reset_reason()),bootLabel(previousBootStage));
   contacts.attach(device);

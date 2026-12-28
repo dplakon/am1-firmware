@@ -38,7 +38,7 @@ class FakeSD {
 public:
   std::map<std::string,std::shared_ptr<FakeFileData>> files;
   std::map<std::string,uint64_t> opens;
-  std::string unreadablePath;
+  std::string unreadablePath,statFailurePath;
   bool failRename=false,failCreate=false;
   void (*beforeCreate)()=nullptr;
   uint64_t capacity=64*1024*1024;

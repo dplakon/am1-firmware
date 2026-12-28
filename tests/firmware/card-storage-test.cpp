@@ -74,7 +74,49 @@ void singleUseId(){
  assert(!SD.open(wav,FILE_READ) && reopened.unusedId(200)==201);
  SD.unreadablePath.clear();SD.files.clear();
 }
+void scanReceipts(){
+ Storage card;am1::Experience home;assert(card.begin(home));
+ for(int i=100;i<=105;++i)append(home,i);
+ auto path=[&](int id){return std::string(card.byId(id)->path);};
+ auto put=[](const std::string& name,const char* value){
+  auto f=SD.open(name.c_str(),FILE_WRITE);
+  assert(f.write(reinterpret_cast<const uint8_t*>(value),strlen(value))==strlen(value));
+ };
+ const auto missing=path(100),heard=path(101)+".heard",deleted=path(102)+".deleted";
+ const auto wrong=path(103),unreadable=path(104)+".deleted";
+ put(heard,ContactFormat::heard);
+ put(deleted,ContactFormat::deleted);
+ put(wrong+".heard","AM1-HEARX\n");
+ put(wrong+".deleted","AM1-DELETEX\n");
+ put(unreadable,ContactFormat::deleted);
+ SD.unreadablePath=unreadable;
+ SD.statFailurePath=heard; // Unknown, but the exact contents can still be read.
+ const auto history=ContactFormat::history;
+ SD.files.at(history)->bytes[5*ContactFormat::size]^=1;
+ SD.opens.clear();
+ const auto writes=writeOperations;
+ Storage reboot;assert(reboot.begin(home));
+ assert(reboot.size()==4 && reboot.unreadCount()==3 && writes==writeOperations);
+ assert(SD.opens[history]==1 && SD.files.at(history).use_count()==1);
+ assert(!SD.opens.count(missing+".heard") && !SD.opens.count(missing+".deleted"));
+ assert(SD.opens[heard]==1 && SD.opens[deleted]==1 && SD.opens[unreadable]==1);
+ assert(reboot.at(0)->id==104 && !reboot.byId(103)->listened);
+ assert(!reboot.byId(102) && reboot.byId(101)->listened && !reboot.byId(100)->listened);
+ assert(SD.opens[history]>1 && SD.files.at(history).use_count()==1);
+ SD.statFailurePath=unreadable;
+ assert(reboot.begin(home) && reboot.size()==4 && reboot.unreadCount()==3);
+ SD.statFailurePath.clear();
+ SD.unreadablePath=history;
+ assert(!reboot.begin(home) && !reboot.ready && !strcmp(reboot.error,"History read failed"));
+ SD.unreadablePath.clear();
+ SD.files.at(history)->bytes.pop_back();
+ SD.opens.clear();
+ assert(!reboot.begin(home) && !reboot.ready && !strcmp(reboot.error,"History read failed"));
+ assert(SD.opens[history]==1 && SD.files.at(history).use_count()==1);
+ SD.files.clear();
+}
 int main(){
+ scanReceipts();
  singleUseId();
  recordAdmission();
  directGolden();

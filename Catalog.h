@@ -22,6 +22,7 @@ inline PathState messagePathState(const char* path) {
   if(stat(full,&entry)==0)return PathState::Present;
   return errno==ENOENT ? PathState::Missing : PathState::Unknown;
 #else
+  if(SD.statFailurePath==path)return PathState::Unknown;
   return SD.exists(path) ? PathState::Present : PathState::Missing;
 #endif
 }
@@ -71,14 +72,35 @@ public:
  RecordStatus raw(uint32_t slot,Record& m){
   progress();
   File f=SD.open(catalog,FILE_READ);
-  bool ok=f && f.seek(uint64_t(slot)*recordBytes) && f.read(record,recordBytes)==recordBytes;f.close();
-  if(!ok){ready=false;error="History read failed";return RecordStatus::Unavailable;}
+  if(!f || !f.seek(uint64_t(slot)*recordBytes))return readFailure();
+  return readSlot(f,slot,m);
+ }
+ RecordStatus readFailure(){
+  ready=false;error="History read failed";return RecordStatus::Unavailable;
+ }
+ RecordStatus readSlot(File& f,uint32_t slot,Record& m){
+  if(f.read(record,recordBytes)!=recordBytes)return readFailure();
   if(decodeRecord(record,m))return RecordStatus::Valid;
   if(!reportedBadRecord && reportDamagedSlot){
     reportDamagedSlot(slot);
     reportedBadRecord=true;
   }
   return RecordStatus::Damaged;
+ }
+ // The local File owns the only scan handle and closes on every return.
+ template<class Visit>
+ bool scan(Record& m,Visit visit){
+  if(!slots)return true;
+  File f=SD.open(catalog,FILE_READ);
+  if(!f){readFailure();return false;}
+  for(uint32_t i=0;i<slots;++i){
+   if(i%32==0)delay(1);
+   progress();
+   const auto status=readSlot(f,i,m);
+   if(status==RecordStatus::Unavailable)return false;
+   if(status==RecordStatus::Valid && !visit(int(i),m))return false;
+  }
+  return true;
  }
  // Skip only complete, invalid slots. A failed catalog read cannot establish
  // a safe append boundary and must still stop the operation.
@@ -91,8 +113,19 @@ public:
   return false;
  }
  bool receipt(const char* path,const char* suffix,const char* value){
-  char name[88],b[16];snprintf(name,sizeof(name),"%s.%s",path,suffix);
+  char name[88];snprintf(name,sizeof(name),"%s.%s",path,suffix);
   if(!value)return messagePathState(name)==PathState::Present;
+  return matchesReceipt(name,value);
+ }
+ bool scanReceipt(const char* path,const char* suffix,const char* value){
+  char name[88];snprintf(name,sizeof(name),"%s.%s",path,suffix);
+  const auto state=messagePathState(name);
+  if(!value)return state==PathState::Present;
+  // Unknown still gets the original exact read, including on stat errors.
+  return state!=PathState::Missing && matchesReceipt(name,value);
+ }
+ bool matchesReceipt(const char* name,const char* value){
+  char b[16];
   File f=SD.open(name,FILE_READ);size_t n=strlen(value);
   bool ok=f && f.size()==n && f.read(reinterpret_cast<uint8_t*>(b),n)==n && !memcmp(b,value,n);f.close();return ok;
  }

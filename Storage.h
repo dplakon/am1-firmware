@@ -53,19 +53,15 @@ class Storage : public LegacyStorage, public am1::HistoryStore, private am1store
   std::fill(contactNewest,contactNewest+am1::Experience::contactCapacity,-1);
   std::fill(contactTail,contactTail+am1::Experience::contactCapacity,-1);std::fill(contactLatest,contactLatest+am1::Experience::contactCapacity,-1);
   std::fill(contactTotal,contactTotal+am1::Experience::contactCapacity,0);std::fill(contactReceived,contactReceived+am1::Experience::contactCapacity,0);std::fill(contactNew,contactNew+am1::Experience::contactCapacity,0);total=newCount=received=0;newest=-1;maxId=99;invalidate();
-  for(uint32_t i=0;i<slots;i++){
-   if(i%32==0)delay(1);
-   am1::Message m;
-   const auto status=raw(i,m);
-   if(status==RecordStatus::Unavailable)return false;
-   if(status==RecordStatus::Damaged)continue;
+  am1::Message message;
+  return Index::scan(message,[this](int slot,const am1::Message& m){
    maxId=std::max(maxId,m.id);
-   if(!wasDeleted(m.path)){
-    const bool heard=m.outgoing || m.listened || heardReceipt(m.path);
-    indexMessage(m,int(i),heard);
+   if(!scanReceipt(m.path,ContactFormat::removed,ContactFormat::deleted)){
+    const bool heard=m.outgoing || m.listened || scanReceipt(m.path,"heard",ContactFormat::heard);
+    indexMessage(m,slot,heard);
    }
-  }
-  return true;
+   return true;
+  });
  }
  bool readMeta(int which,am1::Experience& target,uint32_t& gen,uint32_t& length){
   const auto n=readCheckpoint(which,bytes,length);
