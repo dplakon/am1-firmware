@@ -136,18 +136,17 @@ class GroupHistory : public am1::ThreadDirectory {
   bool rebuild(){
     index.clearCache();
     for(int i=0;i<book->count;++i)if(!configure(i))return false;
-    auto& r=index.work;
-    for(int i=0;index.findReadableSlot(i,1,r);++i){
+    return index.scan(index.work,[this](int i,Record& r){
       const int group=r.message.contact;
       auto e=book->get(group);
       if(!e)return false;
       auto& item=itemAt(group);
       if(r.message.outgoing && r.message.id==item.view.draft.id)item.view.draft={};
-      if(index.deletedReceipt(r.message.path))continue;
+      if(index.deletedReceipt(r.message.path))return true;
       r.message.listened|=index.heardReceipt(r.message.path);
       include(item,*e,r,i);
-    }
-    return index.ready;
+      return true;
+    });
   }
   void counts(){
     const auto& s=focus->summary;

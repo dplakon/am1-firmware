@@ -174,6 +174,44 @@ void interruptedAppend(){
   }
 }
 
+void rebuildReceipts(){
+  Box box;
+  box.config(1,membership);
+  assert(box.arrival(1) && box.arrival(2) && box.arrival(3));
+  assert(box.history.select(0));
+  const auto heard=std::string(box.history.row(2)->path)+".heard";
+  const auto gone=std::string(box.history.row(1)->path)+".gone";
+  SD.open(heard.c_str(),FILE_WRITE).close();
+  SD.open(gone.c_str(),FILE_WRITE).close();
+  SD.unreadablePath=heard; // Group receipts only require presence.
+  const auto history=GroupFormat::history;
+  SD.opens.clear();
+  auto writes=writeOperations;
+  assert(box.history.refresh(true) && box.history.rows==2 && box.history.unread==1);
+  assert(SD.opens[history]==1 && SD.files.at(history).use_count()==1);
+  assert(!SD.opens.count(heard) && !SD.opens.count(gone) && writes==writeOperations);
+  assert(box.history.row(0)->id==102 && box.history.row(1)->listened);
+  assert(SD.opens[history]>1 && SD.files.at(history).use_count()==1);
+  SD.statFailurePath=gone;
+  assert(box.history.refresh(true) && box.history.rows==3 && box.history.unread==2);
+  SD.statFailurePath=heard;
+  assert(box.history.refresh(true) && box.history.rows==2 && box.history.unread==2);
+  SD.statFailurePath.clear();
+  SD.unreadablePath.clear();
+
+  // A decoded record for a missing group stops the visitor early.
+  box.book.count=0;
+  SD.opens.clear();
+  assert(!box.history.refresh(true));
+  assert(SD.opens[history]==1 && SD.files.at(history).use_count()==1);
+  box.book.count=1;
+  SD.files.at(history)->bytes.pop_back();
+  SD.opens.clear();
+  assert(!box.history.refresh(true) && box.history.stale());
+  assert(SD.opens[history]==1 && SD.files.at(history).use_count()==1);
+  SD.files.clear();
+}
+
 void catalogDamage(){
   Box box;
   box.config(1,membership);
@@ -603,6 +641,7 @@ int main(){
   interruptedGroupPublish();
   importedSentDraft();
   interruptedAppend();
+  rebuildReceipts();
   catalogDamage();
   Box box;auto& d=box.home;
   assert(d.lastSetting()==6);
