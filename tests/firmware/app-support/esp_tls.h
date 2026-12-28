@@ -7,12 +7,18 @@
 #include <string>
 #include <vector>
 #include <sys/types.h>
+#include <sys/select.h>
+#include <SD.h>
 
 constexpr int ESP_TLS_ERR_SSL_WANT_READ=-0x6900, ESP_TLS_ERR_SSL_WANT_WRITE=-0x6880;
 struct esp_tls_cfg_t {const char* common_name=nullptr; bool non_block=false; int timeout_ms=0; int (*crt_bundle_attach)(void*)=nullptr; };
-struct esp_tls_t { std::string request,host; size_t read=0; };
+constexpr int ESP_TLS_CONNECTING=1;
+struct esp_tls_t {
+  int conn_state=0,sockfd=3;
+  fd_set rset{},wset{};
+  std::string request,host; size_t read=0; };
 namespace scripted {
-inline int open=0;
+inline int open=0,selectTimeouts=0;
 inline std::vector<std::string> requests,hosts;
 inline std::string response;
 inline bool stall=false,earlyReply=false,failConnect=false;
@@ -28,6 +34,16 @@ inline esp_tls_t* esp_tls_init() {
 inline int esp_tls_conn_new_async(const char* host,int,int port,const esp_tls_cfg_t* cfg,esp_tls_t* t) {
   assert(port==443 && cfg->non_block && cfg->crt_bundle_attach);
   assert(!strcmp(host,"192.0.2.1") && cfg->common_name && cfg->timeout_ms==10);
+  if(t->conn_state==ESP_TLS_CONNECTING){
+    assert(FD_ISSET(t->sockfd,&t->rset) && FD_ISSET(t->sockfd,&t->wset));
+  }
+  if(scripted::selectTimeouts){
+    --scripted::selectTimeouts;
+    t->conn_state=ESP_TLS_CONNECTING;
+    FD_ZERO(&t->rset);
+    FD_ZERO(&t->wset);
+    return 0;
+  }
   t->host=cfg->common_name; return scripted::failConnect?-1:1;
 }
 inline ssize_t esp_tls_conn_write(esp_tls_t* t,const void* data,size_t size) {

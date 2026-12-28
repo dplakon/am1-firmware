@@ -1,3 +1,8 @@
+#define AM1_TEST_EXTERNAL_CLOCK
+#include <cstdint>
+uint32_t testClock=10;
+uint32_t millis(){return testClock;}
+void delay(int){}
 #include <CapturedSerial.h>
 #include "../../AppHTTP.h"
 #include "../../MessageReceiver.h"
@@ -513,20 +518,54 @@ void pollErrors() {
 void deferredDns(){
   DeviceTransport transport;
   fakeDns::defer=true;
+  ip_addr_t ip{};
+  testClock=UINT32_MAX-5000;
   assert(transport.begin("old.example",443) && transport.connect()==0);
   const int calls=fakeDns::calls;
-  assert(transport.begin("new.example",443) && transport.connect()==0 && fakeDns::calls==calls);
-  ip_addr_t ip{};
-  fakeDns::pending("old.example",&ip,nullptr);
-  assert(transport.connect()==0 && fakeDns::calls==calls+1);
-  fakeDns::pending("new.example",nullptr,nullptr);
-  assert(transport.connect()<0);
+  void* expired=fakeDns::token;
+  testClock+=9999;
+  assert(transport.connect()==0 && fakeDns::calls==calls);
+  ++testClock;
+  assert(transport.connect()<0 && transport.lastResult()==EHOSTUNREACH);
+  assert(transport.connect()<0 && fakeDns::calls==calls);
+  assert(Serial.lines.find("[DNS] timeout")!=string::npos);
+
   assert(transport.begin("new.example",443) && transport.connect()==0);
-  fakeDns::pending("new.example",&ip,nullptr);
-  assert(transport.connect()==1);
+  assert(fakeDns::calls==calls+1);
+  fakeDns::pending("old.example",&ip,expired);
+  assert(transport.connect()==0);
+  fakeDns::pending("new.example",&ip,fakeDns::token);
+  scripted::selectTimeouts=2;
+  assert(transport.connect()==0 && transport.connect()==0 && transport.connect()==1);
   transport.close();
   assert(scripted::hosts.back()=="new.example");
+
+  assert(transport.begin("same.example",443) && transport.connect()==0);
+  void* cancelled=fakeDns::token;
+  transport.close();
+  assert(transport.begin("same.example",443) && transport.connect()==0);
+  fakeDns::pending("same.example",&ip,fakeDns::token);
+  fakeDns::pending("same.example",nullptr,cancelled);
+  assert(transport.connect()==1);
+
+  assert(transport.begin("old.example",443) && transport.connect()==0);
+  assert(transport.begin("new.example",443) && transport.connect()==0);
+  assert(fakeDns::calls==calls+5);
+  fakeDns::pending("new.example",nullptr,fakeDns::token);
+  assert(transport.connect()<0);
   fakeDns::defer=false;
+
+  testClock+=1000;
+  scripted::failConnect=true;
+  const size_t start=Serial.lines.size();
+  for(int i=0;i<10;++i){
+    assert(transport.begin("new.example",443) && transport.connect()<0);
+  }
+  scripted::failConnect=false;
+  const auto log=Serial.lines.substr(start);
+  assert(log.find("[DNS] 192.0.2.1")!=string::npos);
+  assert(log.find("[TLS] connect failed")!=string::npos);
+  assert(std::count(log.begin(),log.end(),'\n')==4);
 }
 int main() {
   deferredDns();
