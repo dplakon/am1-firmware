@@ -309,6 +309,57 @@ void cachedCards(){
   SD.files.clear();
 }
 
+void directDraftNavigation(){
+  Box box;
+  auto& d=box.home;
+  d.record(10);
+  const int id=d.draft()->message.id;
+  d.browse(-1,20);
+  assert(d.recording() && d.selected.slot==15 && d.draft()->message.id==id);
+  assert(!strcmp(d.notice,"Release to finish"));
+  char path[64];am1store::pathFor(id,path,sizeof(path));
+  const uint8_t sample=42;
+  const char* recordings[]={path,"/am1-box/old.part"};
+  for(auto name:recordings)
+    assert(SD.open(name,FILE_WRITE).write(&sample,1)==1);
+  assert(d.finishRecording(800,path,810) && box.card.save(d));
+  auto files=SD.files;
+  d.browse(1,820);
+  assert(!d.isContact() && d.drafts[15].state==am1::None && box.card.saveDiscardedDrafts(d));
+  d.browse(-1,830);
+  assert(d.selected.slot==15 && d.draft()->state==am1::None);
+  for(auto& file:files)assert(SD.files.count(file.first));
+  for(auto name:recordings)
+    assert(SD.files.at(name)->bytes==std::vector<uint8_t>{sample});
+  Box reboot;
+  assert(reboot.home.draft()->state==am1::None);
+  reboot.config(1,membership);
+  auto& home=reboot.home;
+  home.record(900);
+  am1store::pathFor(home.draft()->message.id,path,sizeof(path));
+  assert(home.finishRecording(800,path,1700));
+  home.browse(1,1710);
+  assert(home.selected.group() && home.drafts[15].state==am1::None);
+  home.browse(-1,1720);
+  assert(!home.selected.group() && home.draft()->state==am1::None);
+  home.selectFirst();
+  home.record(1800);
+  am1store::pathFor(home.draft()->message.id,path,sizeof(path));
+  assert(home.finishRecording(800,path,2600));
+  assert(reboot.card.save(home));
+  const auto writes=writeOperations;
+  home.browse(0,2605);
+  home.browse(-1,2610);
+  assert(reboot.card.saveDiscardedDrafts(home) && writeOperations==writes);
+  assert(home.selected.slot==0 && home.draft()->state==am1::DraftReady);
+  home.view=am1::ContactSettings;home.listRow=0;home.click(2620);
+  assert(home.draft()->state==am1::DraftReady);
+  home.view=am1::ContactSettings;home.listRow=1;home.click(2630);
+  assert(home.selected.slot==1 && home.drafts[0].state==am1::None);
+  assert(reboot.card.saveDiscardedDrafts(home) && writeOperations>writes);
+  SD.files.clear();
+}
+
 void draftRecovery(){
   Box box;
   box.config(1,membership);
@@ -321,7 +372,8 @@ void draftRecovery(){
   am1store::pathFor(old,path,sizeof(path));
   SD.open(path,FILE_WRITE).close();
   assert(d.finishRecording(800,path,810) && box.card.save(d) && box.history.saveDraft());
-  d.selectFirst();
+  d.browse(-1,820);
+  assert(!d.selected.group() && d.groupDraft.state==am1::None);
   auto reads=readOperations;
   assert(box.history.select(0) && d.current()->id==old && readOperations==reads);
   d.record(900);
@@ -540,6 +592,7 @@ void settingsHistory(){
 }
 
 int main(){
+  directDraftNavigation();
   settingsHistory();
   dialNotifications();
   fullGroupBook();

@@ -117,13 +117,15 @@ To start over with the card installed, open **Settings > Disk > Erase & set up a
 | Screen | Turn dial | Click dial | Record | Play |
 | --- | --- | --- | --- | --- |
 | Contact | Choose contact or Settings | Open history | Hold to record; release to finish | Play unheard messages oldest first. If all are heard, replay the latest received message. |
-| Draft | Navigate when idle | Send | Hold to replace draft | Preview / pause |
+| Draft | Dial away to discard a direct draft. Group drafts stay available. | Send | Hold to replace draft | Preview / pause |
 | Sending | Locked | Locked | Cancel send, keep draft | Locked |
 | History | Choose message | Open delete confirmation | Back to contacts | Play / pause selected message |
 | Settings | Choose Volume, Wi-Fi, Disk, Contacts, AM-1 app, available group options or Back | Open selection | Back | — |
 | Volume | Adjust in 5% steps | Done | Back | — |
 | Confirmation | Choose item using the caret | Confirm selection | Cancel | — |
 | USB drive | — | Done after ejecting on computer | — | — |
+
+To discard an unsent direct message, turn the dial to another contact, a group, or Settings. The recording stays on the SD card, but returning to the contact will no longer offer it for sending.
 
 New recordings trim 25 ms from the start after mic warm-up and 75 ms from the end to remove Record-button noise. A 10 ms fade smooths each new edge. A recording with less than 0.5 seconds of audio after trimming is discarded. Recording stops automatically when it has enough audio for a 60-second WAV. Browsing, recording or opening history stops the contact autoplay sequence. Delete confirmations initially select Cancel. Clear history preserves unsent drafts.
 

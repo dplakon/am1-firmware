@@ -129,6 +129,7 @@ void browseAction(int delta,uint32_t now){
   hushAlert(now);
   if(uploader.busy()){device.wake(now);return;}
   if(!groupStorageFailed(now) && !routeWiFi('b',delta,now))device.browse(delta,now);
+  if(!device.recording() && !storage.saveDiscardedDrafts(device))device.notify(storage.error,now);
   if(device.view==am1::SettingsMenu && device.settingsItem==2 && player.cardOK)storage.space(device);
 }
 void playPressAction(uint32_t now){
@@ -297,7 +298,11 @@ void dialPressAction(uint32_t now){
   hushAlert(now);
   if(uploader.busy()){device.wake(now);return;}
   if(groupStorageFailed(now) || routeWiFi('k',0,now))return;
-  if(device.threadList()){device.click(now);return;}
+  if(device.threadList()){
+    device.click(now);
+    if(!storage.saveDiscardedDrafts(device))device.notify(storage.error,now);
+    return;
+  }
   inbox.suspend(now);
   device.click(now);
   if(device.view==am1::ResetWarning){

@@ -171,6 +171,11 @@ public:
   if(!save(d,repair)){ready=false;return false;}
   space(d);prepareId(d.nextId);return true;
  }
+ bool saveDiscardedDrafts(const am1::Experience& d){
+  for(int i=0;i<d.contactCapacity;++i)
+   if(meta.drafts[i].state==am1::DraftReady && d.drafts[i].state==am1::None)return save(d);
+  return true;
+ }
  bool save(const am1::Experience& d,bool force=false){
   if(!ready){error="SD state unavailable";return false;}
   // Only small preferences/draft metadata is saved; history lives in the catalog.
