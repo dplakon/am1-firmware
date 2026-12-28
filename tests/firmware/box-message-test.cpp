@@ -321,6 +321,13 @@ void directDrain() {
   assert(!b.inbox.due(b.now+60000));
 }
 
+void checkIdleId(Receiving& b,GroupService& service) {
+  assert(!service.savingMessage());
+  b.storage.prepareId(b.device.nextId);
+  auto reads=readOperations;
+  assert(b.storage.unusedId(b.device.nextId)==b.device.nextId && readOperations==reads);
+}
+
 void damagedGroupIndex() {
   Receiving b;
   GroupBook groups;
@@ -366,13 +373,35 @@ void damagedGroupIndex() {
   string poll=audio();
   replace(poll,key,delivery+"\r\nX-AM1-Group: "+group+"\r\nX-AM1-Membership: "+period+
       "\r\nX-AM1-Recording: "+deviceId+"\r\nX-AM1-Label: QWxleA");
+  auto startDownload=[&] {
+    scripted::response=poll;
+    for(int i=0;i<100 && !service.savingMessage();++i) tick();
+    assert(service.savingMessage() && scripted::open);
+    b.storage.invalidateId();
+  };
+  startDownload();
+  service.service(++b.now,groups,b.device,history,false,deviceId,secret.c_str());
+  assert(!service.busy() && !scripted::open);
+  checkIdleId(b,service);
+
   exchange("next",poll);
+  assert(service.savingMessage());
+  b.storage.invalidateId();
   exchange("confirm",response(204));
+  assert(service.busy()); // Ack is still pending.
+  checkIdleId(b,service);
   assert(history.select(0) && history.rows==1 && !SD.files.count(dir+"/1.msg") && SD.files.at(GroupFormat::history)->bytes.size()==256);
   auto& bytes=SD.files.at(history.row(0)->path)->bytes;
   assert(string(bytes.begin(),bytes.end())==wav());
   exchange("ack",response(204));
+  assert(!service.savingMessage());
   assert(scripted::requests.back().find("X-AM1-Delivery: "+delivery)!=string::npos);
+  startDownload();
+  b.now+=20001;
+  tick();
+  assert(!service.busy() && string(service.error())=="Group timeout");
+  checkIdleId(b,service);
+  b.now+=30000;
   exchange("next",response(204));
   b.now+=30000; tick();
   assert(!service.busy() && !b.link.polls.group);

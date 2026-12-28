@@ -54,7 +54,28 @@ void recordAdmission(){
  SD.capacity=1;card.space(home);assert(!card.canFit(0));
  SD.capacity=64*1024*1024;SD.files.clear();
 }
+void singleUseId(){
+ Storage card;
+ card.prepareId(200);
+ const auto reads=readOperations;
+ assert(card.unusedId(199)==200 && readOperations==reads);
+ const char* part="/am1-box/rec-00000200.wav.part";
+ const char* wav="/am1-box/rec-00000200.wav";
+ File file=SD.open(part,FILE_WRITE);file.close();
+ SD.unreadablePath=part;
+ assert(!SD.open(part,FILE_READ) && card.unusedId(200)==201);
+ card.prepareId(201);
+ assert(SD.rename(part,wav));
+ am1::Experience home;card.space(home); // Transfer completion reconciles the cache.
+ const auto afterRename=readOperations;
+ assert(card.unusedId(201)==201 && readOperations==afterRename+2);
+ SD.unreadablePath=wav;
+ Storage reopened;
+ assert(!SD.open(wav,FILE_READ) && reopened.unusedId(200)==201);
+ SD.unreadablePath.clear();SD.files.clear();
+}
 int main(){
+ singleUseId();
  recordAdmission();
  directGolden();
  const char* box="11111111-1111-4111-8111-111111111111";

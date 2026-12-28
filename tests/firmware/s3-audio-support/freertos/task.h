@@ -1,13 +1,15 @@
 #pragma once
-// One host thread runs the actual recorder task. Foreground delay drives its clock.
+// Separate host threads run capture and SD open. Foreground delay drives the clock.
 #include <freertos/FreeRTOS.h>
 #include <condition_variable>
 #include <cstdint>
 #include <mutex>
 #include <thread>
+#include <cstring>
+#include <cassert>
 
-inline std::thread captureThread;
-inline bool failTask = false;
+inline std::thread captureThread,openThread;
+inline bool failTask = false,failOpenTask=false;
 namespace captureClock {
 inline std::mutex mutex;
 inline std::condition_variable changed;
@@ -16,8 +18,15 @@ inline bool running = false;
 inline thread_local bool isWorker = false;
 }
 
-inline int xTaskCreatePinnedToCore(void (*task)(void*), const char*, unsigned, void* context, int, void*, int) {
+inline int xTaskCreatePinnedToCore(void (*task)(void*), const char* name, unsigned, void* context, int, void*, int) {
   if (failTask) return 0;
+  if (!strcmp(name,"am1-open")) {
+    assert(captureThread.joinable());
+    if(failOpenTask)return 0;
+    if(openThread.joinable())openThread.join();
+    openThread=std::thread(task,context);
+    return pdPASS;
+  }
   if (captureThread.joinable()) captureThread.join();
   std::lock_guard<std::mutex> lock(captureClock::mutex);
   captureClock::workerWakeMs = captureClock::foregroundMs;

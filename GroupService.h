@@ -185,6 +185,7 @@ public:
     :polls(link.polls),socket(link.transport),buffer(link.buffers.response),bytes(link.buffers.chunk),largePage(link.snapshot) {}
   bool inExchange() const { return busy() && phase!=Start; }
   bool busy() const { return phase!=Idle; }
+  bool savingMessage() const { return staged; }
   const char* error() const { return failure; }
   void suspend() {
     close(); phase=Idle; snapshot={};
@@ -248,6 +249,7 @@ public:
         if (!history.receive(slot,delivery.id,delivery.membership,delivery.label,delivery.duration,temporary)) {
           finish(now,"Group save failed"); return;
         }
+        staged=false; // History consumed the staged file. Ack only needs delivery metadata.
         ackPending=true; schedule(Ack); return;
       }
       if (action==Confirm) { finish(now,"Group check failed"); return; }

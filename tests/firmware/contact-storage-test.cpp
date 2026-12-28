@@ -89,11 +89,14 @@ int main(){
  assert(d.playbackId==d.drafts[0].message.id);
  d.audioProgress(1000,7,true);
  assert(d.playback==am1::Idle && d.unreadFor(0)==2);
+ assert(store.save(d));
+ d.browse(1,7);assert(d.drafts[0].state==am1::None && store.saveDiscardedDrafts(d));
+ d.browse(-1,7);assert(d.draft()->state==am1::None && d.current()->id==102);
  d.browse(1,7);d.record(7);assert(d.finishRecording(1000,"/am1-box/rec-00000105.wav",8));assert(store.save(d));
  Storage reboot;am1::Experience restored;assert(reboot.begin(restored));
  ContactBook restoredBook;assert(restoredBook.begin(own));restoredBook.attach(restored);
  assert(!restoredBook.items[0].active && !restoredBook.items[1].active);
- assert(restored.drafts[0].state==am1::DraftReady && restored.drafts[1].state==am1::DraftReady);
+ assert(restored.drafts[0].state==am1::None && restored.drafts[1].state==am1::DraftReady);
  assert(restored.historyAt(0,0)->id==102 && restored.historyAt(1,0)->id==103);
  users.entryCount=1;
  assert(restoredBook.apply(&users,restored)==0 && !restoredBook.items[0].active && restoredBook.items[1].active);

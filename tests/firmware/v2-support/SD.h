@@ -39,7 +39,8 @@ public:
   std::map<std::string,std::shared_ptr<FakeFileData>> files;
   std::map<std::string,uint64_t> opens;
   std::string unreadablePath;
-  bool failRename=false;
+  bool failRename=false,failCreate=false;
+  void (*beforeCreate)()=nullptr;
   uint64_t capacity=64*1024*1024;
   unsigned spaceReads=0;
   uint64_t totalBytes(){++spaceReads;return capacity;}
@@ -54,10 +55,21 @@ public:
       f.directory=path;
       return f;
     }
+    if(beforeCreate)beforeCreate();
+    if(failCreate)return {};
     ++writeOperations;
     auto n=std::make_shared<FakeFileData>();files[path]=n;return File(n,true);
   }
-  File open(const char* path,const char* mode){++readOperations;++opens[path];auto it=files.find(path);return it==files.end()?File():File(it->second,true);}
+  File open(const char* path,const char* mode){
+    ++readOperations;++opens[path];
+    if(!strcmp(mode,"wx")){
+      if(beforeCreate)beforeCreate();
+      if(failCreate || files.count(path))return {};
+      ++writeOperations;
+      return File(files[path]=std::make_shared<FakeFileData>(),true);
+    }
+    auto it=files.find(path);return it==files.end()?File():File(it->second,true);
+  }
   bool exists(const char* path){++readOperations;return files.count(path);}
   bool mkdir(const char* path){++writeOperations;files[path]=std::make_shared<FakeFileData>();return true;}
   bool rename(const char* from,const char* to){++writeOperations;if(failRename || !exists(from) || exists(to))return false;files[to]=files[from];files.erase(from);return true;}

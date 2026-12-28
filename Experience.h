@@ -92,7 +92,9 @@ struct Experience {
   void openListItem(uint32_t now){
     if(listRow>=listCount()){view=SettingsMenu;return;}
     const auto ref=listItem(listRow).ref;
+    const auto previous=selected;
     if(!selectThread(ref,now))return;
+    clearDepartedDraft(previous);
     fromGroups=ref.group();
     historyRow=firstHistoryRow();
     view=History;
@@ -168,6 +170,13 @@ struct Experience {
   int dialPosition()const{
     if(!isContact())return settingsPosition();
     return selected.slot+(selected.group()?contactCount:0);
+  }
+  // Only user navigation discards a draft. Boot and directory refresh also select threads.
+  void clearDepartedDraft(ThreadRef previous){
+    if(previous.group() || previous.slot>=contactCount)return;
+    if(!selected.group() && selected.slot==previous.slot)return;
+    auto& draft=drafts[previous.slot];
+    if(draft.state==DraftReady)draft=Draft{};
   }
   void selectDirect(int slot){
     stop();
@@ -295,8 +304,11 @@ struct Experience {
     }
     else{
       const int step=delta<0?-1:1;
-      for(int move=0;move<std::abs(delta);++move)
+      for(int move=0;move<std::abs(delta);++move){
+        const auto previous=selected;
         if(!moveDial(dialPosition(),step,now))break;
+        clearDepartedDraft(previous);
+      }
     }
   }
   bool append(Message message) {

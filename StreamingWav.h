@@ -1,7 +1,7 @@
 #pragma once
 #include <SD.h>
-#include "Manifest.h"
-// Foreground-only SD access. The recorder keeps the end trim in its PCM queue;
+#include "Catalog.h"
+// The opener hands off exclusive file ownership to the foreground. The recorder keeps the end trim in its PCM queue;
 // this writer only keeps the 10 ms fade-out in RAM.
 class StreamingWav {
 public:
@@ -35,15 +35,22 @@ public:
   bool clipped=false;
   uint32_t frames() const{return received;}
   void abort(){file.close();} // Incomplete .part remains for recovery, never indexed.
-  bool begin(int id){
+  bool begin(int id){return begin(id,false);}
+private:
+  friend class MicRecorder;
+  bool begin(int id,bool verifiedUnused){
     abort();head=tailCount=buffered=received=0;failed=clipped=false;error="";
     am1store::pathFor(id,destination,sizeof(destination));snprintf(temp,sizeof(temp),"%s.part",destination);
-    if(SD.exists(destination) || SD.exists(temp))return fail("Audio name in use");
-    file=SD.open(temp,FILE_WRITE);if(!file)return fail("Cannot save audio");
+    if(!verifiedUnused && (am1store::messagePathState(destination)!=am1store::PathState::Missing ||
+                           am1store::messagePathState(temp)!=am1store::PathState::Missing))return fail("Audio name in use");
+    // ESP32 VFS passes wx to fopen. FAT creates a new file exclusively,
+    // so even a stale reservation cannot truncate an orphan.
+    file=SD.open(temp,"wx");if(!file)return fail("Cannot save audio");
     uint8_t h[44];am1wav::header(h,am1audio::sampleRate,0);
     if(file.write(h,sizeof(h))!=sizeof(h)){abort();return fail("Audio save failed");}
     return true;
   }
+public:
   bool append(const int16_t* pcm,size_t count){
     if(failed || !file)return false;
     if(count>maxInputFrames-endTrimFrames-received)return fail("Recording too long");
