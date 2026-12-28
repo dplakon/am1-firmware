@@ -13,3 +13,15 @@ inline size_t heap_caps_get_largest_free_block(uint32_t caps){
   assert(caps==(MALLOC_CAP_INTERNAL|MALLOC_CAP_DMA));
   return largestDma;
 }
+
+#include <cstdlib>
+constexpr uint32_t MALLOC_CAP_8BIT=4;
+inline void* liveStage=nullptr;
+inline void* heap_caps_malloc(size_t bytes,uint32_t caps){
+  assert(!liveStage && caps==(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT));
+  return liveStage=bytes<=largestDma?std::malloc(bytes):nullptr;
+}
+inline void heap_caps_free(void* ptr){
+  assert(ptr==liveStage);
+  std::free(ptr);liveStage=nullptr;
+}

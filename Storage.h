@@ -83,32 +83,40 @@ public:
  using Index::error;
  static constexpr uint64_t reserveBytes=65536;
  static constexpr uint64_t recordingAdmissionBytes=am1audio::maxWavBytes+8192;
- // Skip orphan recordings in bounded batches. Recheck even a preflighted
- // name at admission. An unreadable entry is never a free destination.
+ // Idle checks are single-use. Consume the result before assigning the
+ // name, even if creating the .part or finalizing the WAV later fails.
+ void invalidateId(){checkedId=-1;}
  int unusedId(int start){
+  const int cached=checkedId;
+  invalidateId();
+  if(cached>=start)return cached;
+  return probeId(start);
+ }
+private:
+ int probeId(int start){
   nextProbe=std::max(start,nextProbe);
-  checkedId=-1;
   for(int n=0;n<4 && !idsExhausted();++n,++nextProbe){
    char path[64],temp[72];
    am1store::pathFor(nextProbe,path,sizeof(path));
    snprintf(temp,sizeof(temp),"%s.part",path);
    if(am1store::messagePathState(path)==am1store::PathState::Missing &&
       am1store::messagePathState(temp)==am1store::PathState::Missing){
-    checkedId=nextProbe;
-    return checkedId;
+    return nextProbe;
    }
   }
   return -1;
  }
+public:
  bool idsExhausted() const{return nextProbe>=2000000000;}
  void prepareId(int start){
-  if(checkedId<start && !idsExhausted())unusedId(start);
+  if(checkedId<start && !idsExhausted())checkedId=probeId(start);
  }
  bool canFit(uint64_t payload) const{
   return freeBytes>=reserveBytes && payload<=freeBytes-reserveBytes;
  }
  // Refresh on mount, after transfers/deletes and at idle checkpoints.
  void space(am1::Experience& d){
+  invalidateId(); // Reconcile out-of-band card changes along with free space.
   d.diskTotal=SD.totalBytes();
   const uint64_t used=SD.usedBytes();
   freeBytes=d.diskFree=d.diskTotal>used?d.diskTotal-used:0;

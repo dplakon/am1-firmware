@@ -185,6 +185,7 @@ public:
     :polls(link.polls),socket(link.transport),buffer(link.buffers.response),bytes(link.buffers.chunk),largePage(link.snapshot) {}
   bool inExchange() const { return busy() && phase!=Start; }
   bool busy() const { return phase!=Idle; }
+  bool savingMessage() const { return staged; }
   const char* error() const { return failure; }
   void suspend() {
     close(); phase=Idle; snapshot={};

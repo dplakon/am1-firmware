@@ -7,11 +7,12 @@
 #include <esp_attr.h>
 #include <esp_heap_caps.h>
 #include <cmath>
+#include <atomic>
 #include "BoardConfig.h"
 #include "MicFilter.h"
 #include "StreamingWav.h"
 // Core 0 drains I2S into a bounded PCM queue while the foreground writes
-// SD and updates TFT. Neither the worker nor its ISR uses SPI or the filesystem.
+// SD and updates TFT. During startup only the open task may use SPI.
 class MicRecorder {
   static constexpr size_t endTrimBytes=StreamingWav::endTrimFrames*sizeof(int16_t);
   i2s_chan_handle_t rx=nullptr;
@@ -25,6 +26,48 @@ class MicRecorder {
   const char* workerError="";
   int16_t pending[2048];
   StreamingWav wav;
+  static constexpr size_t stageBytes=24*1024;
+  int16_t* stage=nullptr;
+  size_t staged=0;
+  std::atomic<bool> opening{false};
+  int audioId=0;
+  int (*reserveId)(int)=nullptr;
+  const char* openError="";
+
+  void openFile(){
+    const uint32_t start=millis();
+    if(reserveId)audioId=reserveId(audioId);
+    if(audioId<0)openError="Checking IDs; retry";
+    else if(!wav.begin(audioId))openError=wav.error;
+    Serial.printf("[MIC] open id=%d ms=%lu result=%s\n",audioId,
+                  (unsigned long)(millis()-start),openError[0]?openError:"ok");
+  }
+  static void openTask(void* context){
+    auto* self=static_cast<MicRecorder*>(context);
+    self->openFile();
+    self->opening=false; // Publish the file and result after the last SPI access.
+    vTaskDelete(nullptr);
+  }
+  void freeStage(){
+    heap_caps_free(stage);stage=nullptr;staged=0;
+  }
+  bool flushStage(){
+    if(openError[0]){error=openError;return false;}
+    if(!stage)return true;
+    const bool ok=!staged || wav.append(stage,staged/2);
+    freeStage();
+    if(!ok)error=wav.error;
+    return ok;
+  }
+  bool stageAudio(){
+    const size_t available=xStreamBufferBytesAvailable(queue);
+    if(available<=endTrimBytes || staged==stageBytes)return true;
+    // When full, leave subsequent PCM in the FIFO, including the end trim.
+    const size_t wanted=std::min(stageBytes-staged,available-endTrimBytes);
+    staged+=xStreamBufferReceive(queue,stage+staged/2,wanted,0);
+    if(staged%2){error="Mic buffer error";return false;}
+    return true;
+  }
   static bool IRAM_ATTR overrun(i2s_chan_handle_t,i2s_event_data_t*,void* context){
     auto* self=static_cast<MicRecorder*>(context);
     portENTER_CRITICAL_ISR(&self->mux);
@@ -86,16 +129,22 @@ public:
   static constexpr uint32_t maxFrames=board::captureRate*board::captureSeconds;
   const char* error="";
   int level=0,peakLevel=0;bool clipped=false;
+  bool openingFile() const{return opening.load();}
+  int recordingId() const{return audioId;} // Read only after stop joins the opener.
   bool active() const{return running;}
   uint32_t frames(){portENTER_CRITICAL(&mux);uint32_t n=captured;portEXIT_CRITICAL(&mux);return n;}
   bool full(){return frames()>=StreamingWav::maxInputFrames;}
   uint32_t duration(){return uint64_t(StreamingWav::savedFrames(frames()))*1000/board::captureRate;}
-  bool lostAudio(){return !status();}
+  bool lostAudio(){
+    if(!openingFile() && openError[0]){error=openError;return true;}
+    return !status();
+  }
   void stop(){
     portENTER_CRITICAL(&mux);stopRequested=true;acceptOverrun=false;portEXIT_CRITICAL(&mux);
     for(;;){portENTER_CRITICAL(&mux);bool done=workerDone;portEXIT_CRITICAL(&mux);if(done)break;delay(1);}
     if(rx){if(running)i2s_channel_disable(rx);i2s_del_channel(rx);rx=nullptr;}
     running=false;
+    while(openingFile())delay(1);
     pinMode(board::speakerData,OUTPUT);digitalWrite(board::speakerData,LOW);
   }
 private:
@@ -132,16 +181,11 @@ private:
     }
     return ESP_OK;
   }
-public:
-  void release(){releaseCapture();wav.abort();}
-  bool begin(int id){
-    release();error="";captured=0;level=peakLevel=workerLevel=workerPeak=0;clipped=workerClipped=false;
-    workerError="";workerDone=true;
-    if(!wav.begin(id)){error=wav.error;return false;}
+  esp_err_t startMic(){
     // Budget the contiguous SD queue together with the stereo 32-bit DMA
     // buffers and worker stack. Keep headroom for driver overhead and Wi-Fi.
     constexpr Buffers profiles[]={{32768,12},{24576,8},{16384,6}};
-    constexpr size_t reserve=taskBytes+24*1024;
+    const size_t reserve=taskBytes+24*1024+(stage?taskBytes:0);
     for(auto buffers:profiles){
       const size_t dmaBytes=buffers.descriptors*dmaFrames*2*sizeof(int32_t);
       if(buffers.queueBytes>16384 && (heap_caps_get_free_size(dmaCaps)<buffers.queueBytes+dmaBytes+reserve ||
@@ -150,26 +194,62 @@ public:
       if(result==ESP_OK){
         error="";
         Serial.printf("[MIC] started queue=%u DMA=%u bytes\n",unsigned(buffers.queueBytes),unsigned(dmaBytes));
-        return true;
+        return ESP_OK;
       }
       Serial.printf("[MIC] %s: %s (0x%x) queue=%u DMA=%u free DMA=%u largest=%u bytes\n",
         error,esp_err_to_name(result),unsigned(result),unsigned(buffers.queueBytes),unsigned(dmaBytes),
         unsigned(heap_caps_get_free_size(dmaCaps)),unsigned(heap_caps_get_largest_free_block(dmaCaps)));
-      // Keep the same open WAV across attempts. No worker started on failure.
+      // No worker started on failure.
       releaseCapture();
-      if(result!=ESP_ERR_NO_MEM)break;
+      if(result!=ESP_ERR_NO_MEM)return result;
     }
+    return ESP_ERR_NO_MEM;
+  }
+public:
+  void release(){releaseCapture();freeStage();wav.abort();}
+  bool begin(int id,int (*reserve)(int)=nullptr){
+    release();error=openError="";captured=0;level=peakLevel=workerLevel=workerPeak=0;
+    clipped=workerClipped=false;workerError="";workerDone=true;
+    audioId=id;reserveId=reserve;
+    // Leave room for the smallest FIFO, six DMA buffers, both tasks and
+    // 16 KiB of driver, filesystem and network overhead.
+    constexpr size_t minimum=stageBytes+16384+6*dmaFrames*8+2*taskBytes+16384;
+    if(heap_caps_get_free_size(dmaCaps)>=minimum)
+      stage=static_cast<int16_t*>(heap_caps_malloc(stageBytes,MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT));
+    if(stage){
+      const auto result=startMic();
+      if(result==ESP_OK){
+        opening=true;
+        if(xTaskCreatePinnedToCore(openTask,"am1-open",taskBytes,this,2,nullptr,0)==pdPASS){
+          Serial.printf("[MIC] async stage=%u bytes\n",unsigned(stageBytes));
+          return true;
+        }
+        opening=false;
+        releaseCapture();
+        captured=0;workerError="";workerLevel=workerPeak=0;workerClipped=false;
+      }
+      freeStage();
+      if(result!=ESP_OK && result!=ESP_ERR_NO_MEM)return false;
+    }
+    Serial.printf("[MIC] sync fallback: startup RAM or task unavailable free=%u largest=%u\n",
+                  unsigned(heap_caps_get_free_size(dmaCaps)),unsigned(heap_caps_get_largest_free_block(dmaCaps)));
+    openFile();
+    if(openError[0]){error=openError;return false;}
+    if(startMic()==ESP_OK)return true;
     wav.abort();return false;
   }
   bool service(){
     if(!running)return true;
     if(!status())return false;
+    if(openingFile())return stageAudio();
+    if(!flushStage())return false;
     for(int block=0;block<4 && xStreamBufferBytesAvailable(queue)>endTrimBytes;block++)if(!drain())return false;
     return status();
   }
   bool finalize(char* path,size_t size){
-    stop();if(!status())return false;
+    stop();if(lostAudio())return false;
     if(duration()<500){error="Too short; try again";return false;}
+    if(!flushStage())return false;
     while(xStreamBufferBytesAvailable(queue)>endTrimBytes)if(!drain())return false;
     if(xStreamBufferBytesAvailable(queue)!=endTrimBytes || wav.frames()+StreamingWav::endTrimFrames!=frames()){
       error="Recording incomplete";return false;

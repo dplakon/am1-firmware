@@ -183,6 +183,9 @@ void finishCapture(){
   recorder.stop();
   if(recorder.lostAudio()){restoreDraft(recorder.error);return;}
   if(recorder.duration()<500){restoreDraft("Too short; try again");return;}
+  // A cold probe may have skipped orphans. Commit its ID before either save path.
+  device.draft()->message.id=recorder.recordingId();
+  device.nextId=recorder.recordingId()+1;
   device.saving=true;showSaving();
   char path[64];
   // Reserve the ID and descriptor first. Only the final WAV makes it recoverable.
@@ -216,23 +219,22 @@ void recordPressAction(uint32_t now){
   if(!player.cardOK || !storage.ready){device.notify("SD unavailable",now);return;}
   if(!contacts.ready){device.notify("Contacts unavailable",now);return;}
   if(!storage.canFit(Storage::recordingAdmissionBytes)){device.notify("SD full; free space",now);return;}
-  int id=storage.unusedId(device.nextId);
-  if(id<0){device.notify(storage.idsExhausted()?"Audio IDs exhausted":"Checking IDs; retry",now);return;}
+  if(storage.idsExhausted() || device.nextId>=2000000000){device.notify("Audio IDs exhausted",now);return;}
   previousDraft=*device.draft();
   wifi.prepareAudio(now);
   if(firmwareTrial.blocksNewCapture(esp_timer_get_time()/1000)){
     device.notify("Restart pending",millis());return;
   }
   firmwareUpdater.releaseForRecording(millis());
-  if(!recorder.begin(id)){
+  if(!recorder.begin(device.nextId,[](int start){return storage.unusedId(start);})){
     device.notify(recorder.error,millis());Serial.println(recorder.error);
     Serial.printf("[MIC] free internal RAM=%u; largest block=%u bytes\n",
       unsigned(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)),unsigned(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL)));
     return;
   }
-  device.nextId=id;device.record(millis());
+  device.record(millis());
   if(!device.recording())recorder.release();
-  else{displayRow=240;lastFrame=millis()-150;} // Render the first recording band this pass.
+  else{displayRow=240;lastFrame=millis()-150;} // Render as soon as SD releases SPI.
 }
 void mountUSB(uint32_t now){
   device.usbRequested=false;
@@ -713,7 +715,7 @@ void loop(){
   digitalWrite(board::led,device.light(millis())?HIGH:LOW);
   // Also protect the 30 ms before the press debounces.
   if(!recordPendingOrActive() && !(recordKey.raw && !recordKey.down))serviceBackground();
-  if(pendingControl.input!='c')serviceDisplay();
+  if(pendingControl.input!='c' && !recorder.openingFile())serviceDisplay();
   delay(1);
 }
 void serviceBackground(){
@@ -738,6 +740,7 @@ void serviceBackground(){
       inboxReady && inbox.due(linkNow),appLink.busy(),groupService.inExchange());
   links.service(turn,[&](bool allowed){
     inbox.service(linkNow,device,storage,contacts,allowed,identity.uuid,appLink.messageCredential());
+    if(inbox.savingMessage())storage.invalidateId();
     if(inbox.takeCredentialCheck())appLink.checkMessageCredential();
     return inbox.busy();
   },[&](bool allowed){
@@ -746,6 +749,7 @@ void serviceBackground(){
   },[&](bool allowed){
     groupService.service(linkNow,groups,device,groupHistory,allowed && storage.ready && appLink.operational(),
         identity.uuid,appLink.messageCredential());
+    if(groupService.savingMessage())storage.invalidateId();
   });
   static bool checkingLink=false;
   if(checkingLink!=appLink.checkingLink()){
@@ -810,9 +814,9 @@ void serviceBackground(){
   if(!uploader.busy() && !inbox.busy() && !audioBusy && storage.ready && millis()-lastPersist>=3000){
     lastPersist=millis();
     if(!storage.save(device))device.notify(storage.error,millis());
-    storage.prepareId(device.nextId);
     // Reconcile smaller metadata writes and interrupted transfers while idle.
     if(millis()-lastSpace>=30000){storage.space(device);lastSpace=millis();}
+    if(!groupService.savingMessage())storage.prepareId(device.nextId);
   }
   timing.next("ota");
   // Existing services have first use of the TLS slot between firmware ranges.
