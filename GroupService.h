@@ -249,6 +249,7 @@ public:
         if (!history.receive(slot,delivery.id,delivery.membership,delivery.label,delivery.duration,temporary)) {
           finish(now,"Group save failed"); return;
         }
+        staged=false; // History consumed the staged file. Ack only needs delivery metadata.
         ackPending=true; schedule(Ack); return;
       }
       if (action==Confirm) { finish(now,"Group check failed"); return; }
