@@ -12,7 +12,11 @@
 #include <cerrno>
 constexpr int ESP_TLS_ERR_SSL_WANT_READ=-0x6900,ESP_TLS_ERR_SSL_WANT_WRITE=-0x6880;
 struct esp_tls_cfg_t {const char* common_name=nullptr;bool non_block=false;int timeout_ms=0;int (*crt_bundle_attach)(void*)=nullptr;};
-struct esp_tls_t {SSL_CTX* ctx=nullptr;SSL* ssl=nullptr;int fd=-1;bool connected=false;};
+constexpr int ESP_TLS_CONNECTING=1;
+struct esp_tls_t {
+ int conn_state=0,sockfd=-1;
+ fd_set rset{},wset{};
+ SSL_CTX* ctx=nullptr;SSL* ssl=nullptr;int fd=-1;bool connected=false;};
 inline esp_tls_t* esp_tls_init(){return new esp_tls_t;}
 inline int esp_tls_conn_new_async(const char* hostname,int,int port,const esp_tls_cfg_t* config,esp_tls_t* t){
  assert(port==443 && config->non_block && config->crt_bundle_attach);

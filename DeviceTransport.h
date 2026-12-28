@@ -7,6 +7,9 @@
 #include <lwip/dns.h>
 #include <lwip/tcpip.h>
 #include <esp_tls.h>
+#if defined(ARDUINO_ARCH_ESP32)
+#include <private_include/esp_tls_private.h>
+#endif
 #include <esp_crt_bundle.h>
 #include <ctime>
 #include <cstring>
@@ -18,29 +21,69 @@ class DeviceTransport {
   esp_tls_cfg_t config={};
   // Keep the shared workspace in zero-initialized RAM. begin validates port 443.
   char host[128]={};int port=0;
-  // One shared transport. A lookup can outlive close(), so its callback
-  // only publishes into static storage. A new begin waits out an old lookup
-  // and asks lwIP again (its cache owns hostname matching and TTL).
-  inline static std::atomic<bool> resolving{false};
+  // One transport at a time. Never give lwIP a pointer to a connection.
+  // The core lock serializes cancellation with callbacks. Publishing zero
+  // makes the completed address visible to the main loop without polling a lock.
+  inline static uintptr_t generation=0;
+  inline static std::atomic<uintptr_t> pending{0};
   inline static char address[16]={};
-  bool requested=false;
-  static void resolved(const char*,const ip_addr_t* ip,void*){
+  uint32_t lookupStarted=0;
+  uintptr_t lookup=0;
+  int dnsResult=0;
+
+  static void diagnostic(const char* line){
+    static uint32_t window=0;
+    static unsigned count=0;
+    const uint32_t now=millis();
+    if(now-window>=1000){window=now;count=0;}
+    if(count>=4 || Serial.availableForWrite()<24)return;
+    ++count;
+    Serial.printf("%s\n",line);
+  }
+  static void resolved(const char*,const ip_addr_t* ip,void* token){
+    if(!token || pending!=reinterpret_cast<uintptr_t>(token))return;
     if(!ip || !ipaddr_ntoa_r(ip,address,sizeof(address)))address[0]=0;
-    resolving=false;
+    pending=0;
+  }
+  bool cancelLookup(){
+    if(!lookup || pending!=lookup)return false;
+    LOCK_TCPIP_CORE();
+    const bool cancelled=pending==lookup;
+    if(cancelled)pending=0;
+    UNLOCK_TCPIP_CORE();
+    return cancelled;
+  }
+  void startLookup(){
+    diagnostic("[DNS] start");
+    lookupStarted=millis();
+    if(++generation==0)++generation;
+    lookup=generation;
+    void* token=reinterpret_cast<void*>(lookup);
+    ip_addr_t ip{};
+    LOCK_TCPIP_CORE();
+    pending=lookup;
+    const auto status=dns_gethostbyname_addrtype(host,&ip,resolved,token,LWIP_DNS_ADDRTYPE_IPV4);
+    if(status!=ERR_INPROGRESS)resolved(host,status==ERR_OK?&ip:nullptr,token);
+    UNLOCK_TCPIP_CORE();
   }
   int resolve(){
-    if(resolving)return 0;
-    if(!requested){
-      requested=true;
-      ip_addr_t ip{};
-      LOCK_TCPIP_CORE();
-      const auto status=dns_gethostbyname_addrtype(host,&ip,resolved,nullptr,LWIP_DNS_ADDRTYPE_IPV4);
-      if(status==ERR_INPROGRESS)resolving=true;
-      else resolved(host,status==ERR_OK?&ip:nullptr,nullptr);
-      UNLOCK_TCPIP_CORE();
-      if(status==ERR_INPROGRESS)return 0;
+    if(dnsResult)return dnsResult;
+    if(!lookup)startLookup();
+    if(pending){
+      if(uint32_t(millis()-lookupStarted)<10000)return 0;
+      if(cancelLookup()){
+        diagnostic("[DNS] timeout");
+        return dnsResult=-1;
+      }
     }
-    return address[0]?1:-1;
+    if(!address[0]){
+      diagnostic("[DNS] failed");
+      return dnsResult=-1;
+    }
+    char line[24];
+    snprintf(line,sizeof(line),"[DNS] %s",address);
+    diagnostic(line);
+    return dnsResult=1;
   }
   int lastIO=0;
   int result(ssize_t n){
@@ -79,23 +122,39 @@ public:
       source,stage,time(nullptr)>=am1app::kValidClock?"ready":"waiting",
       unsigned(espCode),tlsCode,lastIO,freeRam,largest);
   }
-  void close(){if(tls){esp_tls_conn_destroy(tls);tls=nullptr;}}
+  void close(){
+    if(cancelLookup())diagnostic("[DNS] reset");
+    lookup=0;
+    lookupStarted=0;
+    dnsResult=0;
+    if(tls){esp_tls_conn_destroy(tls);tls=nullptr;}
+  }
   bool begin(const char* hostname,int targetPort){
     close();lastIO=0;
     if(targetPort!=443 || !hostname[0] || strlen(hostname)>=sizeof(host) || time(nullptr)<am1app::kValidClock)return false;
-    strcpy(host,hostname);port=targetPort;config={};config.non_block=true;requested=false;
+    strcpy(host,hostname);port=targetPort;config={};config.non_block=true;
     // Bound each async TCP select(). The clients own overall deadlines.
     config.timeout_ms=10;
     config.common_name=host; // mbedTLS uses this for both SNI and CN/SAN checks.
     config.crt_bundle_attach=esp_crt_bundle_attach; // Full trusted-root bundle from ESP32 core.
-    tls=esp_tls_init();return tls!=nullptr;
+    tls=esp_tls_init();
+    if(!tls)diagnostic("[TLS] init failed");
+    return tls!=nullptr;
   }
   int connect(){
     if(!tls)return -1;
     const int ready=resolve();
     if(ready<0)lastIO=EHOSTUNREACH;
     if(ready<=0)return ready;
-    return esp_tls_conn_new_async(address,strlen(address),port,&config,tls);
+    // IDF 5.5.5 initializes these only in INIT. select clears both on
+    // timeout, so CONNECTING would otherwise keep polling empty sets.
+    if(tls->conn_state==ESP_TLS_CONNECTING){
+      FD_SET(tls->sockfd,&tls->rset);
+      FD_SET(tls->sockfd,&tls->wset);
+    }
+    const int connected=esp_tls_conn_new_async(address,strlen(address),port,&config,tls);
+    if(connected<0)diagnostic("[TLS] connect failed");
+    return connected;
   }
   int write(const void* data,size_t n){if(!tls){errno=EIO;return -1;}return result(esp_tls_conn_write(tls,data,n));}
   int read(void* data,size_t n){if(!tls){errno=EIO;return -1;}return result(esp_tls_conn_read(tls,data,n));}
