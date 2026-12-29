@@ -151,8 +151,6 @@ void drawScreen(uint32_t now){
   if(strcmp(wifiNotice,wifi.model.notice)){wifiNotice=wifi.model.notice;wifiNoticeSince=now;}
   if(wifi.model.notice[0] && now-wifiNoticeSince>=2200){wifi.model.notice="";wifiNotice="";}
   screenDevice=device;screenDevice.freeze();
-  if(storage.slowCards() && screenDevice.view==am1::SettingsMenu && screenDevice.settingsItem==2 && !screenDevice.notice[0])
-    screenDevice.notice="Dial may be slower";
   if(screenDevice.threadList())contactUI.capture(screenDevice);
   screenWiFi=wifi.model;screenTime=now;
   showNetworkPrompt=networkPrompt.visible;
@@ -160,6 +158,9 @@ void drawScreen(uint32_t now){
   if(showLink)screenLink=appLink.frame(now,time(nullptr),screenWiFi.connected);
   snprintf(screenNetwork,sizeof(screenNetwork),"%s",wifi.label());
   screenEncoder=encoderOK;screenCard=player.cardOK && storage.ready;displayRow=0;
+  const bool busy = showNetworkPrompt || showLink || pendingControl.input || alertSound.active() ||
+                    recorder.active() || uploader.busy() || playKey.raw || recordKey.raw || knobKey.raw;
+  ui.captureDialNotice(screenDevice, now, storage.slowCards(), screenEncoder, screenCard, busy);
   screenSDStatus=player.cardOK?"SD state error":"SD mount failed";
   screenSDDetail=player.cardOK?storage.error:"Restart with SD card";
 }
@@ -370,6 +371,7 @@ void finishControl(uint32_t now){
 }
 void control(char input,int delta,uint32_t now){
   LoopStage timing{"control"};
+  if (ui.dismissDialNotice()) displayRow = 240; // Drop any remaining bands before handling the input.
   firmwareUpdater.suspend();groupService.suspend();
   appLink.suspend(now); // Release TLS before any explicit contact/send/audio/USB action.
   finishControl(now);

@@ -1,5 +1,6 @@
 #include "../../SdPlayer.h"
 #include "../../GroupHistory.h"
+#include "../../ContactsUI.h"
 #include <iostream>
 #include <random>
 
@@ -232,6 +233,84 @@ void navigation(unsigned count){
   IndexTest::checkMessageIndexAgainstFullScan(box);
 }
 
+void dialNotice(bool atBoot) {
+  SD = {};
+  Box box;
+  auto& d = box.d;
+  auto& budget = IndexTest::budget(box);
+  GFXcanvas16 screen(320, 240), expected(320, 240);
+  ContactsUI ui(screen);
+  auto frame = [&](uint32_t now, bool visible, bool encoder = true, bool card = true, bool busy = false) {
+    auto snapshot = d;
+    snapshot.freeze();
+    auto normal = snapshot;
+    auto reads = readOperations, writes = writeOperations;
+    ui.captureDialNotice(snapshot, now, box.card.slowCards(), encoder, card, busy);
+    ui.draw(snapshot, now, encoder, card);
+    assert(readOperations == reads && writeOperations == writes);
+    if (visible) {
+      expected.fillScreen(ScreenStyle::bg);
+      SmoothFont::draw(expected, "The dial may", 52, 88, 3, ScreenStyle::yellow, ScreenStyle::bg);
+      SmoothFont::draw(expected, "be slower", 79, 125, 3, ScreenStyle::yellow, ScreenStyle::bg);
+    } else {
+      if (normal.view == am1::SettingsMenu) normal.notice = "Dial may be slower";
+      ContactsUI(expected).draw(normal, now, encoder, card);
+    }
+    assert(!memcmp(screen.getBuffer(), expected.getBuffer(), 320 * 240 * 2));
+  };
+  if (atBoot) budget.allocationsLeft = 0;
+  box.boot();
+  if (!atBoot) {
+    IndexTest::fill(box, am1store::indexLimit);
+    box.boot();
+    assert(!box.card.slowCards());
+    frame(100, false);
+    d.record(200);
+    assert(d.recording());
+    assert(d.append(directMessage(d.nextId++, 1)));
+    frame(300, false);
+    d.drafts[0] = {};
+  }
+  assert(box.card.slowCards());
+  frame(400, false, false);
+  frame(500, false, true, false);
+  frame(600, false, true, true, true);
+  d.view = am1::SettingsMenu;
+  d.settingsItem = 2;
+  frame(700, false);
+  d.view = am1::Contacts;
+  d.playback = am1::Playing;
+  frame(800, false);
+  d.playback = am1::Paused;
+  frame(900, false);
+  d.stop();
+  d.notify("Playback finished", 1000);
+  frame(3100, false);
+  d.tick(3200);
+  frame(3200, true);
+  if (atBoot) {
+    frame(5399, true);
+    frame(5400, false);
+  } else {
+    assert(ui.dismissDialNotice());
+    d.browse(1, 3300);
+    frame(3300, false);
+  }
+  d.browse(1, 5500);
+  frame(5500, false);
+  frame(9000, false);
+
+  // A fresh display can also lose an active notice to a hardware error.
+  ContactsUI restarted(screen);
+  auto snapshot = d;
+  snapshot.freeze();
+  restarted.captureDialNotice(snapshot, 9100, box.card.slowCards(), true, true, false);
+  restarted.captureDialNotice(snapshot, 9200, box.card.slowCards(), false, true, false);
+  restarted.draw(snapshot, 9200, false, true);
+  ContactsUI(expected).draw(snapshot, 9200, false, true);
+  assert(!memcmp(screen.getBuffer(), expected.getBuffer(), 320 * 240 * 2));
+}
+
 void limits(){
   SD={};
   Box box;box.boot();
@@ -428,6 +507,7 @@ void sharedPath(){
 
 int main(){
   for(unsigned n:{200,2000,10000})if(n<=am1store::indexLimit)navigation(n);
+  dialNotice(true);dialNotice(false);
   limits();sharedPath();sharedGroupPath();groupPlayback();powerLoss();
   for(unsigned seed:{1429,85772825,20261228})randomOperations(seed);
   std::cout<<"Message index, "<<am1store::indexLimit<<" slots passed\n";
