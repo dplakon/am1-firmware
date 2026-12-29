@@ -1,5 +1,6 @@
 #pragma once
 #include "Catalog.h"
+#include "MessageIndex.h"
 
 struct ContactFormat {
  using Record=am1::Message;
@@ -16,6 +17,25 @@ struct ContactFormat {
 };
 
 class Storage : public LegacyStorage, public am1::HistoryStore, private am1store::Catalog<ContactFormat> {
+ friend class GroupHistory;
+#ifndef ARDUINO_ARCH_ESP32
+ friend struct IndexTest;
+#endif
+ struct DirectCardSummary {
+  am1::Message message;
+  uint16_t first=am1store::noSlot,display=am1store::noSlot;
+ };
+ static_assert(sizeof(DirectCardSummary)==96);
+ am1store::HistoryIndexBudget budget;
+ am1store::ActivePlaybackMessage playing;
+ DirectCardSummary* cards()const{return static_cast<DirectCardSummary*>(budget.previews);}
+ void prepareCards(bool deleting){
+  if(!deleting)budget.rebuild(budget.direct,slots);
+  if(!budget.indexed())return;
+  constexpr unsigned n=am1::Experience::contactCapacity;
+  if(!cards())budget.previews=budget.allocate(n*sizeof(DirectCardSummary));
+  if(cards())new(cards()) DirectCardSummary[n];
+ }
  using Index=am1store::Catalog<ContactFormat>;
  using Index::slots;
  using Index::active;
@@ -29,7 +49,8 @@ class Storage : public LegacyStorage, public am1::HistoryStore, private am1store
  int filteredContact=-1,filteredRow=-1,filteredSlot=-1;
  am1::Experience meta;
  int cursorRow=-1,cursorSlot=-1;
- void invalidate(){clearCache();cursorRow=cursorSlot=-1;filteredContact=filteredRow=filteredSlot=-1;}
+ void resetRows(){cursorRow=cursorSlot=-1;filteredContact=filteredRow=filteredSlot=-1;}
+ void invalidate(){clearCache();resetRows();}
  am1::Message* load(int slot,const am1::Message& rawMessage){
   if(auto hit=cachedSlot(slot))return hit;
   auto& message=remember(slot,rawMessage);
@@ -39,7 +60,21 @@ class Storage : public LegacyStorage, public am1::HistoryStore, private am1store
   if(auto hit=cachedSlot(slot))return hit;
   am1::Message m;if(raw(slot,m)!=RecordStatus::Valid)return nullptr;return load(slot,m);
  }
- void indexMessage(const am1::Message& m,int slot,bool heard){
+ void indexMessage(am1::Message m,int slot,bool heard,bool link=true){
+  if(!m.outgoing)m.listened=heard;
+  // Only the legacy manifest could import multiple direct rows per WAV.
+  // Keep its bounded prefix in the existing migration scratch space.
+  if(slot<am1::Experience::legacyCapacity)recovered.messages[slot]=m;
+  if(cards()){
+   auto change=am1store::appendChange(contactTail[m.contact],m,!heard && !m.outgoing,contactNew[m.contact]);
+   if(link)budget.direct.link(slot,change.entry);
+   if(change.replacePreview){
+    auto& card=cards()[m.contact];
+    card.display=slot;
+    card.first=heard?am1store::noSlot:slot;
+    card.message=m;
+   }
+  }
   contactTail[m.contact]=slot;
   ++total;++contactTotal[m.contact];
   if(m.outgoing)return;
@@ -49,20 +84,34 @@ class Storage : public LegacyStorage, public am1::HistoryStore, private am1store
   contactNewest[m.contact]=std::max(contactNewest[m.contact],m.id);
   if(!heard){++newCount;++contactNew[m.contact];}
  }
- bool scan(){
+ void include(const am1::Message& m,int slot){
+  bool heard=m.outgoing || m.listened || scanReceipt(m.path,"heard",ContactFormat::heard);
+  indexMessage(m,slot,heard);
+ }
+ template<class Remove>
+ bool scan(Remove remove,bool deleting){
+  prepareCards(deleting);
+  for(auto& old:recovered.messages)old.path[0]=0;
   std::fill(contactNewest,contactNewest+am1::Experience::contactCapacity,-1);
   std::fill(contactTail,contactTail+am1::Experience::contactCapacity,-1);std::fill(contactLatest,contactLatest+am1::Experience::contactCapacity,-1);
   std::fill(contactTotal,contactTotal+am1::Experience::contactCapacity,0);std::fill(contactReceived,contactReceived+am1::Experience::contactCapacity,0);std::fill(contactNew,contactNew+am1::Experience::contactCapacity,0);total=newCount=received=0;newest=-1;maxId=99;invalidate();
   am1::Message message;
-  return Index::scan(message,[this](int slot,const am1::Message& m){
+  bool ok=Index::scan(message,[this,&remove,deleting](int slot,const am1::Message& m){
    maxId=std::max(maxId,m.id);
-   if(!scanReceipt(m.path,ContactFormat::removed,ContactFormat::deleted)){
-    const bool heard=m.outgoing || m.listened || scanReceipt(m.path,"heard",ContactFormat::heard);
-    indexMessage(m,slot,heard);
-   }
+   if(deleting && cards()){
+    // Recount from the retained rows while the catalog is open. Only
+    // removed rows and their immediate neighbours need link changes.
+    const auto& entry=budget.direct.at(slot);
+    if(entry.hidden())return true;
+    if(remove(m))budget.direct.unlink(slot);
+    else indexMessage(m,slot,entry.flags & am1store::MessageIndexEntry::Heard,false);
+   }else if(!scanReceipt(m.path,ContactFormat::removed,ContactFormat::deleted) && !remove(m))include(m,slot);
    return true;
-  });
+  },[this,deleting](unsigned slot){if(deleting && cards())budget.direct.unlink(slot);});
+  if(!ok)budget.fallback("direct_read");
+  return ok;
  }
+ bool scan(){return scan([](const am1::Message&){return false;},false);}
  bool readMeta(int which,am1::Experience& target,uint32_t& gen,uint32_t& length){
   const auto n=readCheckpoint(which,bytes,length);
   return n>=47 && am1store::decode(bytes+16,n-16,target,gen) && target.count==0;
@@ -117,7 +166,9 @@ public:
   const uint64_t used=SD.usedBytes();
   freeBytes=d.diskFree=d.diskTotal>used?d.diskTotal-used:0;
  }
+ bool slowCards()const{return !budget.indexed();}
  bool begin(am1::Experience& d){
+  budget.release();playing={};invalidate();
   freeBytes=0;nextProbe=100;checkedId=-1;
   Index::storage=this;
   ready=false;
@@ -214,6 +265,7 @@ public:
  }
  am1::Message* byId(int id) override{
   if(id>maxId || id<0)return nullptr;
+  if(playing.matches(id,false))return &playing.message;
   for(auto& c:cache)if(c.slot>=0 && c.message.id==id)return &c.message;
   am1::Message m;
   for(int i=int(slots)-1;findReadableSlot(i,-1,m);i--){
@@ -233,6 +285,10 @@ public:
   if(contact>=am1::Experience::contactCapacity)return nullptr;
   if(contact>=0){
    if(!contactReceived[contact] || (unreadOnly && !contactNew[contact]))return nullptr;
+   if(cards()){
+    auto& card=cards()[contact];
+    if(unreadOnly || card.display==contactLatest[contact])return &card.message;
+   }
    if(!unreadOnly)return loadSlot(contactLatest[contact]);
   }
   if(newest<0 || (unreadOnly && !newCount))return nullptr;
@@ -248,34 +304,104 @@ public:
   if(!ready || !am1store::validMessage(m)){error="Invalid message";return false;}
   if(auto existing=byId(m.id)){return !strcmp(existing->path,m.path) && existing->duration==m.duration && existing->contact==m.contact && existing->outgoing==m.outgoing;}
   if(!ready)return false;
+  if(scanReceipt(m.path,ContactFormat::removed,ContactFormat::deleted))return !m.outgoing;
   if(!canFit(recordBytes+8192)){error="SD full";return false;}
-  if(!appendRecord(m))return false;
+  if(!appendRecord(m))return false; // The committed prefix is unchanged.
   meta.nextId=std::max(meta.nextId,m.id+1);
-  if(!checkpoint())return false; // No caller acknowledges a failed commit.
+  if(!checkpoint()){recoverCommit();return false;}
   maxId=std::max(maxId,m.id);
-  indexMessage(m,int(slots)-1,m.listened);
-  invalidate();return true;
+  budget.reserve(budget.direct,slots);
+  include(m,int(slots)-1);
+  resetRows();return true;
  }
- bool heard(int id) override{
+private:
+ void recoverCommit(){
+  // A verified first copy can survive a failed second write. Keep the
+  // restart requirement and never acknowledge this append.
+  uint32_t gens[2]{},lengths[2]{};
+  bool valid[2]={readMeta(0,recovered,gens[0],lengths[0]),readMeta(1,recovered,gens[1],lengths[1])};
+  if(!valid[0] && !valid[1]){budget.fallback("checkpoint");return;}
+  slots=lengths[newestCopy(valid,gens)];
+  scan();
+ }
+ int knownSlot(int id)const{
+  if(playing.matches(id,false))return playing.slot;
+  if(cards())for(int i=0;i<am1::Experience::contactCapacity;++i){
+   const auto& card=cards()[i];
+   if(card.display!=am1store::noSlot && card.message.id==id)return card.display;
+  }
+  for(auto& c:cache)if(c.slot>=0 && c.message.id==id)return c.slot;
+  return -1;
+ }
+ void advance(int contact,int slot){
+  auto& links=budget.direct;
+  links.heard(slot);
+  auto& card=cards()[contact];
+  if(card.first!=slot)return;
+  int next=links.nextEligible(slot,true);
+  card.first=uint16_t(next);
+  int display=next<0?contactLatest[contact]:next;
+  if(display==slot){card.message.listened=true;return;}
+  am1::Message m;
+  if(raw(display,m)!=RecordStatus::Valid){scan();return;}
+  card.display=display;card.message=m;card.message.listened=next<0;
+ }
+public:
+ void rememberPlayback(int id)override{
+  if(id<0){playing.slot=-1;return;}
+  int slot=knownSlot(id);
+  if(slot<0)return;
+  auto m=cachedSlot(slot);
+  if(!m && cards())m=&cards()[budget.direct.at(slot).conversation].message;
+  if(m)playing={*m,slot};
+ }
+ bool heard(int id)override{
   auto m=byId(id);if(!m || m->listened)return bool(m);
-  if(!markHeardReceipt(m->path)){error="Heard save failed";return false;}
-  m->listened=true;if(!m->outgoing){--newCount;--contactNew[m->contact];}return true;
+  if(!markHeardReceipt(m->path)){
+   error="Heard save failed";
+   if(scan() && playing.matches(id,false))playing.message.listened=heardReceipt(m->path);
+   return false;
+  }
+  int slot=knownSlot(id),contact=m->contact;
+  m->listened=true;
+  if(auto hit=cachedSlot(slot))hit->listened=true;
+  for(auto& old:recovered.messages){
+   if(old.id!=id && !strcmp(old.path,m->path))return scan();
+  }
+  if(m->outgoing){if(cards())budget.direct.heard(slot);}
+  else{
+   --newCount;--contactNew[contact];
+   if(cards())advance(contact,slot);
+  }
+  return true;
  }
  bool wasDeleted(const char* path){return deletedReceipt(path);}
  bool eraseHistory(am1::Experience& d,bool all,int id,uint32_t now){
   if(!ready || d.recording() || d.sending){error="Delete unavailable";return false;}
   bool clean=true,changed=false;
-  for(uint32_t i=0;i<slots;i++){
-   am1::Message m;if(raw(i,m)!=RecordStatus::Valid){clean=false;break;}
-   if((!all && m.id!=id) || wasDeleted(m.path))continue;
-   if(!markDeleted(m.path)){error="Delete save failed";clean=false;break;}
+  // Resolve the selected row before walking so an earlier legacy alias
+  // is hidden by the same durable receipt. The UI already cached this row.
+  char target[64]{};
+  if(!all){
+   auto selected=byId(id);if(!selected)return false;
+   strcpy(target,selected->path);
+  }
+  bool failed=false;
+  bool ok=scan([&](const am1::Message& m){
+   if(failed || (!all && strcmp(target,m.path)))return false;
+   if(!markDeleted(m.path)){
+    error="Delete save failed";failed=true;clean=false;
+    return wasDeleted(m.path);
+   }
    changed=true;
-   // Tombstone is durable before audio removal; retries can never resurrect it.
-   bool shared=false;for(auto& draft:d.drafts)if(draft.state!=am1::None && !strcmp(draft.message.path,m.path))shared=true;
+   bool shared=false;
+   for(auto& draft:d.drafts)if(draft.state!=am1::None && !strcmp(draft.message.path,m.path))shared=true;
    if(!shared && SD.exists(m.path) && !SD.remove(m.path)){error="Some files kept";clean=false;}
    delay(1);
-  }
-  if(!scan()){ready=false;return false;}attach(d);d.stop();d.historyRow=std::max(0,std::min(d.historyRow,total-1));d.lightCount=d.unread();d.lightStart=now;space(d);
+   return true;
+  },true);
+  if(!ok || (failed && !scan())){ready=false;return false;}
+  attach(d);d.stop();d.historyRow=std::max(0,std::min(d.historyRow,total-1));d.lightCount=d.unread();d.lightStart=now;space(d);
   if(clean)error="";return clean && changed;
  }
 };

@@ -669,7 +669,7 @@ int main(){
   SD.opens.clear();
   for(int i=0;i<100;i++){auto screen=d;screen.freeze();assert(screen.current()->id==recent->id);}
   assert(SD.opens.empty());
-  d.play(18001);assert(d.playback==am1::Idle);
+  d.play(18001);assert(d.playback==am1::Playing && d.playbackId==recent->id);
   d.click(18002);assert(d.view==am1::History);
   auto frozen=d;frozen.freeze();
   assert(frozen.unread()==0 && frozen.selectedUnread()==14 && std::string(frozen.groupSender)=="Aunt Jeanne");
@@ -692,7 +692,7 @@ int main(){
   }
   assert(after.home.playback==am1::Idle && after.home.unread()==0 && after.home.selectedUnread()==13);
   after.home.play(25400);
-  assert(after.home.playback==am1::Idle && !strcmp(after.home.notice,"Open group history"));
+  assert(after.home.playback==am1::Playing && after.home.playbackId==oldest+2);
   after.home.record(26000);char path[64];
   am1store::pathFor(after.home.groupDraft.message.id,path,sizeof(path));
   SD.open(path,FILE_WRITE).close();

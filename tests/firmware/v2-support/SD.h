@@ -15,6 +15,9 @@ inline void delay(int){}
 struct FakeFileData {std::vector<uint8_t> bytes;};
 inline uint64_t readOperations=0,writeOperations=0;
 inline int64_t writeBudget=-1;
+// A test can retain every possible disk image at a mutation boundary.
+inline void (*afterMutation)()=nullptr;
+inline void mutated(){if(afterMutation)afterMutation();}
 class File {
   std::shared_ptr<FakeFileData> node;size_t pos=0;bool writable=false;
 public:
@@ -30,7 +33,7 @@ public:
     ++writeOperations;
     if(!node || !writable)return 0;
     if(writeBudget>=0){n=std::min(n,size_t(writeBudget));writeBudget-=n;}
-    if(pos+n>node->bytes.size())node->bytes.resize(pos+n);memcpy(node->bytes.data()+pos,p,n);pos+=n;return n;
+    if(pos+n>node->bytes.size())node->bytes.resize(pos+n);memcpy(node->bytes.data()+pos,p,n);pos+=n;mutated();return n;
   }
   void flush(){}void close(){node.reset();}
 };
@@ -42,10 +45,10 @@ public:
   bool failRename=false,failCreate=false;
   void (*beforeCreate)()=nullptr;
   uint64_t capacity=64*1024*1024;
-  unsigned spaceReads=0;
+  unsigned spaceReads=0,stats=0;
   uint64_t totalBytes(){++spaceReads;return capacity;}
   uint64_t usedBytes(){++spaceReads;uint64_t n=0;for(auto& f:files)n+=f.second->bytes.size();return n;}
-  bool remove(const char* path){++writeOperations;return files.erase(path)>0;}
+  bool remove(const char* path){++writeOperations;bool ok=files.erase(path)>0;mutated();return ok;}
   File open(const char* path,int mode){
     ++readOperations;++opens[path];
     auto it=files.find(path);
@@ -58,7 +61,7 @@ public:
     if(beforeCreate)beforeCreate();
     if(failCreate)return {};
     ++writeOperations;
-    auto n=std::make_shared<FakeFileData>();files[path]=n;return File(n,true);
+    auto n=std::make_shared<FakeFileData>();files[path]=n;mutated();return File(n,true);
   }
   File open(const char* path,const char* mode){
     ++readOperations;++opens[path];
@@ -70,9 +73,9 @@ public:
     }
     auto it=files.find(path);return it==files.end()?File():File(it->second,true);
   }
-  bool exists(const char* path){++readOperations;return files.count(path);}
+  bool exists(const char* path){++stats;++readOperations;return files.count(path);}
   bool mkdir(const char* path){++writeOperations;files[path]=std::make_shared<FakeFileData>();return true;}
-  bool rename(const char* from,const char* to){++writeOperations;if(failRename || !exists(from) || exists(to))return false;files[to]=files[from];files.erase(from);return true;}
+  bool rename(const char* from,const char* to){++writeOperations;if(failRename || !exists(from) || exists(to))return false;files[to]=files[from];files.erase(from);mutated();return true;}
 };
 inline FakeSD SD;
 

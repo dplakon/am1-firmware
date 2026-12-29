@@ -88,8 +88,8 @@ public:
   return RecordStatus::Damaged;
  }
  // The local File owns the only scan handle and closes on every return.
- template<class Visit>
- bool scan(Record& m,Visit visit){
+ template<class Visit,class Damaged>
+ bool scan(Record& m,Visit visit,Damaged damaged){
   if(!slots)return true;
   File f=SD.open(catalog,FILE_READ);
   if(!f){readFailure();return false;}
@@ -98,7 +98,8 @@ public:
    progress();
    const auto status=readSlot(f,i,m);
    if(status==RecordStatus::Unavailable)return false;
-   if(status==RecordStatus::Valid && !visit(int(i),m))return false;
+   if(status==RecordStatus::Damaged)damaged(i);
+   else if(!visit(int(i),m))return false;
   }
   return true;
  }

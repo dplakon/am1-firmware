@@ -151,6 +151,8 @@ void drawScreen(uint32_t now){
   if(strcmp(wifiNotice,wifi.model.notice)){wifiNotice=wifi.model.notice;wifiNoticeSince=now;}
   if(wifi.model.notice[0] && now-wifiNoticeSince>=2200){wifi.model.notice="";wifiNotice="";}
   screenDevice=device;screenDevice.freeze();
+  if(storage.slowCards() && screenDevice.view==am1::SettingsMenu && screenDevice.settingsItem==2 && !screenDevice.notice[0])
+    screenDevice.notice="Dial may be slower";
   if(screenDevice.threadList())contactUI.capture(screenDevice);
   screenWiFi=wifi.model;screenTime=now;
   showNetworkPrompt=networkPrompt.visible;

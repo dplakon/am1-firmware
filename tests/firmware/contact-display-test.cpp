@@ -6,6 +6,16 @@
 
 int main(){
   am1::Experience device;
+  for(int id:{100,101,102}){
+    am1::Message m={id,0,30000,false,true,0,id==102};
+    assert(device.append(m));
+  }
+  auto frame=device;frame.freeze();
+  assert(frame.current()->id==100);
+  device.play(1);device.audioProgress(16000,16001);device.play(16002);
+  frame=device;frame.freeze();
+  assert(device.playback==am1::Paused && frame.current()->id==100 && frame.current()->listened);
+  device.stop();assert(device.current()->id==101);
   device.view=am1::ContactSettings;
   device.contactCount=2;
   device.names[0]="Alex";device.names[1]="Cecilia";
