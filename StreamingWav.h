@@ -1,7 +1,7 @@
 #pragma once
 #include <SD.h>
 #include "Catalog.h"
-// The opener hands off exclusive file ownership to the foreground. The recorder keeps the end trim in its PCM queue;
+// The recorder keeps the end trim in its PCM queue;
 // this writer only keeps the 10 ms fade-out in RAM.
 class StreamingWav {
 public:
@@ -48,6 +48,9 @@ private:
     file=SD.open(temp,"wx");if(!file)return fail("Cannot save audio");
     uint8_t h[44];am1wav::header(h,am1audio::sampleRate,0);
     if(file.write(h,sizeof(h))!=sizeof(h)){abort();return fail("Audio save failed");}
+    // Force buffered header and first cluster allocation before sampling.
+    file.flush();
+    if(file.size()!=sizeof(h)){abort();return fail("Audio save failed");}
     return true;
   }
 public:

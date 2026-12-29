@@ -171,14 +171,14 @@ void drawBand(){
   tft.drawRGBBitmap(0,displayRow,canvas.getBuffer(),320,DisplayCanvas::bandRows);
   displayRow+=DisplayCanvas::bandRows;
 }
-void showSaving(){
+void showImmediateFrame(){
   drawScreen(millis());while(displayRow<240){drawBand();yield();}
 }
 void restoreDraft(const char* reason){
-  recorder.release();*device.draft()=previousDraft;
-  device.finishRequested=false;device.saving=false;device.lastInteraction=millis();
-  device.notify(reason,millis());Serial.println(reason);displayRow=240;
-  storage.space(device); // A failed or short capture leaves a .part on the card.
+  recorder.release();
+  Serial.println(reason);
+  storage.space(device);
+  device.recordingFailed(previousDraft,reason,millis());displayRow=240;
 }
 void finishCapture(){
   recorder.stop();
@@ -187,7 +187,7 @@ void finishCapture(){
   // A cold probe may have skipped orphans. Commit its ID before either save path.
   device.draft()->message.id=recorder.recordingId();
   device.nextId=recorder.recordingId()+1;
-  device.saving=true;showSaving();
+  device.saving=true;showImmediateFrame();
   char path[64];
   // Reserve the ID and descriptor first. Only the final WAV makes it recoverable.
   if(device.selected.group()){
@@ -204,6 +204,15 @@ void finishCapture(){
   Serial.printf("Saved %s (%lu ms); peak clipping: %s\n",path,(unsigned long)recorder.duration(),recorder.clipped?"YES":"no");
   bool quiet=recorder.peakLevel==0;recorder.release();storage.space(device);
   device.notify(quiet?"Saved; check mic":"Recording saved",millis());displayRow=240;
+}
+void startPreparedRecording(){
+  if(!recorder.startPrepared()){
+    restoreDraft(recorder.error);
+    return;
+  }
+  device.record(millis());
+  if(!device.recording())recorder.release();
+  else{displayRow=240;lastFrame=millis()-150;}
 }
 void recordPressAction(uint32_t now){
   LoopStage timing{"recordStart"};
@@ -227,15 +236,18 @@ void recordPressAction(uint32_t now){
     device.notify("Restart pending",millis());return;
   }
   firmwareUpdater.releaseForRecording(millis());
-  if(!recorder.begin(device.nextId,[](int start){return storage.unusedId(start);})){
-    device.notify(recorder.error,millis());Serial.println(recorder.error);
-    Serial.printf("[MIC] free internal RAM=%u; largest block=%u bytes\n",
-      unsigned(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)),unsigned(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL)));
-    return;
+  device.wake(millis());
+  device.notify("Hold to record...",millis());
+  showImmediateFrame();
+  if(!recorder.prepare(device.nextId,[](int start){return storage.unusedId(start);})){
+    restoreDraft(recorder.error);return;
   }
-  device.record(millis());
-  if(!device.recording())recorder.release();
-  else{displayRow=240;lastFrame=millis()-150;} // Render as soon as SD releases SPI.
+  // A release while FAT was busy must never start a late recording.
+  if(recordKey.down && digitalRead(board::record)!=LOW){
+    restoreDraft("Too short; try again");return;
+  }
+  if(alertSound.begin(device.volumePercent,millis(),am1sound::Kind::Record))pendingControl.queue('c');
+  else startPreparedRecording();
 }
 void mountUSB(uint32_t now){
   device.usbRequested=false;
@@ -246,7 +258,7 @@ void mountUSB(uint32_t now){
   // Save and close all app files before exposing a stable, read-only card snapshot.
   if(storage.ready && !storage.save(device)){device.notify(storage.error,now);return;}
   wifi.prepareAudio(now);
-  device.view=am1::USBExport;device.wake(now);showSaving(); // Last TFT SPI access before export.
+  device.view=am1::USBExport;device.wake(now);showImmediateFrame(); // Last TFT SPI access before export.
   if(!usbDrive.mount()){device.view=am1::DiskMenu;device.notify("USB mount failed",millis());displayRow=240;return;}
   usbMode=true;
 }
@@ -361,6 +373,7 @@ void finishControl(uint32_t now){
   if(!input)return;
   alertSound.stop(); // Release I2S0 before the microphone or WAV player claims it.
   if(input=='p')playPressAction(now);
+  else if(input=='c' && recorder.readyToStart())startPreparedRecording();
   else if(input=='c')recordPressAction(now);
   else if(input=='k')dialPressAction(now);
   if(input=='c' && device.recording() && recordKey.finishAfterCue(released,digitalRead(board::record)==LOW))
@@ -403,6 +416,10 @@ void control(char input,int delta,uint32_t now){
   // Freeze WAV output during the short cue; preserve the current position and
   // Playing/Paused state so the eventual action still toggles correctly.
   player.stop();inbox.suspend(now);
+  // Only actual captures defer the ready cue until the file exists.
+  if(input=='c' && !uploader.busy() && device.view==am1::Contacts && device.isContact() && device.canSend()){
+    recordPressAction(now);return;
+  }
   pendingControl.queue(input);
   auto kind=input=='c'?am1sound::Kind::Record:input=='p'?am1sound::Kind::Play:am1sound::Kind::Select;
   if(!alertSound.begin(device.volumePercent,now,kind))finishControl(now);
@@ -501,7 +518,7 @@ void command(char c,uint32_t now){
         delay(65000);
       }
       break;
-    case 'z':pendingControl=am1sound::Pending{};hushAlert(now);if(!uploader.busy())device.sleep();break;case 'w':hushAlert(now);device.wake(now);break;case '?':if(!device.recording())help();break;
+    case 'z':if(recorder.readyToStart())recorder.release();pendingControl=am1sound::Pending{};hushAlert(now);if(!uploader.busy())device.sleep();break;case 'w':hushAlert(now);device.wake(now);break;case '?':if(!device.recording())help();break;
   }
 }
 #endif
@@ -693,7 +710,10 @@ void loop(){
     if(!recorder.service())restoreDraft(recorder.error);
     else{device.recordedMs=recorder.duration();device.micLevel=recorder.level;device.micClipped=recorder.clipped;}
   }
-  player.progress(device);device.tick(now);
+  player.progress(device);
+  // Recorder cleanup can update lastInteraction and noticeStart after loop entry.
+  now=millis();
+  device.tick(now);
   if(playKey.poll(digitalRead(board::play)==LOW,now,"PLAY",Serial))control('p',0,now);
   bool wasRecordDown=recordKey.down;
   if(recordKey.poll(digitalRead(board::record)==LOW,now,"REC",Serial) && !recordPendingOrActive())control('c',0,now);
@@ -722,7 +742,7 @@ void loop(){
   digitalWrite(board::led,device.light(millis())?HIGH:LOW);
   // Also protect the 30 ms before the press debounces.
   if(!recordPendingOrActive() && !(recordKey.raw && !recordKey.down))serviceBackground();
-  if(pendingControl.input!='c' && !recorder.openingFile())serviceDisplay();
+  if(pendingControl.input!='c')serviceDisplay();
   delay(1);
 }
 void serviceBackground(){
