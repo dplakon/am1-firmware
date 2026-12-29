@@ -53,6 +53,10 @@ struct GroupFormat {
 };
 
 class GroupCatalog : public am1store::Catalog<GroupFormat> {
+  friend class GroupHistory;
+#ifndef ARDUINO_ARCH_ESP32
+  friend struct IndexTest;
+#endif
   static constexpr const char* staging="/am1-box/group-history.tmp";
   static constexpr int bytes=GroupFormat::workspace;
   bool checkpoint(){

@@ -12,11 +12,12 @@ gfx=args.libraries/'Adafruit_GFX_Library'
 if not (gfx/'Adafruit_GFX.cpp').exists():gfx=gfx/'src'
 if not (gfx/'Adafruit_GFX.cpp').exists():parser.error('Adafruit GFX source not found; pass --libraries pointing to your Arduino libraries directory')
 with tempfile.TemporaryDirectory() as tmp:
- suites=['loop-watchdog-test','group-history-test','group-sync-test','box-reset-test', 'nvs-startup-test', 'firmware-manifest-test', 'firmware-signature-test', 'firmware-updater-test', 'firmware-update-decision-test', 'firmware-release-test', 'app-allowlist-test', 'box-message-test', 'app-link-test', 'cloud-s3-ux-test', 'cloud-s3-ux-display-test', 'cloud-state-test', 'cloud-delete-test', 'cloud-s3-dates-test', 'usb-blocks-test', 'usb-drive-test', 'card-storage-test', 'history-performance-test', 'long-audio-test', 'contact-storage-test', 'contact-display-test', 'control-sound-test', 'mic-filter-test', 'mic-recorder-test', 'playback-filter-test', 'firmware-trial-boot-test', 'firmware-trial-runtime-test']
+ suites=['loop-watchdog-test','message-index-test','message-index-nopsram-test','group-history-test','group-sync-test','box-reset-test', 'nvs-startup-test', 'firmware-manifest-test', 'firmware-signature-test', 'firmware-updater-test', 'firmware-update-decision-test', 'firmware-release-test', 'app-allowlist-test', 'box-message-test', 'app-link-test', 'cloud-s3-ux-test', 'cloud-s3-ux-display-test', 'cloud-state-test', 'cloud-delete-test', 'cloud-s3-dates-test', 'usb-blocks-test', 'usb-drive-test', 'card-storage-test', 'history-performance-test', 'long-audio-test', 'contact-storage-test', 'contact-display-test', 'control-sound-test', 'mic-filter-test', 'mic-recorder-test', 'playback-filter-test', 'firmware-trial-boot-test', 'firmware-trial-runtime-test']
  if args.wire_examples:suites.extend(['server-wire-test','group-wire-test'])
  for name in suites:
   source=Path(tmp)/(name+'.cpp')
-  source.write_text((tests/(name+'.cpp')).read_text().replace('#include "../../', '#include "'+str(fw)+'/'))
+  suite='message-index-test' if name=='message-index-nopsram-test' else name
+  source.write_text((tests/(suite+'.cpp')).read_text().replace('#include "../../', '#include "'+str(fw)+'/'))
   binary=Path(tmp)/name
   cmd=['clang++','-std=c++17','-fsanitize=undefined','-DARDUINO=10819']
   if name!='firmware-trial-runtime-test':cmd+=['-DAM1_FIRMWARE_RELEASE_SEQUENCE=1']
@@ -27,12 +28,15 @@ with tempfile.TemporaryDirectory() as tmp:
   if name in ('app-link-test','box-message-test','server-wire-test','group-wire-test','group-history-test','group-sync-test'):cmd+=['-I',str(tests/'app-support')]
   if name in ('control-sound-test','playback-filter-test'):
    cmd+=['-DARDUINO_ADAFRUIT_FEATHER_ESP32S3_NOPSRAM','-I',str(tests/'v2-i2s-support')]
+  if suite=='message-index-test':
+   board='ESP32S3' if name==suite else 'ESP32S3_NOPSRAM'
+   cmd+=['-DARDUINO_ADAFRUIT_FEATHER_'+board,'-I',str(tests/'app-support'),'-I',str(tests/'v2-i2s-support')]
   if name=='mic-recorder-test':
    cmd+=['-DARDUINO_ADAFRUIT_FEATHER_ESP32S3_NOPSRAM','-pthread','-I',str(tests/'s3-audio-support'),'-I',str(tests/'v2-i2s-support')]
   if name=='usb-drive-test':cmd+=['-I',str(tests/'usb-support')]
   for inc in [tests/'cloud-support',tests/'v2-support',tests/'v2-gfx-support',gfx]:cmd+=['-I',str(inc)]
   cmd += [str(source)]
-  if 'display' in name or name in ('app-link-test','group-history-test'):cmd += [str(gfx/'Adafruit_GFX.cpp')]
+  if 'display' in name or suite=='message-index-test' or name in ('app-link-test','group-history-test'):cmd += [str(gfx/'Adafruit_GFX.cpp')]
   arguments = []
   if name in ('server-wire-test','group-wire-test'):arguments=[str(args.wire_examples)]
   if name in ('firmware-signature-test','firmware-updater-test','group-wire-test'):

@@ -23,6 +23,7 @@ struct ThreadHistory {
  virtual Message* latestReceived(bool unreadOnly,int slot)=0;
  virtual Message* byId(int id)=0;
  virtual bool heard(int id)=0;
+ virtual void rememberPlayback(int){}
 };
 struct HistoryStore : ThreadHistory {
  virtual ~HistoryStore()=default;
@@ -263,21 +264,28 @@ struct Experience {
     if(auto store=selectedHistory())return store->byId(id);
     for(int i=0;i<count;i++)if(messages[i].id==id)return &messages[i];return nullptr;
   }
+  static Message* chooseCardMessage(Message* draft,Message* first,Message* latest){
+    return draft?draft:first?first:latest;
+  }
   Message* current() {
     if(frozen)return hasFrozenCurrent?&frozenCurrent:nullptr;
     if(recording() || !isContact() || (view!=Contacts && view!=History))return nullptr;
     if(playback!=Idle && playbackId>=0) {auto m=find(playbackId);if(m)return m;}
     if(view==History)return selectedRow(historyRow);
     auto d=draft();
-    if(d && d->state==DraftReady)return &d->message;
-    if(!selected.group())return latest(selected.slot);
-    auto first=oldestUnheard();
-    return first?first:selectedHistory()->latestReceived(false,selected.slot);
+    auto preview=d && d->state==DraftReady?&d->message:nullptr;
+    auto first=preview?nullptr:oldestUnheard();
+    Message* recent=nullptr;
+    if(!preview && !first)recent=selected.group()?groups->latestReceived(false,selected.slot):latest(selected.slot);
+    return chooseCardMessage(preview,first,recent);
   }
   int receivedFor(int contact) const {if(frozen)return frozenContactReceived;if(history)return history->receivedFor(contact);int n=0;for(int i=0;i<count;i++)n+=messages[i].contact==contact && !messages[i].outgoing;return n;}
   int unreadFor(int contact) const {if(frozen)return frozenContactNew;if(history)return history->receivedFor(contact,true);int n=0;for(int i=0;i<count;i++)n+=messages[i].contact==contact && !messages[i].outgoing && !messages[i].listened;return n;}
   void notify(const char* text,uint32_t now) {notice=text;noticeStart=now;}
-  void stop() {playback=Idle;position=0;playbackId=-1;}
+  void rememberPlayback(int id){
+    if(auto store=selectedHistory())store->rememberPlayback(id);
+  }
+  void stop() {if(playback!=Idle)rememberPlayback(-1);playback=Idle;position=0;playbackId=-1;}
   void reset(int n,Health h,uint32_t now) {
     history=nullptr;frozen=false;count=0;health=h; // Cloud firmware never seeds demo messages.
     for(int i=0;i<count;i++)messages[i]={i,i%contactCount,durations[i%contactCount],n<10 && i==2,false,i%contactCount,false};
@@ -401,15 +409,12 @@ struct Experience {
   void play(uint32_t now) {
     wake(now);if(view==AppLinkSettings || threadList() || onMuteRow())return;
     if(recording()){notify("Release to finish",now);return;}
-    const bool startingInbox=playback==Idle && view==Contacts && isContact() && draft()->state==None;
-    Message* m=nullptr;
     if(health==Missing){notify("Insert SD card",now);return;}
     if(confirmingDeletion())return;
-    if(startingInbox && selectedUnread()>0)m=oldestUnheard();
-    if(!m && startingInbox && selected.group()){notify("Open group history",now);return;}
-    if(!m)m=current();
+    auto m=current();
     if(!m){notify("No messages yet",now);return;}
     if(playbackId!=m->id || position>=m->duration)position=0;
+    if(playback==Idle && (view==History || draft()->state==None))rememberPlayback(m->id);
     playbackId=m->id;playback=playback==Playing?Paused:Playing;
   }
   bool markHeard(int id){
@@ -428,10 +433,10 @@ struct Experience {
       if(view==Contacts && draft() && draft()->state==None){
         auto next=oldestUnheard();
         if(next && next->id!=finishedId){
-          playbackId=next->id;position=0;lastInteraction=now;return;
+          rememberPlayback(next->id);playbackId=next->id;position=0;lastInteraction=now;return;
         }
       }
-      position=finishedDuration;playback=Idle;lastInteraction=now;notify("Playback finished",now);
+      rememberPlayback(-1);position=finishedDuration;playback=Idle;lastInteraction=now;notify("Playback finished",now);
     }
   }
   void tick(uint32_t now) {

@@ -90,8 +90,11 @@ int main(){
  d.audioProgress(1000,7,true);
  assert(d.playback==am1::Idle && d.unreadFor(0)==2);
  assert(store.save(d));
+ SD.opens.clear();auto stats=SD.stats;
  d.browse(1,7);assert(d.drafts[0].state==am1::None && store.saveDiscardedDrafts(d));
- d.browse(-1,7);assert(d.draft()->state==am1::None && d.current()->id==102);
+ assert(SD.opens.size()==2 && SD.opens.at(ContactFormat::checkpoints[0])==2 &&
+        SD.opens.at(ContactFormat::checkpoints[1])==2 && SD.stats==stats);
+ d.browse(-1,7);assert(d.draft()->state==am1::None && d.current()->id==100);
  d.browse(1,7);d.record(7);assert(d.finishRecording(1000,"/am1-box/rec-00000105.wav",8));assert(store.save(d));
  Storage reboot;am1::Experience restored;assert(reboot.begin(restored));
  ContactBook restoredBook;assert(restoredBook.begin(own));restoredBook.attach(restored);

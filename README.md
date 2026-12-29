@@ -13,7 +13,7 @@ This repository contains the **ESP32-S3 Feather + 2.4-inch TFT FeatherWing firmw
 - One contact or history item per screen, smooth antialiased monospaced text, and status messages limited to 20 characters on one header line.
 - When asleep with no unread messages, a blue ring, red ball and white triangular pyramid gently animate, matching the dial, record and play controls in the marketing film's style. New messages restore the large unread count; the dial wakes the box as before.
 - Message history with send/receipt dates, heard/unheard counts, individual deletion and clear history.
-- Play starts with the selected contact’s oldest unheard message and continues through the newest unheard message.
+- Direct and group cards show the first eligible unheard message. Play starts there and continues through the unheard messages. If none are eligible, Play replays the latest received message, even in a muted group.
 - On-device Wi-Fi selection and password entry, saved credentials, reconnect, and volume control.
 - Soft dial ticks and distinct short bleeps for dial click, Record and Play; generated locally and controlled by the volume setting.
 - SD-capacity-based history with bounded RAM use; no fixed 24-message limit.
@@ -151,7 +151,9 @@ USB export requires a linked Box with a verified archive and working storage. Us
 
 ## Storage and recovery
 
-History uses an append-only catalog on the card, with four cached records and a frozen display snapshot in RAM. Latest-message and history-tail positions are indexed per contact during startup; repeated empty-contact lookups do not scan archived history. History browsing reuses its last position, and sleep snapshots and idle audio service do not look up messages on the card. It does not allocate a larger array as history grows or require PSRAM. Disk settings shows message count and actual free filesystem space in MiB, labelled MB. Startup scans the catalog and sequential browsing reuses its position; very large histories take longer to scan or clear.
+The direct and group catalogs are append-only. During startup the Box builds a temporary RAM index from the same scans it uses to count messages. It keeps drafts and active playback ahead of incoming previews. A dial change uses the cached card, and Play opens the selected WAV. Turning away from a direct draft still saves the discard. History browsing keeps its existing SD paging and dates.
+
+The two catalogs share a limit of 2,048 physical records without PSRAM or 16,384 with PSRAM. Deleted and damaged slots count toward the limit. If the index exceeds that limit or memory runs low, the Box frees the index and uses slower SD searches until restart. **Settings → Disk** shows **Dial may be slower** above the message count and free space. Free space is measured in MiB and labelled MB. The index has no files on the card.
 
 Admission checks use actual free space, a **64 KiB safety reserve**, and metadata allowance. Starting a recording requires room for the full 60-second WAV, about 3.84 MB; receiving checks the incoming WAV’s actual size. When space runs out, existing audio remains available, drafts are retained, and incoming messages remain queued on the device server. Deleting audio frees space for later messages.
 
@@ -438,7 +440,9 @@ Group audio streams to a temporary file. After SD verification, the Box checks t
 
 ### Responsiveness regression checks
 
-`history-performance-test.cpp` counts SD opens rather than relying on desktop timing. With 2,002 mixed/archived messages, 100 empty-contact lookups require zero opens, 100 repeated latest-message lookups require three total, 100 repeated history frames require four total, and 100 sleeping snapshots require zero. The previous implementation required 200,200 opens for the empty-contact case. Tests also cover cache invalidation after arrival, heard state, deletion and reboot. The player test prevents idle/paused audio service from querying history.
+`history-performance-test.cpp` and `message-index-test.cpp` check SD operations, including stats. The board-specific native runs compare index links, summaries and previews with a separate scan of fake SD contents. They also simulate interrupted writes, allocation failure and both shared limits.
+
+For USB timing comparisons, run `python3 tools/prepare-navigation-bench.py SOURCE NEW_DIRECTORY` once for each source tree. Compile the staged `am1-firmware` sketch with the bench controls above and check its size with `--test-only`. The probes report `[NAV]` from dial input through the first complete new frame or from Play input to audio start. Space inputs one trial apart. These probes count catalog, directory, draft, date and audio opens and path checks in the navigation code.
 
 Direct and group polling wait for Wi-Fi and a clock valid for secure connections. At startup, `[NET] waiting for clock` followed by `[NET] clock ready` is normal. Waiting does not start a retry timer. If you try to send during that interval, the Box shows **Syncing clock** and keeps your draft. Press the dial again once the clock is ready.
 

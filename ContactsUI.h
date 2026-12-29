@@ -7,10 +7,42 @@
 #include <ctype.h>
 class ContactsUI {
  ScreenStyle s;
-public:
+ uint32_t dialNoticeStart = 0;
+ bool dialNoticeShown = false, dialNoticeVisible = false;
+
+ public:
  explicit ContactsUI(Adafruit_GFX& c):s(c){}
+ bool dismissDialNotice() {
+  const bool visible = dialNoticeVisible;
+  dialNoticeVisible = false;
+  return visible;
+ }
+
+ // Capture once per frame. Sticky fallback keeps the notice pending until the dial is idle.
+ void captureDialNotice(am1::Experience& d, uint32_t now, bool slow, bool encoderOK, bool cardOK, bool busy) {
+  constexpr uint32_t duration = 2200;
+  if (!slow) return;
+  if (d.view == am1::SettingsMenu && d.settingsItem == 2 && !d.notice[0]) d.notice = "Dial may be slower";
+  const bool idle = encoderOK && cardOK && !busy && d.awake && d.view == am1::Contacts &&
+                    d.playback == am1::Idle && !d.recording() && !d.saving && !d.sending &&
+                    !d.sendRequested && !d.deleteRequested && !d.notice[0] &&
+                    (!d.draft() || d.draft()->state == am1::None);
+  if (!idle || (dialNoticeVisible && now - dialNoticeStart >= duration))
+   dismissDialNotice();
+  else if (!dialNoticeShown && now - d.lastInteraction < 60000 - duration) {
+   dialNoticeStart = now;
+   dialNoticeShown = dialNoticeVisible = true;
+  }
+ }
+
  void draw(am1::Experience& d,uint32_t now,bool encoderOK,bool cardOK,const char* network="",const char* cardStatus="Check SD",const char* cardDetail="",int clipTop=0,int clipBottom=240){
   s.clipTop=clipTop;s.clipBottom=clipBottom;
+  if (dialNoticeVisible) {
+   s.c.fillScreen(ScreenStyle::bg);
+   s.text("The dial may", 52, 88, 3, ScreenStyle::yellow);
+   s.text("be slower", 79, 125, 3, ScreenStyle::yellow);
+   return;
+  }
   using namespace am1;char b[96],a[12],z[12];auto draft=d.draft();auto m=d.current();
   bool connected=strstr(network,"connected") && !strstr(network,"disconnected");
   s.start(!d.awake?"AM-1":d.confirmingDeletion()?"CONFIRM":d.view==History?"HISTORY":d.view==Contacts && d.isContact()?"CONTACTS":"SETTINGS",connected);

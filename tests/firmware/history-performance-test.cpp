@@ -17,8 +17,13 @@ int main(){
  d.contactActive[0]=false;d.contactActive[1]=d.contactActive[2]=true;d.selected.slot=2;
  SD.opens.clear();for(int i=0;i<100;i++)assert(!d.current());
  std::cout<<"100 empty-contact lookups: "<<opens()<<" SD opens"<<std::endl;assert(opens()==0);
- d.selected.slot=1;SD.opens.clear();for(int i=0;i<100;i++)assert(d.current()->id==received);
- std::cout<<"100 latest-message lookups: "<<opens()<<" SD opens"<<std::endl;assert(opens()<=3);
+ auto before=readOperations;d.selected.slot=1;SD.opens.clear();for(int i=0;i<100;i++)assert(d.current()->id==received);
+ std::cout<<"100 card lookups: "<<opens()<<" SD opens"<<std::endl;assert(opens()==0 && before==readOperations);
+ d.play(1);assert(d.playbackId==received && readOperations==before);
+ d.play(2);add(d,1);
+ assert(d.current()->id==received && d.playback==am1::Paused);
+ d.play(3);d.audioProgress(1000,1003,true);assert(d.playbackId==d.nextId-1);
+ d.stop();assert(store.eraseHistory(d,false,d.nextId-1,1004));
  d.view=am1::History;d.historyRow=1;SD.opens.clear();for(int i=0;i<100;i++){auto f=d;f.freeze();assert(f.current()->id==received);}
  std::cout<<"100 history frames: "<<opens()<<" SD opens"<<std::endl;assert(opens()<10);
  assert(store.atContact(1,0)->id==sent);assert(store.atContact(1,1)->id==received);
