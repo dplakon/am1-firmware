@@ -387,6 +387,11 @@ struct Experience {
     const int contact=selected.group()?0:selected.slot;
     d->message={nextId++,contact,0,true,true,contact,true};
   }
+  void recordingFailed(const Draft& previous,const char* reason,uint32_t now){
+    *draft()=previous;
+    finishRequested=saving=false;
+    wake(now);notify(reason,now);
+  }
   // Capture is completed by the hardware controller only after a WAV is saved.
   bool finishRecording(uint32_t duration,const char* path,uint32_t now) {
     auto d=draft();if(!d || d->state!=Recording || duration<500 || !path || !path[0] || strlen(path)>=sizeof(d->message.path))return false;

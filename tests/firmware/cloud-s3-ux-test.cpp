@@ -20,7 +20,25 @@ void buttonTrace(){
                      "[BTN] 100 PLAY raw=LOW\n[BTN] 130 PLAY PRESS\n"
                      "[BTN] 720 PLAY raw=HIGH\n[BTN] 750 PLAY RELEASE\n");
 }
+void recordingFailureTiming(){
+  for(uint32_t start:{10000u,0xfffffff0u}){
+    am1::Experience box{};
+    box.reset(0,am1::Ready,start);
+    const uint32_t done=start+1184;
+    am1::Draft previous{};
+    previous.state=am1::DraftReady;previous.message.id=42;
+    box.record(start);
+    assert(box.recording());
+    box.recordingFailed(previous,"SD too slow",done);
+    assert(box.draft()->state==am1::DraftReady && box.draft()->message.id==42);
+    box.tick(done+1);
+    assert(box.awake && !strcmp(box.notice,"SD too slow"));
+    box.tick(done+59999);assert(box.awake);
+    box.tick(done+60000);assert(!box.awake);
+  }
+}
 int main(){
+ recordingFailureTiming();
  buttonTrace();
  Button button;assert(!button.pressed(true,0));assert(!button.pressed(false,10));assert(!button.pressed(true,20));assert(button.pressed(true,50));assert(button.down);
  assert(!button.pressed(false,100));assert(button.down);assert(!button.pressed(false,130));assert(!button.down);
