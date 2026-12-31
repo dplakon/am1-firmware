@@ -277,6 +277,10 @@ arduino-cli upload --fqbn "$fqbn" --port /dev/cu.YOUR_DEVICE --input-dir "build/
 
 Use the Box’s actual USB port. Arduino CLI writes the stock bootloader at `0x0`, the partition table at `0x8000`, `boot_app0` at `0xe000`, and the application at `0x10000`. The upload leaves the SD card untouched. NVS stays at `0x9000` with a length of 20 KiB, preserving the Box identity, link credential and Wi-Fi settings. After upload, open Serial Monitor at 115200 baud. Check the `[BOOT] firmware` line for the selected target and `partition=app0`, then confirm `[BOOT] ready` and the same Box UUID.
 
+### Firmware safety
+
+[Safety gates and recovery guide](docs/firmware-safety-gates.md) covers the two CI builds, OTA and static DRAM limits, source lint and the expected OTA memory shortfall at maximum group capacity. Every PR and push to main runs these checks. CI uses an r14 sequence 11 test build stamp and never publishes or flashes an image.
+
 ### Run native tests
 
 The suite requires Python 3, `clang++` with C++17 and UndefinedBehaviorSanitizer support, and the installed Adafruit GFX source. On macOS, the compiler comes with Xcode Command Line Tools. The suite uses a simulated SD card and a scripted TLS connection.
@@ -288,7 +292,7 @@ python3 tests/firmware/run-cloud-s3-ux-tests.py \
 
 Change `--libraries` to your Arduino sketchbook’s `libraries` directory. It defaults to `~/Maker/libraries` and supports both root-level and `src/` GFX layouts. Tests build into temporary directories and do not modify a real SD card.
 
-To check direct and group messaging across repositories, generate the examples from the `am1` app repository root with its test dependencies installed.
+The runner discovers all native suites and uses frozen synthetic responses for both wire tests. To check direct and group messaging across repositories, generate the examples from the `am1` app repository root with its test dependencies installed.
 
 ```sh
 AM1_WIRE_CAPTURE_DIR=/tmp/am1-wire npm test -- tests/box-messages/firmware-wire.test.ts tests/box-messages/group-wire.test.ts

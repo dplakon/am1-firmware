@@ -1,6 +1,6 @@
 """Test UX and existing SD/identity recovery against the separate S3 UX variant."""
 from pathlib import Path
-import argparse, subprocess, tempfile
+import argparse, subprocess, tempfile, json, struct
 root=Path(__file__).resolve().parents[2]
 tests=root/'tests/firmware'
 fw=root
@@ -12,19 +12,25 @@ gfx=args.libraries/'Adafruit_GFX_Library'
 if not (gfx/'Adafruit_GFX.cpp').exists():gfx=gfx/'src'
 if not (gfx/'Adafruit_GFX.cpp').exists():parser.error('Adafruit GFX source not found; pass --libraries pointing to your Arduino libraries directory')
 with tempfile.TemporaryDirectory() as tmp:
- suites=['loop-watchdog-test','group-history-test','group-sync-test','box-reset-test', 'nvs-startup-test', 'firmware-manifest-test', 'firmware-signature-test', 'firmware-updater-test', 'firmware-update-decision-test', 'firmware-release-test', 'app-allowlist-test', 'box-message-test', 'app-link-test', 'cloud-s3-ux-test', 'cloud-s3-ux-display-test', 'cloud-state-test', 'cloud-delete-test', 'cloud-s3-dates-test', 'usb-blocks-test', 'usb-drive-test', 'card-storage-test', 'history-performance-test', 'long-audio-test', 'contact-storage-test', 'contact-display-test', 'control-sound-test', 'mic-filter-test', 'mic-recorder-test', 'playback-filter-test', 'firmware-trial-boot-test', 'firmware-trial-runtime-test']
- if args.wire_examples:suites.extend(['server-wire-test','group-wire-test'])
+ # Frozen synthetic AM-1 server test responses. Restore the common 500 ms
+ # PCM fixture (one -12345 sample followed by silence) without storing blobs.
+ if not args.wire_examples:
+  args.wire_examples=Path(tmp)
+  wav=struct.pack('<4sI8sIHHIIHH4sIh',b'RIFF',32036,b'WAVEfmt ',16,1,1,32000,64000,2,16,b'data',32000,-12345)+bytes(31998)
+  for filename,data in json.loads((tests/'fixtures/wire.json').read_text()).items():
+   (args.wire_examples/filename).write_bytes(data.encode().replace(b'{TEST_WAV}',wav))
+ suites=sorted(p.stem for p in tests.glob('*-test.cpp'))
  for name in suites:
   source=Path(tmp)/(name+'.cpp')
   source.write_text((tests/(name+'.cpp')).read_text().replace('#include "../../', '#include "'+str(fw)+'/'))
   binary=Path(tmp)/name
-  cmd=['clang++','-std=c++17','-fsanitize=undefined','-DARDUINO=10819']
+  cmd=['clang++','-std=c++17','-fsanitize=undefined','-fno-sanitize-recover=undefined','-DARDUINO=10819']
   if name!='firmware-trial-runtime-test':cmd+=['-DAM1_FIRMWARE_RELEASE_SEQUENCE=1']
   if name!='app-link-test':cmd+=['-DAM1_FIRMWARE_RELEASE_VERSION="r6"']
   if name in ('box-reset-test','nvs-startup-test'):cmd+=['-I',str(tests/'nvs-support')]
   if name in ('firmware-trial-runtime-test','firmware-updater-test'):cmd+=['-I',str(tests/'ota-support'),'-I',str(tests/'app-support')]
   if name=='firmware-release-test':cmd+=['-DARDUINO_ADAFRUIT_FEATHER_ESP32S3']
-  if name in ('app-link-test','box-message-test','server-wire-test','group-wire-test','group-history-test','group-sync-test'):cmd+=['-I',str(tests/'app-support')]
+  if name in ('memory-test','app-link-test','box-message-test','server-wire-test','group-wire-test','group-history-test','group-sync-test'):cmd+=['-I',str(tests/'app-support')]
   if name in ('control-sound-test','playback-filter-test'):
    cmd+=['-DARDUINO_ADAFRUIT_FEATHER_ESP32S3_NOPSRAM','-I',str(tests/'v2-i2s-support')]
   if name=='mic-recorder-test':

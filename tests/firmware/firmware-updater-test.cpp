@@ -70,6 +70,7 @@ struct Device {
   string flash, outcome;
   std::function<void(string, unsigned)> onRequest;
   unsigned requests = 0, starts = 0, switches = 0, aborts = 0;
+  size_t failWriteAt = SIZE_MAX;
   bool open = false, canSwitch = true;
   double randomUnit() { return 0.5; }
   void newRequestId(char (&id)[37]) {
@@ -82,6 +83,7 @@ struct Device {
   }
   bool write(uint8_t* bytes, size_t length) {
     assert(open && length <= 1024 && store.record().updateState == am1::UpdateState::Downloading);
+    if (flash.size() + length > failWriteAt) return false;
     flash.append(reinterpret_cast<char*>(bytes), length);
     return true;
   }
@@ -480,6 +482,31 @@ unsigned confirmations, rollbacks;
 esp_err_t esp_ota_mark_app_valid_cancel_rollback() { ++confirmations; return ESP_OK; }
 esp_err_t esp_ota_mark_app_invalid_rollback_and_reboot() { ++rollbacks; return -1; }
 
+// Carry the actual install record through the simulated boot boundary.
+void bootInstalledImage(const Fixture& fixture, bool healthy) {
+  confirmations = rollbacks = 0;
+  uint32_t sequence;
+  {
+    Run run(fixture);
+    run.installed();
+    sequence = run.store.record().trialSequence;
+    assert(sequence > running.sequence);
+  }
+  am1::FirmwareTrialRuntime trial(sequence);
+  trial.begin(am1::RunningImageState::PendingVerification, false);
+  using Evidence = am1::TrialSyncEvidence;
+  trial.service(10, true, {healthy ? Evidence::Succeeded : Evidence::ServerRejected, box}, false, false);
+  assert(!rollbacks && confirmations == unsigned(healthy));
+  trial.service(am1::trialWindowMilliseconds, true, {}, false, false);
+  assert(rollbacks == unsigned(!healthy) && confirmations == unsigned(healthy));
+  am1::FirmwareTrialRuntime next(healthy ? sequence : running.sequence);
+  next.begin(am1::RunningImageState::Valid, !healthy);
+  const auto& saved = next.updates.record();
+  assert(!saved.trialSequence && !next.pendingVerification());
+  assert(saved.updateState == (healthy ? am1::UpdateState::Idle : am1::UpdateState::RolledBack));
+  assert(am1::isReleaseSequenceBlocked(saved, sequence) == !healthy);
+}
+
 enum class ManifestReply { NoOffer, SignedOffer, BadSignature, Unauthorized, Timeout };
 
 void trialDuringCheckInFailure(const Fixture& fixture, unsigned checkInStatus, ManifestReply reply) {
@@ -589,6 +616,8 @@ int main(int argc, char** argv) {
   trialDuringCheckInFailure(original, 404, ManifestReply::Unauthorized);
   trialDuringCheckInFailure(original, 404, ManifestReply::Timeout);
   trialDuringCheckInFailure(original, 0, ManifestReply::Timeout);
+  bootInstalledImage(original, true);
+  bootInstalledImage(original, false);
   scheduleAndHappyPath(original);
   protocolBounds(original);
   rejectedOffers(original);
@@ -615,6 +644,21 @@ int main(int argc, char** argv) {
     run.failed(record?"recording_requested":"writer_timeout");
     run.tick();
     assert(run.device.aborts==1);
+  }
+  // A failed first sector, Range transition or final byte must never arm a trial.
+  for (size_t offset : {size_t(0), size_t(firmwareChunkBytes), large.image.size()-1}) {
+    Run run(large);
+    run.device.failWriteAt = offset;
+    run.failed("flash_write_failed");
+    assert(run.device.aborts == 1 && !run.store.record().trialSequence);
+  }
+  for (unsigned damaged : {0u, 1u, 2u}) {
+    Run run(large);
+    run.changeImageResponse = [damaged](string& response, unsigned chunk) {
+      if (chunk == damaged) response.back() ^= 1;
+    };
+    run.failed("image_digest_mismatch");
+    assert(run.device.aborts == 1 && !run.store.record().trialSequence);
   }
   interruptedRanges(large);
   changedEtag(large);
