@@ -15,7 +15,7 @@ enum class Outcome { Issued, Waiting, PickedUp, AlreadyLinked, DeadToken, Retire
 // identifies a dead token, a retired Box or a revoked operational secret.
 inline Outcome decideResponse(Route route,const Reply& reply,const ServerError& error,Slice json) {
   auto is=[&](const char* code){return error.complete && !strcmp(code,error.code);};
-  if (route==Route::CheckIn && reply.status==404 && !*reply.failure) return Outcome::Legacy;
+  if (route==Route::CheckIn && checkInRouteUnavailable(reply.status) && !*reply.failure) return Outcome::Legacy;
   if (route==Route::CheckIn && reply.status>=500) return Outcome::Retry;
   if (!strcmp(reply.failure,"app_unreachable_protected")) return Outcome::Protected;
   if (*reply.failure) return Outcome::Retry;
@@ -44,6 +44,15 @@ inline Outcome decideResponse(Route route,const Reply& reply,const ServerError& 
     case Route::Health: if (reply.status==204) return Outcome::Heartbeat; break;
   }
   return Outcome::Terminal;
+}
+
+// Keep jitter even at the ceiling so a fleet never settles onto one retry interval.
+constexpr unsigned checkInBackoffSteps=4;
+inline uint32_t nextCheckInDelayMs(Outcome outcome,unsigned consecutiveMissing,uint32_t randomValue) {
+  if (outcome!=Outcome::Legacy || !consecutiveMissing) return kCheckInMs;
+  const unsigned step=std::min(consecutiveMissing,checkInBackoffSteps)-1;
+  const uint32_t base=kCheckInMs<<step;
+  return base+randomValue%(base/4+1);
 }
 
 struct Timer {
@@ -82,7 +91,7 @@ class AppLink {
   Allowlist appliedAllowlist, candidate;
   AppHTTP http;
   LinkScheduler::Polls& polls;
-  Timer retryCheckIn;
+  unsigned consecutiveMissingCheckIns=0;
   // The hash is provisional while a fetch is pending. Only a successful
   // apply at the advertised version can satisfy the request.
   CheckIn latest;
@@ -124,7 +133,7 @@ class AppLink {
     return !contactsFailed;
   }
   void resetCheckIn() {
-    polls={}; retryCheckIn={}; latest={}; snapshotRequested=false;
+    polls={}; consecutiveMissingCheckIns=0; latest={}; snapshotRequested=false;
     credentialCheckPending=false;
     failures={}; failuresDirty=false;
     contactsFailed=false;
@@ -174,15 +183,11 @@ class AppLink {
           && (route!=Route::Code || codeBudget[codeSlot].ready(now));
     }
     if (mode!=Mode::Operational) return false;
-    if (polls.legacy && retryCheckIn.ready(now)) {
-      polls={}; heartbeat.clear(); nextHeartbeat={}; healthWork={};
-      Serial.printf("[AM1APP] retrying combined check-in\n");
-    }
     bool canWrite=writeBudget.ready(now);
     bool canAck=ack.key[0] && storageReady && canWrite && ackWork.wait.ready(now) && !ackWork.stopped;
     bool canFetch=(polls.legacy || snapshotRequested) && !ack.key[0] && snapshotWork.wait.ready(now) && !snapshotWork.stopped;
     bool canReport=canWrite && healthWork.wait.ready(now) && !healthWork.stopped
-        && (nextHeartbeat.ready(now) || heartbeat.key[0]);
+        && (nextHeartbeat.ready(now) || (polls.legacy && heartbeat.key[0]));
     if (canAck && !ackWork.attempt) route=Route::Ack;
     else if (canFetch && firstFetch) route=Route::Snapshot;
     else if (canReport) route=polls.legacy ? Route::Health : Route::CheckIn;
@@ -347,11 +352,10 @@ class AppLink {
       case Outcome::Acked:
         applied=pendingVersion; hasAck=true; ack.clear(); return {"snapshot_acked"};
       case Outcome::Legacy:
-        polls={}; polls.legacy=true;
-        retryCheckIn.after(now,kDisabledMs);
-        writeBudget={}; // A missing route did not consume a health write.
-        heartbeat.clear(); nextHeartbeat={}; latest.hash[0]=0;
-        return {"checkin_legacy_fallback"};
+        // A missing combined route must never enable independent periodic polls.
+        heartbeat.clear();
+        ++consecutiveMissingCheckIns;
+        return {"CHECKIN_ROUTE_MISSING",nextCheckInDelayMs(outcome,consecutiveMissingCheckIns,esp_random()),true};
       case Outcome::Heartbeat:
         healthy=sampledHealthy; healthSeen=true;
         lastHealthy=now; heartbeat.clear(); return {active==Route::CheckIn ? "checkin_combined" : "health_sent"};
@@ -379,6 +383,7 @@ class AppLink {
     Outcome outcome=decideResponse(active,http.reply,error,http.json());
     Schedule& work=schedule(active);
     unsigned attempt=work.attempt;
+    if (active==Route::CheckIn && outcome!=Outcome::Legacy) consecutiveMissingCheckIns=0;
     Result result=handleResponse(outcome,now,clock,storageReady);
     const bool accepted=!result.failed && (outcome!=Outcome::Snapshot || !snapshotFailed);
     if (observeTrial) observeTrial({trialSyncEvidence(http.reply,outcome,accepted), exchangeId});
@@ -395,7 +400,12 @@ class AppLink {
     notice=result.failed ? result.event : "";
     if (!result.failed) work.attempt=0;
     work.wait.after(now,result.delay);
-    log(result.event,error,attempt,delay);
+    if (outcome==Outcome::Legacy) {
+      if (consecutiveMissingCheckIns<=checkInBackoffSteps)
+        Serial.printf("[AM1APP] {\"event\":\"%s\",\"status\":%d,\"consecutive_failures\":%u,"
+                      "\"retry_in_ms\":%u,\"request_id\":\"%s\"}\n",
+                      result.event,http.reply.status,consecutiveMissingCheckIns,unsigned(result.delay),exchangeId);
+    } else log(result.event,error,attempt,delay);
     http.clear();
   }
 public:
@@ -447,7 +457,8 @@ public:
     if (!busy()) return;
     auto& work=schedule(active);
     uint32_t delay=retryDelay(work.attempt,esp_random());
-    if (reporting(active)) { heartbeat.clear(); nextHeartbeat={}; }
+    if (reporting(active)) heartbeat.clear();
+    if (active==Route::Health) nextHeartbeat={};
     work.wait.after(now,delay);
     log("app_suspended",{},work.attempt,delay);
     http.clear();
@@ -457,7 +468,7 @@ public:
     updateCodeLifetime(now,clock);
     if (!allowed || !uuid || !validUUID(uuid) || clock<kValidClock) {
       suspend(now);
-      if (heartbeat.key[0]) { heartbeat.clear(); nextHeartbeat={}; }
+      if (heartbeat.key[0]) { heartbeat.clear(); if (polls.legacy) nextHeartbeat={}; }
       return;
     }
     if (erasePickupPending && eraseWait.ready(now)) eraseSpentPickup(now);

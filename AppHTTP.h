@@ -28,6 +28,10 @@ struct Reply {
   const char* failure="";
 };
 
+inline bool checkInRouteUnavailable(int status) {
+  return status==404 || status==405 || status==410 || status==501;
+}
+
 class AppHTTP {
   DeviceTransport& tls;
   enum class Stage { Idle, Connect, Write, Headers, Body, Finished } stage=Stage::Idle;
@@ -85,7 +89,7 @@ class AppHTTP {
       line=end+2;
     }
     // Old deployments can serve a generic HTML or chunked 404 page.
-    if (route==Route::CheckIn && reply.status==404) finish();
+    if (route==Route::CheckIn && checkInRouteUnavailable(reply.status)) finish();
     else if ((reply.status>=300 && reply.status<400) || reply.html) finish("app_unreachable_protected");
     else if (unsupported) finish("unsupported_transfer_encoding");
     else if (encoded) finish("unsupported_content_encoding");

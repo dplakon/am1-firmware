@@ -112,8 +112,8 @@ struct Box {
     return wire;
   }
   void legacyServer() {
-    exchange(Route::CheckIn,response(404));
-    assert(scheduler.polls.legacy);
+    // Exercise the separate routes in isolation. No HTTP response enables them now.
+    scheduler.polls.legacy=true;
   }
   void linkCombined() {
     exchange(Route::Code,response(200,code));
@@ -384,31 +384,82 @@ void combinedCheckIn() {
   assertHealth(b.exchange(Route::CheckIn,response(200,next)),13,"missing","degraded");
   assert(b.frame().state==LinkState::attention);
 }
+void missingCheckInStorm() {
+  for (unsigned count:{1u,2u,3u,4u,5u,10000u,UINT32_MAX}) {
+    const uint32_t base=count==1 ? 30000 : count==2 ? 60000 : count==3 ? 120000 : 240000;
+    assert(nextCheckInDelayMs(Outcome::Legacy,count,0)==base);
+    assert(nextCheckInDelayMs(Outcome::Legacy,count,base/4)==base+base/4);
+    for (uint32_t jitter:{1u,7501u,60001u,UINT32_MAX}) {
+      auto delay=nextCheckInDelayMs(Outcome::Legacy,count,jitter);
+      assert(delay>=base && delay<=base+base/4);
+    }
+  }
+  assert(nextCheckInDelayMs(Outcome::Heartbeat,10,UINT32_MAX)==30000);
+
+  Box b; b.linkCombined();
+  scripted::response=response(404,"missing","Content-Type: text/html\r\n");
+  const auto before=scripted::requests.size();
+  const auto start=b.now;
+  uint32_t previous=0;
+  size_t logs=Serial.lines.size();
+  while (b.now-start<3600000) {
+    auto count=scripted::requests.size();
+    b.tick();
+    assert(!b.scheduler.polls.legacy && !b.scheduler.polls.direct && !b.scheduler.polls.group);
+    if (scripted::requests.size()!=count) {
+      assert(scripted::requests.back().find(string("POST ")+path(Route::CheckIn)+" ")==0);
+      const auto failures=count-before+1;
+      if (failures>1) {
+        const uint32_t base=30000u<<std::min<size_t>(failures-2,3);
+        assert(b.now-previous>=base && b.now-previous<=base+base/4+500);
+      }
+      previous=b.now;
+      auto line=Serial.lines.substr(logs);
+      if (failures<=4) {
+        assert(line.find("\"event\":\"CHECKIN_ROUTE_MISSING\",\"status\":404,\"consecutive_failures\":"+
+                         std::to_string(failures)+",\"retry_in_ms\":")!=string::npos);
+      } else assert(line.empty());
+      logs=Serial.lines.size();
+    }
+    b.now+=5;
+  }
+  const auto total=scripted::requests.size()-before;
+  assert(total>=15 && total<=18 && total<=3600000/kCheckInMs);
+  printf("One hour of 404s: %zu check-ins, zero separate polls\n",total);
+  b.exchange(Route::CheckIn,response(200,checkInJson()),301000);
+  b.exchange(Route::Snapshot,response(200,snapshot));
+  b.exchange(Route::Ack,response(204));
+  b.quiet(26000);
+  b.exchange(Route::CheckIn,response(404),3000);
+  assert(Serial.lines.substr(logs).find("\"consecutive_failures\":1,")!=string::npos);
+  b.exchange(Route::CheckIn,response(200,checkInJson()),38000);
+}
+
 void checkInRecovery() {
   Box b; b.linkCombined();
+  auto logs=Serial.lines.size();
+  scripted::stall=true;
+  b.exchange(Route::CheckIn,"");
+  scripted::stall=false;
+  assert(Serial.lines.substr(logs).find("app_timeout")!=string::npos);
   for (const auto& reply:{string(),response(503),response(200,"{}")}) {
     b.exchange(Route::CheckIn,reply);
     assert(!b.scheduler.polls.legacy && syncResults.at(latestSyncRequestId)!=Evidence::Succeeded);
-    b.quiet(900);
+    b.quiet(29000);
   }
-  b.exchange(Route::CheckIn,response(404,"missing","Content-Type: text/html\r\n"));
-  assert(b.scheduler.polls.legacy);
-  const auto fallback=b.now-5;
+  assert(Serial.lines.substr(logs).find("early_eof")!=string::npos);
+  assert(Serial.lines.substr(logs).find("CHECKIN_ROUTE_MISSING")==string::npos);
+  for (int status:{405,410,501}) {
+    logs=Serial.lines.size();
+    b.exchange(Route::CheckIn,response(status),80000);
+    assert(!b.scheduler.polls.legacy && syncResults.at(latestSyncRequestId)==Evidence::ServerRejected);
+    assert(Serial.lines.substr(logs).find("CHECKIN_ROUTE_MISSING")!=string::npos);
+    b.quiet(29990);
+  }
+  b.exchange(Route::CheckIn,response(200,checkInJson()),151000);
   b.exchange(Route::Snapshot,response(200,snapshot));
   b.exchange(Route::Ack,response(204));
-  b.exchange(Route::Health,response(204));
-  b.quiet(9700);
-  b.exchange(Route::Health,response(204),500);
-  b.now=fallback+299999;
-  b.tick();
-  assert(b.scheduler.polls.legacy && b.client.busy());
-  // Finish the legacy heartbeat, then probe at the next available write turn.
-  scripted::response=response(204);
-  while (b.client.busy()) { b.now+=5; b.tick(); }
-  b.exchange(Route::CheckIn,response(200,checkInJson()),2500);
-  assert(!b.scheduler.polls.legacy);
-  b.exchange(Route::Snapshot,response(200,snapshot));
-  b.quiet(28000);
+  b.quiet(26000);
   b.exchange(Route::CheckIn,response(401,errorBody("unauthenticated")));
   assert(b.client.checkingLink() && b.client.operational() && !*b.client.messageCredential());
   b.exchange(Route::CheckIn,response(200,checkInJson()));
@@ -419,9 +470,9 @@ void checkInRecovery() {
   rollback.exchange(Route::CheckIn,response(200,checkInJson()));
   rollback.exchange(Route::Snapshot,response(200,snapshot));
   rollback.exchange(Route::Ack,response(204));
-  rollback.legacyServer();
-  rollback.now+=300000-5;
-  rollback.exchange(Route::CheckIn,response(200,checkInJson()),500);
+  rollback.exchange(Route::CheckIn,response(404));
+  rollback.quiet(29990);
+  rollback.exchange(Route::CheckIn,response(200,checkInJson()),8000);
   assert(!rollback.scheduler.polls.legacy);
 }
 
@@ -1073,7 +1124,7 @@ int main(int argc,char** argv) {
   credentialPersistence();
   installedCardUpgrade();
   adoptUnboundCards();
-  checkInProtocol(); combinedCheckIn(); checkInRecovery();
+  checkInProtocol(); combinedCheckIn(); missingCheckInStorm(); checkInRecovery();
   durableConfigAndCheckIn();
   migrateLegacySnapshotOnBoot();
   withholdAckAndKeepPreviousAllowlist();
