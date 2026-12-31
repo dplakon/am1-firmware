@@ -78,7 +78,7 @@ Select the board and partition scheme to match the physical Feather:
 
 Both layouts use the stock ESP32 bootloader and two application slots (`app0` and `app1`). A linked, idle Box checks for signed Wi-Fi firmware updates 1–3 minutes after boot, then every 6 hours ± 30 minutes. The active and backup public keys are registered in `FirmwareSignature.h`. Verify a signed update on a test Box before relying on remote recovery. Both Feathers use the same wiring and store recordings on the SD card.
 
-A pending trial accepts a valid combined check-in (200), a legacy health response (204) or a successfully handled snapshot. An unexpected 2xx or failed snapshot save cannot confirm the image. If still unconfirmed at ten minutes, the Box blocks new recordings. A recording already underway gets up to one additional minute before the loop finishes it through the normal draft save path, then allows rollback.
+A pending trial accepts a valid combined check-in (200), a legacy health response (204) or a successfully handled snapshot. The scheduled authenticated manifest check can also confirm the trial when the server returns no offer (204) or a valid signed offer (200). During the trial this check never starts another installation. An unexpected 2xx, invalid offer or failed snapshot save cannot confirm the image. If still unconfirmed at ten minutes, the Box blocks new recordings. A recording already underway gets up to one additional minute before the loop finishes it through the normal draft save path, then allows rollback.
 
 Shared board settings:
 
@@ -277,6 +277,10 @@ arduino-cli upload --fqbn "$fqbn" --port /dev/cu.YOUR_DEVICE --input-dir "build/
 
 Use the Box’s actual USB port. Arduino CLI writes the stock bootloader at `0x0`, the partition table at `0x8000`, `boot_app0` at `0xe000`, and the application at `0x10000`. The upload leaves the SD card untouched. NVS stays at `0x9000` with a length of 20 KiB, preserving the Box identity, link credential and Wi-Fi settings. After upload, open Serial Monitor at 115200 baud. Check the `[BOOT] firmware` line for the selected target and `partition=app0`, then confirm `[BOOT] ready` and the same Box UUID.
 
+### Firmware safety
+
+[Safety gates and recovery guide](docs/firmware-safety-gates.md) covers the two CI builds, OTA and static DRAM limits, source lint and the expected OTA memory shortfall at maximum group capacity. Every PR and push to main runs these checks. CI uses an r14 sequence 11 test build stamp and never publishes or flashes an image.
+
 ### Run native tests
 
 The suite requires Python 3, `clang++` with C++17 and UndefinedBehaviorSanitizer support, and the installed Adafruit GFX source. On macOS, the compiler comes with Xcode Command Line Tools. The suite uses a simulated SD card and a scripted TLS connection.
@@ -288,7 +292,7 @@ python3 tests/firmware/run-cloud-s3-ux-tests.py \
 
 Change `--libraries` to your Arduino sketchbook’s `libraries` directory. It defaults to `~/Maker/libraries` and supports both root-level and `src/` GFX layouts. Tests build into temporary directories and do not modify a real SD card.
 
-To check direct and group messaging across repositories, generate the examples from the `am1` app repository root with its test dependencies installed.
+The runner discovers all native suites and uses frozen synthetic responses for both wire tests. To check direct and group messaging across repositories, generate the examples from the `am1` app repository root with its test dependencies installed.
 
 ```sh
 AM1_WIRE_CAPTURE_DIR=/tmp/am1-wire npm test -- tests/box-messages/firmware-wire.test.ts tests/box-messages/group-wire.test.ts
@@ -356,7 +360,7 @@ The link screen appears on the idle home screen after eight seconds without inpu
 
 After pickup, the Box verifies its operational credential in NVS, posts health to `/api/device/box/checkin` and repeats every 30 seconds while idle. It fetches config on first sync, a version or snapshot hash change, a failed fetch or a credential recheck. Group config follows the group revision. Each waiting inbox drains until it returns 204. Before acknowledging a version, it parses the allowlist and verifies the complete snapshot in two checksummed files under `/am1-box/`. The response limit is 8 KiB. An allowlist fits up to 16 people and 16 Box UUIDs total. Display names fit 24 UTF-8 bytes, matching the contact name buffer, and user IDs fit 64 bytes. If parsing fails, the Box keeps its last good allowlist, reports degraded health and retries the fetch.
 
-On boot the Box rebuilds the lookup from the verified snapshot for its current assignment. It acknowledges a version only after all contacts fit and are saved. A skipped contact or failed save degrades health and withholds the ACK. A lower version for the same assignment is rejected. Same-version refreshes can change linked Boxes. A legacy snapshot without the current allowlist format triggers a fresh fetch before the Box can ACK, even when the config version stays the same. The Box looks up message recipients and senders by the snapshot’s user ID. An applied empty list approves nobody. The connected indicator requires a healthy report less than 75 seconds old. A check-in 404 restores the separate health (10 seconds), config (30 seconds) and message polls (15 seconds) for five minutes before another check-in attempt. Health includes the last acknowledged version and a storage band of `ok`, `low`, `full`, `missing` or `error`. Recording, playback, Wi-Fi setup, USB export and message transfers can delay check-in.
+On boot the Box rebuilds the lookup from the verified snapshot for its current assignment. It acknowledges a version only after all contacts fit and are saved. A skipped contact or failed save degrades health and withholds the ACK. A lower version for the same assignment is rejected. Same-version refreshes can change linked Boxes. A legacy snapshot without the current allowlist format triggers a fresh fetch before the Box can ACK, even when the config version stays the same. The Box looks up message recipients and senders by the snapshot’s user ID. An applied empty list approves nobody. The connected indicator requires a healthy report less than 75 seconds old. If POST check-in is unavailable (404, 405, 410 or 501), the Box retries check-in alone after 30–37.5 seconds, doubling the interval up to 4–5 minutes. A successful check-in restores the 30-second cadence. Servers without check-in cannot deliver fresh polling hints. Health includes the last acknowledged version and a storage band of `ok`, `low`, `full`, `missing` or `error`. Recording, playback, Wi-Fi setup, USB export and message transfers can delay check-in.
 
 At 115200 baud, each app exchange prints an `[AM1APP]` line with its route, status, request IDs, attempt and retry delay. Read the link code on the display. Serial logs omit it in all builds. Operational credentials and pickup tokens never appear in Serial or on SD. A redirect or login page produces `app_unreachable_protected`. An empty 404 produces `app_routes_disabled`. Both pause app requests for five minutes.
 

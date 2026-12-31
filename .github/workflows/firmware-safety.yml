@@ -1,0 +1,55 @@
+name: Firmware safety
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Brick and OTA lint
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          if [[ "$BASE" =~ ^0+$ ]]; then BASE=$(git rev-list --max-parents=0 HEAD | head -1); fi
+          python3 tools/firmware_safety.py "$BASE" "$HEAD_SHA"
+      - run: sudo apt-get update && sudo apt-get install -y clang cppcheck libssl-dev
+      - uses: arduino/setup-arduino-cli@v2
+        with:
+          version: 1.6.0
+      - run: |
+          arduino-cli lib update-index
+          arduino-cli lib install --no-deps "Adafruit GFX Library@2.0.0"
+          python3 tests/firmware/run-cloud-s3-ux-tests.py --libraries "$HOME/Arduino/libraries"
+          python3 -m unittest discover -s tests/firmware
+      - run: bash tools/check-cpp.sh
+
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        board: [4mb_psram, 8mb_nopsram]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: arduino/setup-arduino-cli@v2
+        with:
+          version: 1.6.0
+      - run: |
+          arduino-cli core update-index
+          arduino-cli core install esp32:esp32@3.3.12
+          arduino-cli lib install --no-deps "Adafruit GFX Library@2.0.0" "Adafruit ILI9341@1.7.1" "Adafruit seesaw Library@1.7.10" "Adafruit BusIO@1.17.4"
+      - run: bash tools/build-safety.sh "${{ matrix.board }}"

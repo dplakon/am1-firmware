@@ -20,6 +20,7 @@ def main():
     parser.add_argument("--version", default="r6", help="expected firmware version (default r6)")
     parser.add_argument("--sequence", type=int, default=1, help="expected release sequence (default 1)")
     parser.add_argument("--test-only", action="store_true", help="require the non-shipping test profile")
+    parser.add_argument("--ci-slot", type=int, help="cross-check compiled partition bytes and apply CI 90%% limit")
     args = parser.parse_args()
     slot_bytes = application_slots().get(args.target)
     if slot_bytes is None:
@@ -27,10 +28,13 @@ def main():
     if not args.image.is_file():
         sys.exit(f"Application image is not a file: {args.image}")
     image_bytes = args.image.stat().st_size
-    limit_bytes = slot_bytes * 85 // 100
+    if args.ci_slot is not None and args.ci_slot != slot_bytes:
+        sys.exit("OTA01 partition and firmware slot sizes disagree")
+    percent = 90 if args.ci_slot is not None else 85
+    limit_bytes = slot_bytes * percent // 100
     usage = f"{args.target}: {image_bytes} bytes of {slot_bytes} slot bytes ({image_bytes * 100 / slot_bytes:.2f}%)"
     if image_bytes > limit_bytes:
-        sys.exit(f"{usage} exceeds the 85% limit of {limit_bytes} bytes")
+        sys.exit(f"{usage} exceeds the {percent}% limit of {limit_bytes} bytes")
     image = args.image.read_bytes()
     if not image.startswith(b"\xe9"):
         sys.exit("Expected a nonempty ESP application image")

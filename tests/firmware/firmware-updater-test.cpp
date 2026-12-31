@@ -1,7 +1,9 @@
 #include <CapturedSerial.h>
 #include "../../DeviceTransport.h"
 #include "../../FirmwareUpdater.h"
+#include "../../AppLink.h"
 #include "../../FirmwareUpdateStore.h"
+#include "../../FirmwareTrialRuntime.h"
 #include "firmware-openssl.h"
 #include <fstream>
 #include <functional>
@@ -68,6 +70,7 @@ struct Device {
   string flash, outcome;
   std::function<void(string, unsigned)> onRequest;
   unsigned requests = 0, starts = 0, switches = 0, aborts = 0;
+  size_t failWriteAt = SIZE_MAX;
   bool open = false, canSwitch = true;
   double randomUnit() { return 0.5; }
   void newRequestId(char (&id)[37]) {
@@ -80,6 +83,7 @@ struct Device {
   }
   bool write(uint8_t* bytes, size_t length) {
     assert(open && length <= 1024 && store.record().updateState == am1::UpdateState::Downloading);
+    if (flash.size() + length > failWriteAt) return false;
     flash.append(reinterpret_cast<char*>(bytes), length);
     return true;
   }
@@ -419,6 +423,154 @@ void networkAndReset(const Fixture& fixture) {
   assert(scripted::requests[1].find("Range: bytes=0-8192\r\n") != string::npos);
 }
 
+void updateDuringCheckInFailures(const Fixture& fixture, bool timeout) {
+  Run run(fixture);
+  am1app::AppCredentials credentials;
+  am1app::PickupRecord pending{};
+  bool erase = false;
+  const char* chip = "000000000001";
+  assert(credentials.begin(chip, pending, erase) == am1app::Credential::Missing);
+  assert(credentials.savePickup(secret.c_str()));
+  LinkScheduler links;
+  am1app::AppLink app(links, run.store.record());
+  app.begin(chip, box, false);
+
+  // Mirror the idle, online loop's connection handoff and credential gate.
+  auto tick = [&] {
+    if (!run.updater.ownsConnection()) {
+      scripted::stall = timeout;
+      scripted::response = "HTTP/1.1 404 Missing\r\nContent-Length: 0\r\n\r\n";
+      app.service(run.now, am1app::kValidClock + run.now/1000, true, false, false);
+      scripted::stall = false;
+    }
+    run.updater.service(run.now++, run.activity, true, !app.busy(), box, app.messageCredential());
+    assert(scripted::open <= 1);
+  };
+  auto expectManifest = [&](uint32_t due) {
+    const unsigned before = run.device.requests;
+    const auto logs = Serial.lines.size();
+    run.now = due - 1000;
+    while (run.now < due) tick();
+    assert(run.device.requests == before && app.busy() == timeout);
+    tick();
+    if (timeout) {
+      assert(app.busy() && run.device.requests == before);
+      while (app.busy() && run.now < due + 15000) tick();
+    }
+    assert(!app.busy() && run.device.requests == before + 1);
+    assert(run.device.outcome == "manifest_requested");
+    assert(Serial.lines.substr(logs).find(timeout ? "app_timeout" : "CHECKIN_ROUTE_MISSING") != string::npos);
+  };
+
+  const string offer = run.manifestResponse;
+  run.manifestResponse = "HTTP/1.1 204 No Content\r\n\r\n";
+  expectManifest(120000);
+  for (int i = 0; i < 1000 && run.updater.currentState() != State::Idle; ++i) tick();
+  assert(run.device.outcome == "no_release_offered");
+  run.manifestResponse = offer;
+  expectManifest(run.now - 1 + 6 * 60 * 60000);
+  const auto logs = Serial.lines.size();
+  const auto deadline = run.now + 90000;
+  while (run.now < deadline && run.updater.currentState() != State::ReadyToReboot) tick();
+  assert((Serial.lines.substr(logs).find("app_timeout") != string::npos) == timeout);
+  assert(run.updater.currentState() == State::ReadyToReboot);
+  assert(run.device.requests == 5 && run.device.starts == 1 && run.device.switches == 1);
+  assert(run.device.flash == fixture.image && run.store.record().updateState == am1::UpdateState::TrialBoot);
+}
+
+unsigned confirmations, rollbacks;
+esp_err_t esp_ota_mark_app_valid_cancel_rollback() { ++confirmations; return ESP_OK; }
+esp_err_t esp_ota_mark_app_invalid_rollback_and_reboot() { ++rollbacks; return -1; }
+
+// Carry the actual install record through the simulated boot boundary.
+void bootInstalledImage(const Fixture& fixture, bool healthy) {
+  confirmations = rollbacks = 0;
+  uint32_t sequence;
+  {
+    Run run(fixture);
+    run.installed();
+    sequence = run.store.record().trialSequence;
+    assert(sequence > running.sequence);
+  }
+  am1::FirmwareTrialRuntime trial(sequence);
+  trial.begin(am1::RunningImageState::PendingVerification, false);
+  using Evidence = am1::TrialSyncEvidence;
+  trial.service(10, true, {healthy ? Evidence::Succeeded : Evidence::ServerRejected, box}, false, false);
+  assert(!rollbacks && confirmations == unsigned(healthy));
+  trial.service(am1::trialWindowMilliseconds, true, {}, false, false);
+  assert(rollbacks == unsigned(!healthy) && confirmations == unsigned(healthy));
+  am1::FirmwareTrialRuntime next(healthy ? sequence : running.sequence);
+  next.begin(am1::RunningImageState::Valid, !healthy);
+  const auto& saved = next.updates.record();
+  assert(!saved.trialSequence && !next.pendingVerification());
+  assert(saved.updateState == (healthy ? am1::UpdateState::Idle : am1::UpdateState::RolledBack));
+  assert(am1::isReleaseSequenceBlocked(saved, sequence) == !healthy);
+}
+
+enum class ManifestReply { NoOffer, SignedOffer, BadSignature, Unauthorized, Timeout };
+
+void trialDuringCheckInFailure(const Fixture& fixture, unsigned checkInStatus, ManifestReply reply) {
+  Run run(fixture);
+  confirmations = rollbacks = 0;
+  am1::FirmwareTrialRuntime trial(running.sequence);
+  trial.begin(am1::RunningImageState::PendingVerification, false);
+  auto& store = trial.updates;
+  FirmwareUpdater<DeviceTransport, OpenSslFirmwareSha256, am1::FirmwareUpdateStore, Device>
+      updater(store, run.device, running, {&run.fixture.key, 1});
+  updater.begin(0);
+  if (reply == ManifestReply::NoOffer) run.manifestResponse = "HTTP/1.1 204 No Content\r\n\r\n";
+  if (reply == ManifestReply::Unauthorized) run.manifestResponse = "HTTP/1.1 401 Unauthorized\r\n\r\n";
+  if (reply == ManifestReply::BadSignature) run.manifestResponse[run.manifestResponse.find(fixture.signature)] ^= 1;
+
+  am1app::AppCredentials credentials;
+  am1app::PickupRecord pending{};
+  bool erase = false;
+  const char* chip = "000000000001";
+  assert(credentials.begin(chip, pending, erase) == am1app::Credential::Missing);
+  assert(credentials.savePickup(secret.c_str()));
+  static std::function<void(am1::TrialSyncObservation)> observe;
+  observe = [&](am1::TrialSyncObservation observation) {
+    trial.service(run.now, true, observation, false, false);
+  };
+  auto report = [](am1::TrialSyncObservation observation) { observe(observation); };
+  LinkScheduler links;
+  am1app::AppLink app(links, store.record(), report);
+  app.begin(chip, box, false);
+  const string missing = "HTTP/1.1 " + std::to_string(checkInStatus) + " Missing\r\nContent-Length: 0\r\n\r\n";
+  const bool shouldConfirm = reply == ManifestReply::NoOffer || reply == ManifestReply::SignedOffer;
+  for (run.now = 0; run.now < am1::trialWindowMilliseconds; run.now += 10) {
+    observe({am1::TrialSyncEvidence::ReadyForRequest});
+    if (!updater.ownsConnection()) {
+      scripted::stall = !checkInStatus;
+      scripted::response = missing;
+      app.service(run.now, am1app::kValidClock + run.now/1000, true, false, false);
+    }
+    scripted::stall = reply == ManifestReply::Timeout;
+    run.activity.updateAlreadyInProgress = trial.pendingVerification();
+    updater.service(run.now, run.activity, true, !app.busy(), box, app.messageCredential(), report);
+    assert(scripted::open <= 1 && !run.device.starts && !run.device.switches && !rollbacks);
+    if (run.now < 120000) assert(!run.device.requests && !confirmations);
+    if (trial.pendingVerification()) assert(store.record().trialSequence == running.sequence);
+  }
+  scripted::stall = false;
+  assert(confirmations == unsigned(shouldConfirm));
+  observe({});
+  observe = {};
+  assert(rollbacks == unsigned(!shouldConfirm));
+  // Interrupted requests retry after 1, 2 and 4 minutes. Other replies end the check.
+  assert(run.device.requests == (reply == ManifestReply::Timeout ? 4u : 1u));
+  if (shouldConfirm) assert(store.record().updateState == am1::UpdateState::Idle);
+  else assert(string(store.record().lastUpdateError) == (checkInStatus ? "self_test_timeout" : am1::offlineSelfTestError));
+  unsigned checkIns = 0, manifests = 0;
+  for (const auto& request : scripted::requests) {
+    if (request.find("POST /api/device/box/checkin ") == 0) { ++checkIns; continue; }
+    assert(request.find("GET /api/device/box/firmware/manifest?") == 0);
+    assert(request.find("\r\nAuthorization: Bearer " + secret + "\r\n") != string::npos);
+    ++manifests;
+  }
+  assert(checkIns >= 2 && manifests >= 1);
+}
+
 void sharingBetweenRanges(const Fixture& fixture) {
   Run run(fixture);
   run.until(State::Downloading);
@@ -457,6 +609,15 @@ int main(int argc, char** argv) {
   assert(argc == 2);
   Fixture original(fixtureFile(argv[1], "manifest.txt"), fixtureFile(argv[1], "signature.hex"),
                    fixtureFile(argv[1], "public-key.hex"), "test-only");
+  for (unsigned status : {404, 405, 410, 501, 0}) // Zero stalls the check-in until timeout.
+    trialDuringCheckInFailure(original, status, ManifestReply::NoOffer);
+  trialDuringCheckInFailure(original, 404, ManifestReply::SignedOffer);
+  trialDuringCheckInFailure(original, 404, ManifestReply::BadSignature);
+  trialDuringCheckInFailure(original, 404, ManifestReply::Unauthorized);
+  trialDuringCheckInFailure(original, 404, ManifestReply::Timeout);
+  trialDuringCheckInFailure(original, 0, ManifestReply::Timeout);
+  bootInstalledImage(original, true);
+  bootInstalledImage(original, false);
   scheduleAndHappyPath(original);
   protocolBounds(original);
   rejectedOffers(original);
@@ -484,9 +645,25 @@ int main(int argc, char** argv) {
     run.tick();
     assert(run.device.aborts==1);
   }
+  // A failed first sector, Range transition or final byte must never arm a trial.
+  for (size_t offset : {size_t(0), size_t(firmwareChunkBytes), large.image.size()-1}) {
+    Run run(large);
+    run.device.failWriteAt = offset;
+    run.failed("flash_write_failed");
+    assert(run.device.aborts == 1 && !run.store.record().trialSequence);
+  }
+  for (unsigned damaged : {0u, 1u, 2u}) {
+    Run run(large);
+    run.changeImageResponse = [damaged](string& response, unsigned chunk) {
+      if (chunk == damaged) response.back() ^= 1;
+    };
+    run.failed("image_digest_mismatch");
+    assert(run.device.aborts == 1 && !run.store.record().trialSequence);
+  }
   interruptedRanges(large);
   changedEtag(large);
   replacedOffer(large);
   sharingBetweenRanges(large);
+  for (bool timeout : {false, true}) updateDuringCheckInFailures(large, timeout);
   puts("Firmware installer: signed offers, status and integrity failures, F5 gates, idle schedule and 256 KiB Range replay passed");
 }

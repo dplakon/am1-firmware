@@ -115,7 +115,21 @@ void scanReceipts(){
  assert(SD.opens[history]==1 && SD.files.at(history).use_count()==1);
  SD.files.clear();
 }
+void emptyFileTransfers(){
+ File file(std::make_shared<FakeFileData>(),true);
+ uint8_t byte=42;
+ assert(file.read(&byte,1)==0 && byte==42);
+ assert(file.write(nullptr,0)==0);
+ writeBudget=0;
+ assert(file.write(&byte,1)==0 && file.size()==0);
+ writeBudget=-1;
+ assert(file.write(&byte,1)==1 && file.size()==1);
+ assert(file.seek(0));
+ byte=0;
+ assert(file.read(&byte,1)==1 && byte==42);
+}
 int main(){
+ emptyFileTransfers();
  scanReceipts();
  singleUseId();
  recordAdmission();

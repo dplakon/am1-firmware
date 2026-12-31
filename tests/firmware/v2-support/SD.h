@@ -25,12 +25,24 @@ public:
   explicit operator bool() const{return bool(node);}
   size_t size() const{return node?node->bytes.size():0;}
   bool seek(size_t at){if(!node || at>node->bytes.size())return false;pos=at;return true;}
-  size_t read(uint8_t* p,size_t n){++readOperations;if(!node)return 0;n=std::min(n,node->bytes.size()-pos);memcpy(p,node->bytes.data()+pos,n);pos+=n;return n;}
+  size_t read(uint8_t* p,size_t n){
+    ++readOperations;
+    if(!node)return 0;
+    n=std::min(n,node->bytes.size()-pos);
+    if(!n)return 0;
+    memcpy(p,node->bytes.data()+pos,n);
+    pos+=n;
+    return n;
+  }
   size_t write(const uint8_t* p,size_t n){
     ++writeOperations;
     if(!node || !writable)return 0;
     if(writeBudget>=0){n=std::min(n,size_t(writeBudget));writeBudget-=n;}
-    if(pos+n>node->bytes.size())node->bytes.resize(pos+n);memcpy(node->bytes.data()+pos,p,n);pos+=n;return n;
+    if(!n)return 0;
+    if(pos+n>node->bytes.size())node->bytes.resize(pos+n);
+    memcpy(node->bytes.data()+pos,p,n);
+    pos+=n;
+    return n;
   }
   void flush(){}void close(){node.reset();}
 };
