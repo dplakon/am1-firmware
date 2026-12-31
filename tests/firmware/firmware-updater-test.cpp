@@ -3,6 +3,7 @@
 #include "../../FirmwareUpdater.h"
 #include "../../AppLink.h"
 #include "../../FirmwareUpdateStore.h"
+#include "../../FirmwareTrialRuntime.h"
 #include "firmware-openssl.h"
 #include <fstream>
 #include <functional>
@@ -475,6 +476,74 @@ void updateDuringCheckInFailures(const Fixture& fixture, bool timeout) {
   assert(run.device.flash == fixture.image && run.store.record().updateState == am1::UpdateState::TrialBoot);
 }
 
+unsigned confirmations, rollbacks;
+esp_err_t esp_ota_mark_app_valid_cancel_rollback() { ++confirmations; return ESP_OK; }
+esp_err_t esp_ota_mark_app_invalid_rollback_and_reboot() { ++rollbacks; return -1; }
+
+enum class ManifestReply { NoOffer, SignedOffer, BadSignature, Unauthorized, Timeout };
+
+void trialDuringCheckInFailure(const Fixture& fixture, unsigned checkInStatus, ManifestReply reply) {
+  Run run(fixture);
+  confirmations = rollbacks = 0;
+  am1::FirmwareTrialRuntime trial(running.sequence);
+  trial.begin(am1::RunningImageState::PendingVerification, false);
+  auto& store = trial.updates;
+  FirmwareUpdater<DeviceTransport, OpenSslFirmwareSha256, am1::FirmwareUpdateStore, Device>
+      updater(store, run.device, running, {&run.fixture.key, 1});
+  updater.begin(0);
+  if (reply == ManifestReply::NoOffer) run.manifestResponse = "HTTP/1.1 204 No Content\r\n\r\n";
+  if (reply == ManifestReply::Unauthorized) run.manifestResponse = "HTTP/1.1 401 Unauthorized\r\n\r\n";
+  if (reply == ManifestReply::BadSignature) run.manifestResponse[run.manifestResponse.find(fixture.signature)] ^= 1;
+
+  am1app::AppCredentials credentials;
+  am1app::PickupRecord pending{};
+  bool erase = false;
+  const char* chip = "000000000001";
+  assert(credentials.begin(chip, pending, erase) == am1app::Credential::Missing);
+  assert(credentials.savePickup(secret.c_str()));
+  static std::function<void(am1::TrialSyncObservation)> observe;
+  observe = [&](am1::TrialSyncObservation observation) {
+    trial.service(run.now, true, observation, false, false);
+  };
+  auto report = [](am1::TrialSyncObservation observation) { observe(observation); };
+  LinkScheduler links;
+  am1app::AppLink app(links, store.record(), report);
+  app.begin(chip, box, false);
+  const string missing = "HTTP/1.1 " + std::to_string(checkInStatus) + " Missing\r\nContent-Length: 0\r\n\r\n";
+  const bool shouldConfirm = reply == ManifestReply::NoOffer || reply == ManifestReply::SignedOffer;
+  for (run.now = 0; run.now < am1::trialWindowMilliseconds; run.now += 10) {
+    observe({am1::TrialSyncEvidence::ReadyForRequest});
+    if (!updater.ownsConnection()) {
+      scripted::stall = !checkInStatus;
+      scripted::response = missing;
+      app.service(run.now, am1app::kValidClock + run.now/1000, true, false, false);
+    }
+    scripted::stall = reply == ManifestReply::Timeout;
+    run.activity.updateAlreadyInProgress = trial.pendingVerification();
+    updater.service(run.now, run.activity, true, !app.busy(), box, app.messageCredential(), report);
+    assert(scripted::open <= 1 && !run.device.starts && !run.device.switches && !rollbacks);
+    if (run.now < 120000) assert(!run.device.requests && !confirmations);
+    if (trial.pendingVerification()) assert(store.record().trialSequence == running.sequence);
+  }
+  scripted::stall = false;
+  assert(confirmations == unsigned(shouldConfirm));
+  observe({});
+  observe = {};
+  assert(rollbacks == unsigned(!shouldConfirm));
+  // Interrupted requests retry after 1, 2 and 4 minutes. Other replies end the check.
+  assert(run.device.requests == (reply == ManifestReply::Timeout ? 4u : 1u));
+  if (shouldConfirm) assert(store.record().updateState == am1::UpdateState::Idle);
+  else assert(string(store.record().lastUpdateError) == (checkInStatus ? "self_test_timeout" : am1::offlineSelfTestError));
+  unsigned checkIns = 0, manifests = 0;
+  for (const auto& request : scripted::requests) {
+    if (request.find("POST /api/device/box/checkin ") == 0) { ++checkIns; continue; }
+    assert(request.find("GET /api/device/box/firmware/manifest?") == 0);
+    assert(request.find("\r\nAuthorization: Bearer " + secret + "\r\n") != string::npos);
+    ++manifests;
+  }
+  assert(checkIns >= 2 && manifests >= 1);
+}
+
 void sharingBetweenRanges(const Fixture& fixture) {
   Run run(fixture);
   run.until(State::Downloading);
@@ -513,6 +582,13 @@ int main(int argc, char** argv) {
   assert(argc == 2);
   Fixture original(fixtureFile(argv[1], "manifest.txt"), fixtureFile(argv[1], "signature.hex"),
                    fixtureFile(argv[1], "public-key.hex"), "test-only");
+  for (unsigned status : {404, 405, 410, 501, 0}) // Zero stalls the check-in until timeout.
+    trialDuringCheckInFailure(original, status, ManifestReply::NoOffer);
+  trialDuringCheckInFailure(original, 404, ManifestReply::SignedOffer);
+  trialDuringCheckInFailure(original, 404, ManifestReply::BadSignature);
+  trialDuringCheckInFailure(original, 404, ManifestReply::Unauthorized);
+  trialDuringCheckInFailure(original, 404, ManifestReply::Timeout);
+  trialDuringCheckInFailure(original, 0, ManifestReply::Timeout);
   scheduleAndHappyPath(original);
   protocolBounds(original);
   rejectedOffers(original);

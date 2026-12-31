@@ -78,7 +78,7 @@ Select the board and partition scheme to match the physical Feather:
 
 Both layouts use the stock ESP32 bootloader and two application slots (`app0` and `app1`). A linked, idle Box checks for signed Wi-Fi firmware updates 1–3 minutes after boot, then every 6 hours ± 30 minutes. The active and backup public keys are registered in `FirmwareSignature.h`. Verify a signed update on a test Box before relying on remote recovery. Both Feathers use the same wiring and store recordings on the SD card.
 
-A pending trial accepts a valid combined check-in (200), a legacy health response (204) or a successfully handled snapshot. An unexpected 2xx or failed snapshot save cannot confirm the image. If still unconfirmed at ten minutes, the Box blocks new recordings. A recording already underway gets up to one additional minute before the loop finishes it through the normal draft save path, then allows rollback.
+A pending trial accepts a valid combined check-in (200), a legacy health response (204) or a successfully handled snapshot. The scheduled authenticated manifest check can also confirm the trial when the server returns no offer (204) or a valid signed offer (200). During the trial this check never starts another installation. An unexpected 2xx, invalid offer or failed snapshot save cannot confirm the image. If still unconfirmed at ten minutes, the Box blocks new recordings. A recording already underway gets up to one additional minute before the loop finishes it through the normal draft save path, then allows rollback.
 
 Shared board settings:
 

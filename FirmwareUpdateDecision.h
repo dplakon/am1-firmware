@@ -29,9 +29,13 @@ struct BoxActivity {
   bool updateAlreadyInProgress = false;
 };
 
-constexpr bool firmwareUpdateBusy(const BoxActivity& activity) {
+constexpr bool firmwareManifestCheckBusy(const BoxActivity& activity) {
   return activity.recording || activity.playingAudio || activity.transferringMessage ||
-      activity.committingOrDeletingOnCard || activity.exportingOverUsb || activity.updateAlreadyInProgress;
+      activity.committingOrDeletingOnCard || activity.exportingOverUsb;
+}
+
+constexpr bool firmwareUpdateBusy(const BoxActivity& activity) {
+  return firmwareManifestCheckBusy(activity) || activity.updateAlreadyInProgress;
 }
 
 struct UpdateAttemptHistory {

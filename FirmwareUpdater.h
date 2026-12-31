@@ -1,5 +1,6 @@
 #pragma once
 #include "FirmwareHttp.h"
+#include "FirmwareTrialBoot.h"
 #include "FirmwareImageDigestCheck.h"
 #include "FirmwareSignature.h"
 #include "FirmwareUpdateDecision.h"
@@ -20,6 +21,15 @@ constexpr const char* installerStateName(InstallerState state) {
     case State::WaitingToRetry: return "waiting_to_retry";
   }
   return "";
+}
+
+constexpr am1::TrialSyncEvidence trialManifestEvidence(ExchangeResult result, unsigned status, bool verifiedOffer) {
+  using Evidence = am1::TrialSyncEvidence;
+  if (status && (status < 200 || status >= 300)) return Evidence::ServerRejected;
+  if (result == ExchangeResult::Interrupted) return Evidence::NoResponse;
+  if (result == ExchangeResult::Complete && (status == 204 || (status == 200 && verifiedOffer)))
+    return Evidence::Succeeded;
+  return Evidence::Inconclusive;
 }
 
 template<class Transport, class Sha256, class Store, class Device>
@@ -71,6 +81,10 @@ class FirmwareUpdater {
 
   void interrupted(uint32_t now, const char* reason) {
     if (!store.recordFailed(release.sequence, reason)) { fail(now, "record_write_failed"); return; }
+    waitForRetry(now, reason);
+  }
+
+  void waitForRetry(uint32_t now, const char* reason) {
     failedAt = now;
     if (failures < 7) ++failures; // F2's delay is saturated beyond this point.
     transition(State::WaitingToRetry, reason);
@@ -105,24 +119,29 @@ class FirmwareUpdater {
     return am1::decideFirmwareUpdate(offer, running, activity, store.record(), {failures, now - failedAt});
   }
 
-  void acceptManifest(uint32_t now, const am1::BoxActivity& activity) {
+  const char* manifestValidationError() {
     if (!envelope.read({envelopeBytes, envelopeBytes + envelopeLength})) {
       envelope.releaseId[0] = 0;
-      fail(now, "invalid_manifest_envelope");
-      return;
+      return "invalid_manifest_envelope";
     }
     const auto* bytes = reinterpret_cast<const uint8_t*>(envelope.manifest);
     const size_t length = strlen(envelope.manifest);
     const auto parsed = parseFirmwareReleaseManifest(bytes, length);
     if (const auto* rejection = std::get_if<FirmwareManifestRejection>(&parsed)) {
-      fail(now, rejectionName(*rejection));
-      return;
+      return rejectionName(*rejection);
     }
     release = std::get<FirmwareReleaseManifest>(parsed);
     const auto signature = verifyFirmwareReleaseSignature(bytes, length, envelope.signature, keys);
     const auto* status = std::get_if<FirmwareSignatureStatus>(&signature);
     if (!status || *status != FirmwareSignatureStatus::Verified) {
-      fail(now, status && *status == FirmwareSignatureStatus::UnknownKeyId ? "unknown_signing_key" : "manifest_signature_invalid");
+      return status && *status == FirmwareSignatureStatus::UnknownKeyId ? "unknown_signing_key" : "manifest_signature_invalid";
+    }
+    return nullptr;
+  }
+
+  void acceptManifest(uint32_t now, const am1::BoxActivity& activity) {
+    if (const char* reason = manifestValidationError()) {
+      fail(now, reason);
       return;
     }
     const auto permission = decision(activity, now);
@@ -137,7 +156,7 @@ class FirmwareUpdater {
     transition(State::Downloading, "download_started");
   }
 
-  void startRequest(uint32_t now, const char* box, const char* secret) {
+  ExchangeResult startRequest(uint32_t now, const char* box, const char* secret) {
     device.newRequestId(requestId);
     if (digest) {
       range = {range.first, std::min(firmwareChunkBytes, release.imageLength - range.first), release.imageLength};
@@ -147,9 +166,23 @@ class FirmwareUpdater {
       envelopeLength = 0;
       transition(State::CheckingManifest, "manifest_requested");
     }
-    const auto result = http.begin(now, box, secret, requestId, running.target, running.sequence, envelope.releaseId, range);
-    if (result == ExchangeResult::Interrupted) interrupted(now, http.error);
-    if (result == ExchangeResult::Rejected) fail(now, http.error);
+    return http.begin(now, box, secret, requestId, running.target, running.sequence, envelope.releaseId, range);
+  }
+
+  using TrialObserver = void (*)(am1::TrialSyncObservation);
+
+  // A trial owns the boot record. Never stage another image or persist a
+  // download failure while using the manifest as a connectivity check.
+  void finishTrialManifestCheck(uint32_t now, ExchangeResult result, TrialObserver observeTrial) {
+    const auto status = http.response.status;
+    const char* error = result == ExchangeResult::Complete ? nullptr : http.error;
+    if (result == ExchangeResult::Complete && status == 200) error = manifestValidationError();
+    const auto evidence = trialManifestEvidence(result, status, !error);
+    observeTrial({evidence, requestId});
+    if (result == ExchangeResult::Interrupted) return waitForRetry(now, error);
+    transition(State::Idle, error ? error : "trial_manifest_verified");
+    clearSession();
+    schedule(now);
   }
 
   void completeRequest(uint32_t now, const am1::BoxActivity& activity) {
@@ -208,20 +241,25 @@ public:
   }
 
   void service(uint32_t now, const am1::BoxActivity& activity, bool online, bool connectionAvailable,
-               const char* box, const char* secret) {
+               const char* box, const char* secret, TrialObserver observeTrial = nullptr) {
     if (state == State::ReadyToReboot) return;
     if ((state == State::Idle || state == State::Failed) && now - scheduledAt < delayUntilCheck) return;
     if (digest && now - writerProgressAt >= 5 * 60000) {
       fail(now, "writer_timeout");
       return;
     }
+    const bool checkingTrial = activity.updateAlreadyInProgress && observeTrial && !digest;
     if (!online) {
-      if (http.active()) { http.cancel(); interrupted(now, "connection_lost"); }
-      return;
+      if (!http.active()) return;
+      http.cancel();
+      if (checkingTrial) return waitForRetry(now, "connection_lost");
+      return interrupted(now, "connection_lost");
     }
-    if (!secret[0] || !connectionAvailable || am1::firmwareUpdateBusy(activity)) { suspend(); return; }
+    const bool busy = checkingTrial ? am1::firmwareManifestCheckBusy(activity) : am1::firmwareUpdateBusy(activity);
+    if (!secret[0] || !connectionAvailable || busy) { suspend(); return; }
     if (failures && now - failedAt < am1::firmwareUpdateRetryDelayMilliseconds(failures)) return;
     if (digest && written == release.imageLength) { verifyAndSelect(now); return; }
+    ExchangeResult result;
     if (!http.active()) {
       if (digest) {
         const auto permission = decision(activity, now);
@@ -234,13 +272,17 @@ public:
           return;
         }
       }
-      startRequest(now, box, secret);
-      return;
+      result = startRequest(now, box, secret);
+      if (checkingTrial && result == ExchangeResult::Pending)
+        observeTrial({am1::TrialSyncEvidence::NoResponse, requestId});
+    } else {
+      const auto before = written;
+      result = http.poll(now, range, release.imageSha256,
+                         [this](uint8_t* bytes, size_t count) { return readBody(bytes, count); });
+      if (written != before) writerProgressAt = now;
     }
-    const auto before = written;
-    const auto result = http.poll(now, range, release.imageSha256,
-                                 [this](uint8_t* bytes, size_t count) { return readBody(bytes, count); });
-    if (written != before) writerProgressAt = now;
+    if (result == ExchangeResult::Pending) return;
+    if (checkingTrial) return finishTrialManifestCheck(now, result, observeTrial);
     if (result == ExchangeResult::Complete) completeRequest(now, activity);
     if (result == ExchangeResult::Rejected) fail(now, http.error);
     if (result == ExchangeResult::Interrupted) interrupted(now, http.error);

@@ -853,7 +853,9 @@ void serviceBackground(){
     usbMode || usbDrive.mounted(), firmwareTrial.pendingVerification()
   };
   am1::loopProgress(); // Audio and network work completed. OTA advances one step.
-  if(firmwareTrial.updates.readable())firmwareUpdater.service(millis(),activity,online,networkAllowed && !appLink.busy() && !groupService.busy(),identity.uuid,appLink.messageCredential());
+  if(firmwareTrial.updates.readable())
+    firmwareUpdater.service(millis(),activity,online,networkAllowed && !appLink.busy() && !groupService.busy(),
+                            identity.uuid,appLink.messageCredential(),serviceFirmwareTrial);
   if (firmwareUpdater.currentState()==am1firmware::InstallerState::ReadyToReboot) ESP.restart();
 }
 void serviceDisplay(){
