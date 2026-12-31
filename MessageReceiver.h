@@ -40,6 +40,10 @@ class MessageReceiver {
   void finish(uint32_t now) {
     close(); failure=""; failures=0; lastPoll=now; delayMs=am1message::pollInterval;
   }
+  void responseFailure(const char* errorId,const char* reason,uint32_t now) {
+    transport.memory.failed(errorId);
+    fail(reason,now);
+  }
   void linkFailure(uint32_t now,const char* step,const char* reason) {
     transport.logFailure(Serial,"INBOX",step);
     fail(reason,now);
@@ -50,7 +54,7 @@ class MessageReceiver {
     requestSize=am1message::buildRequest(request,sizeof(request),operation,device,secret,ackKey);
     sent=headerSize=received=0; header[0]=0; started=progress=now;
     if (!requestSize) { fail("Inbox request error",now); return; }
-    if (!transport.begin(am1app::host,am1app::port)) { linkFailure(now,"setup","Receive link failed"); return; }
+    if (!transport.begin(am1app::host,am1app::port,operation==Operation::Ack ? "message_ack" : "message_next")) { linkFailure(now,"setup","Receive link failed"); return; }
     stage=Connect;
   }
   void queueAck(uint32_t now) {
@@ -72,7 +76,8 @@ class MessageReceiver {
     crc=am1message::crcUpdate(crc,data,size); received+=size;
   }
   bool prepareBody(Storage& storage,const ContactBook& book,uint32_t now) {
-    if (!am1message::parseResponse(header,operation,metadata)) { fail("Invalid server reply",now); return false; }
+    if (!am1message::parseResponse(header,operation,metadata)) { responseFailure("bad_headers","Invalid server reply",now); return false; }
+    transport.memory.responseStatus(metadata.status);
     if (metadata.status==401) {
       checkCredential=true;
       fail("Check app link",now); return false;
@@ -92,24 +97,24 @@ class MessageReceiver {
     if (operation==Operation::Ack) { stage=Body; return true; }
     am1receive::messagePath(metadata.key,path);
     if (strtoul(metadata.key+strlen(metadata.key)-8,nullptr,16)!=metadata.crc) {
-      fail("Audio check failed",now); return false;
+      responseFailure("invalid_audio","Audio check failed",now); return false;
     }
     if (storage.wasDeleted(path)) { queueAck(now); return false; }
     contact=book.find(metadata.sender);
-    if (contact<0 || !book.ready) { fail("Waiting for contacts",now); return false; }
+    if (contact<0 || !book.ready) { responseFailure("missing_contact","Waiting for contacts",now); return false; }
     const auto state=am1store::messagePathState(path);
-    if (state==am1store::PathState::Unknown) { fail("Receive file error",now); return false; }
+    if (state==am1store::PathState::Unknown) { responseFailure("file_error","Receive file error",now); return false; }
     if (state==am1store::PathState::Present) {
       // Replay or reset after rename. Check the committed bytes in place,
       // even when there is no longer enough space for a second copy.
       closeSocket(); verifyFile(path,now); return false;
     }
-    if (!book.items[contact].active) { fail("Waiting for contacts",now); return false; }
-    if (!storage.canFit(uint64_t(metadata.length)+8192)) { fail("SD full",now); return false; }
+    if (!book.items[contact].active) { responseFailure("missing_contact","Waiting for contacts",now); return false; }
+    if (!storage.canFit(uint64_t(metadata.length)+8192)) { responseFailure("storage_full","SD full",now); return false; }
     snprintf(temp,sizeof(temp),"%s.part",path);
-    if (SD.exists(temp) && !SD.remove(temp)) { fail("Receive file error",now); return false; }
+    if (SD.exists(temp) && !SD.remove(temp)) { responseFailure("file_error","Receive file error",now); return false; }
     file=SD.open(temp,FILE_WRITE); ownsTemp=bool(file);
-    if (!file) { fail("Receive save failed",now); return false; }
+    if (!file) { responseFailure("save_failed","Receive save failed",now); return false; }
     crc=~uint32_t(0); stage=Body; return true;
   }
   void checkAck(uint32_t now,bool endOfStream) {
@@ -118,31 +123,37 @@ class MessageReceiver {
       ackKey[0]=0; finish(now);
       if (!polls.legacy) { polls.direct=true; delayMs=0; }
     }
-    else if (receipt==am1message::Receipt::Invalid || endOfStream) fail("Invalid receipt",now);
+    else if (receipt==am1message::Receipt::Invalid || endOfStream) responseFailure("invalid_receipt","Invalid receipt",now);
   }
   void body(const uint8_t* bytes,size_t size,uint32_t now) {
     if (operation==Operation::Ack) {
       // Header parsing is complete. Reuse its buffer for the bounded wire receipt.
-      if (size>sizeof(header)-received) { fail("Invalid receipt",now); return; }
+      if (size>sizeof(header)-received) { responseFailure("invalid_receipt","Invalid receipt",now); return; }
       memcpy(header+received,bytes,size); received+=size;
       checkAck(now,false); return;
     }
-    if (size>metadata.length-received || file.write(bytes,size)!=size) { fail("Receive write failed",now); return; }
+    if (size>metadata.length-received) { responseFailure("oversize","Receive write failed",now); return; }
+    if (file.write(bytes,size)!=size) { responseFailure("short_write","Receive write failed",now); return; }
     checkBytes(bytes,size);
     if (received<metadata.length) return;
-    if (!validAudio()) { fail("Audio check failed",now); return; }
+    if (!validAudio()) { responseFailure("invalid_audio","Audio check failed",now); return; }
     file.flush(); file.close(); closeSocket();
     verifyFile(temp,now);
   }
   void commit(am1::Experience& device,Storage& storage,uint32_t now) {
     file.close();
-    if (!validAudio()) { fail("SD check failed",now); return; }
+    networkMemory::Operation recording;
+    recording.start("message_next");
+    recording.record("sd_commit","before");
+    if (!validAudio()) { recording.record("sd_commit","after","readback_failed"); fail("SD check failed",now); return; }
     auto existing=storage.byPath(path);
     if (!storage.ready || (existing && (existing->contact!=contact || existing->duration!=metadata.duration))) {
+      recording.record("sd_commit","after","index_error");
       fail("Message index error",now); return;
     }
     if (ownsTemp) {
       if (am1store::messagePathState(path)!=am1store::PathState::Missing || !SD.rename(temp,path)) {
+        recording.record("sd_commit","after","rename_failed");
         fail("Receive save failed",now); return;
       }
       ownsTemp=false;
@@ -150,14 +161,21 @@ class MessageReceiver {
     }
     if (!existing) {
       int id=storage.unusedId(device.nextId);
-      if (id<0 || id>=2000000000) { fail(storage.idsExhausted()?"Message IDs full":"Checking audio IDs",now); return; }
+      if (id<0 || id>=2000000000) {
+        recording.record("sd_commit","after","id_unavailable");
+        fail(storage.idsExhausted()?"Message IDs full":"Checking audio IDs",now); return;
+      }
       am1::Message message={id,contact,metadata.duration,false,true,contact,false};
       strcpy(message.path,path); storage.stamp(message,uint32_t(time(nullptr)));
       device.nextId=id+1;
-      if (!device.append(message) || !storage.save(device)) { fail("Receive index error",now); return; }
+      if (!device.append(message) || !storage.save(device)) {
+        recording.record("sd_commit","after","index_save_failed");
+        fail("Receive index error",now); return;
+      }
       storage.space(device); device.wake(now); device.notify("New message",now);
       device.lightCount=device.unread(); device.lightStart=now;
     }
+    recording.record("sd_commit","after");
     queueAck(now);
   }
 public:
@@ -176,7 +194,7 @@ public:
                bool allowed,const char* uuid,const char* secret) {
     if (!allowed || !storage.ready || !*secret) { suspend(now); return; }
     if (stage==Idle) { if (due(now)) start(now,uuid,secret); return; }
-    if (now-started>am1audio::transferTimeoutMs || now-progress>20000) { linkFailure(now,"timeout","Receive timed out"); return; }
+    if (now-started>am1audio::transferTimeoutMs || now-progress>20000) { transport.memory.timedOut(); linkFailure(now,"timeout","Receive timed out"); return; }
     if (stage==Connect) {
       int ready=transport.connect();
       if (ready<0) linkFailure(now,"connect","Secure link failed");
@@ -187,7 +205,7 @@ public:
       int n=transport.write(request+sent,requestSize-sent);
       if (n<0 && !DeviceTransport::waiting()) { linkFailure(now,"write","Receive link lost"); return; }
       if (n>0) { sent+=n; progress=now; }
-      if (sent==requestSize) { am1app::clearSensitiveBuffer(request); stage=Header; }
+      if (sent==requestSize) { transport.memory.requestSent(); am1app::clearSensitiveBuffer(request); stage=Header; }
       return;
     }
     if (stage==Verify) {
@@ -198,10 +216,11 @@ public:
     }
     int n=transport.read(chunk,sizeof(chunk));
     if (!n && stage==Body && operation==Operation::Ack && !metadata.hasLength) { checkAck(now,true); return; }
+    if (!n) transport.memory.failed("early_eof");
     if (n<=0) { if (!n || !DeviceTransport::waiting()) linkFailure(now,"read","Incomplete response"); return; }
     progress=now; size_t pos=0;
     while (stage==Header && pos<size_t(n)) {
-      if (!chunk[pos] || headerSize==sizeof(header)-1) { fail("Invalid server reply",now); return; }
+      if (!chunk[pos] || headerSize==sizeof(header)-1) { responseFailure("bad_headers","Invalid server reply",now); return; }
       header[headerSize++]=char(chunk[pos++]); header[headerSize]=0;
       if (headerSize>=4 && !memcmp(header+headerSize-4,"\r\n\r\n",4) && !prepareBody(storage,book,now)) return;
     }

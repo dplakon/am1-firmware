@@ -48,6 +48,10 @@ class GroupService {
       delayMs=am1message::errorDelay(failures,minimum,0);
     } else { failures=0; delayMs=minimum; }
   }
+  void responseFailure(uint32_t now,const char* errorId,const char* reason) {
+    socket.memory.failed(errorId);
+    finish(now,reason);
+  }
   void linkFailure(uint32_t now,const char* step,const char* reason) {
     finish(now,reason,am1message::pollInterval,step);
   }
@@ -77,7 +81,8 @@ class GroupService {
         action==Poll || action==Config ? "GET" : "POST",names[action],am1app::host,uuid,secret,fields);
     filled=0; sent=received=0; started=progress=now;
     if (n<=0 || n>=1024) { finish(now,"Group request error"); return; }
-    if (!socket.begin(am1app::host,am1app::port)) { linkFailure(now,"setup","Group link failed"); return; }
+    static constexpr const char* routes[]={"group_config","group_mute","group_next","group_confirm","group_ack"};
+    if (!socket.begin(am1app::host,am1app::port,routes[action])) { linkFailure(now,"setup","Group link failed"); return; }
     filled=n;
   }
   void afterConfig(GroupBook& groups,uint32_t now) {
@@ -106,8 +111,9 @@ class GroupService {
   }
   void afterHeader(GroupBook& groups,uint32_t now) {
     if (!am1group::headers(buffer,action==Poll,status,delivery,length)) {
-      finish(now,"Invalid group reply"); return;
+      responseFailure(now,"invalid_reply","Invalid group reply"); return;
     }
+    socket.memory.responseStatus(status);
     if (action==Ack && (status==204 || status==404)) {
       ackPending=false;
       polls.group=true;
@@ -127,7 +133,7 @@ class GroupService {
       finish(now,status==401 ? "Check app link" : status==409 ? "Group changed" : "Groups unavailable");
       return;
     }
-    if (action==Confirm || action==Ack) { finish(now,"Invalid group reply"); return; }
+    if (action==Confirm || action==Ack) { responseFailure(now,"invalid_reply","Invalid group reply"); return; }
     if (action==Poll) {
       if (status==204) { polls.group=false; finish(now,"",polls.legacy ? am1message::pollInterval : 0); return; }
       slot=groups.find(delivery.group);
@@ -135,16 +141,16 @@ class GroupService {
       if (!entry || !entry->active || strcmp(entry->membershipId,delivery.membership)) {
         finish(now,"Group changed"); return;
       }
-      if (SD.totalBytes()<SD.usedBytes()+length+8192+Storage::reserveBytes) { finish(now,"Group card full"); return; }
+      if (SD.totalBytes()<SD.usedBytes()+length+8192+Storage::reserveBytes) { responseFailure(now,"storage_full","Group card full"); return; }
       file=SD.open(temporary,FILE_WRITE);
-      if (!file) { finish(now,"Group save failed"); return; }
+      if (!file) { responseFailure(now,"save_failed","Group save failed"); return; }
       staged=true;
     }
-    if (!length) { finish(now,"Invalid group reply"); return; }
+    if (!length) { responseFailure(now,"invalid_reply","Invalid group reply"); return; }
     phase=Body;
   }
   void body(GroupBook& groups,am1::Experience& device,const uint8_t* bytes,size_t n,uint32_t now) {
-    if (n>length-received) { finish(now,"Invalid group size"); return; }
+    if (n>length-received) { responseFailure(now,"invalid_body","Invalid group size"); return; }
     if (action==Config) {
       char* page=length<=sizeof(buffer) ? buffer : largePage;
       memcpy(page+received,bytes,n);
@@ -158,7 +164,7 @@ class GroupService {
       }
       return;
     }
-    if (file.write(bytes,n)!=n) { finish(now,"Group write failed"); return; }
+    if (file.write(bytes,n)!=n) { responseFailure(now,"short_write","Group write failed"); return; }
     received+=n;
     if (received<length) return;
     file.flush(); close();
@@ -217,7 +223,7 @@ public:
       groups.discard(); finish(now,"",0); return;
     }
     if (phase==Start) { start(groups,now,uuid,secret); return; }
-    if (now-started>am1audio::transferTimeoutMs || now-progress>20000) { linkFailure(now,"timeout","Group timeout"); return; }
+    if (now-started>am1audio::transferTimeoutMs || now-progress>20000) { socket.memory.timedOut(); linkFailure(now,"timeout","Group timeout"); return; }
     if (phase==Connect) {
       int result=socket.connect();
       if (result<0) linkFailure(now,"connect","Group link failed");
@@ -228,31 +234,36 @@ public:
       int n=socket.write(buffer+sent,filled-sent);
       if (n<0 && !DeviceTransport::waiting()) { linkFailure(now,"write","Group link lost"); return; }
       if (n>0) { sent+=n; progress=now; }
-      if (sent==filled) { am1app::clearSensitiveBuffer(buffer); filled=0; phase=Header; }
+      if (sent==filled) { socket.memory.requestSent(); am1app::clearSensitiveBuffer(buffer); filled=0; phase=Header; }
       return;
     }
     if (phase==Verify) { verify(now); return; }
     int n=socket.read(bytes,sizeof(bytes));
+    if (!n) socket.memory.failed("early_eof");
     if (n<=0) { if (!n || !DeviceTransport::waiting()) linkFailure(now,"read","Group link lost"); return; }
     progress=now;
     size_t pos=0;
     while (phase==Header && pos<size_t(n)) {
-      if (!bytes[pos] || filled>=sizeof(buffer)) { finish(now,"Group header error"); return; }
+      if (!bytes[pos] || filled>=sizeof(buffer)) { responseFailure(now,"bad_headers","Group header error"); return; }
       char* data=buffer;
       data[filled++]=char(bytes[pos++]);
       if (filled<4 || memcmp(data+filled-4,"\r\n\r\n",4)) continue;
       // Keep the final CR sentinel for headers(), replacing only the final LF.
       data[filled-1]=0;
       if (action==Confirm && am1group::headers(data,false,status,delivery,length)) {
+        socket.memory.responseStatus(status);
         if (status!=204 || pos!=size_t(n)) { finish(now,"Group changed"); return; }
         socket.close();
-        if (!history.receive(slot,delivery.id,delivery.membership,delivery.label,delivery.duration,temporary)) {
-          finish(now,"Group save failed"); return;
+        socket.memory.record("sd_commit","before");
+        const bool saved=history.receive(slot,delivery.id,delivery.membership,delivery.label,delivery.duration,temporary);
+        socket.memory.record("sd_commit","after",saved ? "" : "save_failed");
+        if (!saved) {
+          responseFailure(now,"save_failed","Group save failed"); return;
         }
         staged=false; // History consumed the staged file. Ack only needs delivery metadata.
         ackPending=true; schedule(Ack); return;
       }
-      if (action==Confirm) { finish(now,"Group check failed"); return; }
+      if (action==Confirm) { responseFailure(now,"invalid_confirmation","Group check failed"); return; }
       afterHeader(groups,now);
     }
     if (phase==Body && pos<size_t(n)) body(groups,device,bytes+pos,n-pos,now);

@@ -1,5 +1,6 @@
 #pragma once
 #include "AppEndpoint.h"
+#include "NetworkMemory.h"
 #if defined(ARDUINO_ARCH_ESP32)
 #include <esp_heap_caps.h>
 #endif
@@ -54,6 +55,7 @@ class DeviceTransport {
     return cancelled;
   }
   void startLookup(){
+    memory.beginStep("dns");
     diagnostic("[DNS] start");
     lookupStarted=millis();
     if(++generation==0)++generation;
@@ -72,14 +74,17 @@ class DeviceTransport {
     if(pending){
       if(uint32_t(millis()-lookupStarted)<10000)return 0;
       if(cancelLookup()){
+        memory.endStep("dns_timeout");
         diagnostic("[DNS] timeout");
         return dnsResult=-1;
       }
     }
     if(!address[0]){
+      memory.endStep("dns_empty");
       diagnostic("[DNS] failed");
       return dnsResult=-1;
     }
+    memory.endStep();
     char line[24];
     snprintf(line,sizeof(line),"[DNS] %s",address);
     diagnostic(line);
@@ -92,6 +97,7 @@ class DeviceTransport {
     if(n<0)errno=EIO;return int(n);
   }
 public:
+  networkMemory::Exchange memory;
   DeviceTransport()=default;
   DeviceTransport(const DeviceTransport&)=delete;
   DeviceTransport& operator=(const DeviceTransport&)=delete;
@@ -123,21 +129,31 @@ public:
       unsigned(espCode),tlsCode,lastIO,freeRam,largest);
   }
   void close(){
+    if(tls)memory.beforeClose();
     if(cancelLookup())diagnostic("[DNS] reset");
     lookup=0;
     lookupStarted=0;
     dnsResult=0;
-    if(tls){esp_tls_conn_destroy(tls);tls=nullptr;}
+    if(tls){
+      const int result=esp_tls_conn_destroy(tls);
+      tls=nullptr;
+      memory.endStep(result ? "close_failed" : "",result);
+    }
   }
-  bool begin(const char* hostname,int targetPort){
+  bool begin(const char* hostname,int targetPort,const char* route="device"){
     close();lastIO=0;
-    if(targetPort!=443 || !hostname[0] || strlen(hostname)>=sizeof(host) || time(nullptr)<am1app::kValidClock)return false;
+    memory.beginExchange(route);
+    if(targetPort!=443 || !hostname[0] || strlen(hostname)>=sizeof(host)){
+      memory.endStep("invalid_endpoint");return false;
+    }
+    if(time(nullptr)<am1app::kValidClock){memory.endStep("clock_invalid");return false;}
     strcpy(host,hostname);port=targetPort;config={};config.non_block=true;
     // Bound each async TCP select(). The clients own overall deadlines.
     config.timeout_ms=10;
     config.common_name=host; // mbedTLS uses this for both SNI and CN/SAN checks.
     config.crt_bundle_attach=esp_crt_bundle_attach; // Full trusted-root bundle from ESP32 core.
     tls=esp_tls_init();
+    memory.endStep(tls ? "" : "tls_init");
     if(!tls)diagnostic("[TLS] init failed");
     return tls!=nullptr;
   }
@@ -152,10 +168,29 @@ public:
       FD_SET(tls->sockfd,&tls->rset);
       FD_SET(tls->sockfd,&tls->wset);
     }
+    memory.beforeHandshakePoll();
     const int connected=esp_tls_conn_new_async(address,strlen(address),port,&config,tls);
+    memory.afterHandshakePoll(connected);
+    if(connected>0)memory.beginStep("request");
     if(connected<0)diagnostic("[TLS] connect failed");
     return connected;
   }
-  int write(const void* data,size_t n){if(!tls){errno=EIO;return -1;}return result(esp_tls_conn_write(tls,data,n));}
-  int read(void* data,size_t n){if(!tls){errno=EIO;return -1;}return result(esp_tls_conn_read(tls,data,n));}
+  int write(const void* data,size_t n){
+    if(!tls){errno=EIO;return -1;}
+    const auto before=networkMemory::sample();
+    const int count=result(esp_tls_conn_write(tls,data,n));
+    const int savedError=errno;
+    memory.transfer(before,false,count,count<0 && waiting());
+    errno=savedError;
+    return count;
+  }
+  int read(void* data,size_t n){
+    if(!tls){errno=EIO;return -1;}
+    const auto before=networkMemory::sample();
+    const int count=result(esp_tls_conn_read(tls,data,n));
+    const int savedError=errno;
+    memory.transfer(before,true,count,count<0 && waiting());
+    errno=savedError;
+    return count;
+  }
 };
