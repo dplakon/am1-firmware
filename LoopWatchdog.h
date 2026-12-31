@@ -1,4 +1,5 @@
 #pragma once
+#include <stdint.h>
 #ifdef ARDUINO_ARCH_ESP32
 #include <esp_task_wdt.h>
 #endif

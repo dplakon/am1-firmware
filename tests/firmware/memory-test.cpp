@@ -83,8 +83,8 @@ static_assert(!fitsTls(0, {}, tlsBlock - 1));
 static_assert(fitsTls(0, {}, tlsBlock));
 struct Board { const char* target; size_t r14, expectedShortfall; };
 constexpr Board boards[] = {
-  {"adafruit_feather_esp32s3_4mb_psram",170464,3344},
-  {"adafruit_feather_esp32s3_8mb_nopsram",170380,3260}
+  {"adafruit_feather_esp32s3_4mb_psram",168552,1432},
+  {"adafruit_feather_esp32s3_8mb_nopsram",168460,1340}
 };
 constexpr size_t margin = 1024;
 static_assert(groupHeap(1) == groupHeap(8) && groupHeap(9) == 2 * groupHeap(8));

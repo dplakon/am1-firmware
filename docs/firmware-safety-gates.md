@@ -34,10 +34,12 @@ Allocation lint covers the sketch, App*, Device*, Firmware*, WiFi*, LinkSchedule
 
 **RAM03 is expected to fail at 128 allocated groups on both boards.** Decide how to recover OTA space after measuring both full Boxes. Caps remain unchanged. Run a built `build/<target>/memory-test --require-ota` for a failing exit. The regular suite accepts only the two recorded deficits at the ceilings.
 
+Static RAM is the Arduino CLI `Global variables use` count in bytes. Both measurements used the CI builds in `tools/build-safety.sh` against firmware exported from r14 (`1274586`) with ESP32 core 3.3.12. Each ceiling adds 1,024 bytes to that board’s measurement.
+
 | Board | r14 static | Ceiling (+1 KiB) | OTA shortfall at ceiling |
 | --- | ---: | ---: | ---: |
-| 4 MB | 170,464 | 171,488 | 3,344 |
-| 8 MB | 170,380 | 171,404 | 3,260 |
+| 4 MB | 168,552 | 169,576 | 1,432 |
+| 8 MB | 168,460 | 169,484 | 1,340 |
 
 The 327,680-byte internal budget excludes PSRAM. Static DRAM already includes full contact, message index, history cache, inbox and update workspaces. History rows live on SD. Each eight-group block adds 2,400 bytes. Reserve 16 bytes per allocation, 8 KiB for the loop stack and a provisional 56 KiB for system tasks, radio and drivers. The 1 KiB growth margin still leaves room in aggregate for one 51,200-byte TLS block. OTA adds a 4,096-byte flash sector, 16 withheld bytes and two allocation allowances. Recording and OTA are mutually exclusive.
 
