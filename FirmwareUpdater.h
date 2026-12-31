@@ -1,5 +1,6 @@
 #pragma once
 #include "FirmwareHttp.h"
+#include "NetworkMemory.h"
 #include "FirmwareImageDigestCheck.h"
 #include "FirmwareSignature.h"
 #include "FirmwareUpdateDecision.h"
@@ -53,7 +54,13 @@ class FirmwareUpdater {
 
   void clearSession() {
     http.cancel();
-    if (digest) device.abort();
+    if (digest) {
+      networkMemory::Operation releaseWriter;
+      releaseWriter.start("firmware_range");
+      releaseWriter.record("abort_writer","before");
+      device.abort();
+      releaseWriter.record("abort_writer","after");
+    }
     digest.reset();
     envelope = {};
     release = {};
@@ -119,8 +126,12 @@ class FirmwareUpdater {
       return;
     }
     release = std::get<FirmwareReleaseManifest>(parsed);
+    networkMemory::Operation verification;
+    verification.start("firmware_manifest");
+    verification.record("signature","before");
     const auto signature = verifyFirmwareReleaseSignature(bytes, length, envelope.signature, keys);
     const auto* status = std::get_if<FirmwareSignatureStatus>(&signature);
+    verification.record("signature","after",status && *status == FirmwareSignatureStatus::Verified ? "" : "signature_failed");
     if (!status || *status != FirmwareSignatureStatus::Verified) {
       fail(now, status && *status == FirmwareSignatureStatus::UnknownKeyId ? "unknown_signing_key" : "manifest_signature_invalid");
       return;
@@ -133,7 +144,10 @@ class FirmwareUpdater {
     if (!store.recordDownloading(release.sequence)) { fail(now, "record_write_failed"); return; }
     writerProgressAt = now;
     digest.emplace(release);
-    if (!device.begin(release.imageLength)) { fail(now, "flash_begin_failed"); return; }
+    verification.record("open_writer","before");
+    const bool opened = device.begin(release.imageLength);
+    verification.record("open_writer","after",opened ? "" : "flash_begin_failed");
+    if (!opened) { fail(now, "flash_begin_failed"); return; }
     transition(State::Downloading, "download_started");
   }
 
@@ -178,7 +192,12 @@ class FirmwareUpdater {
       return;
     }
     if (!store.recordTrialAboutToStart(release.sequence)) { fail(now, "trial_record_failed"); return; }
-    if (!device.selectBootPartition()) { fail(now, "boot_partition_failed"); return; }
+    networkMemory::Operation selection;
+    selection.start("firmware_range");
+    selection.record("finish_writer","before");
+    const bool selected = device.selectBootPartition();
+    selection.record("finish_writer","after",selected ? "" : "boot_partition_failed");
+    if (!selected) { fail(now, "boot_partition_failed"); return; }
     transition(State::ReadyToReboot, "boot_partition_selected");
   }
 

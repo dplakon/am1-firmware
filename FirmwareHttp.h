@@ -17,6 +17,7 @@ class FirmwareHttp {
   unsigned sizeDigits = 0;
 
   ExchangeResult finish(ExchangeResult result, const char* reason = "") {
+    transport.memory.failed(reason);
     cancel();
     error = reason;
     return result;
@@ -73,6 +74,7 @@ class FirmwareHttp {
       --count;
       if (used < 4 || memcmp(header + used - 4, "\r\n\r\n", 4)) continue;
       const char* reason = parseFirmwareHeaders({header, used}, range, digest, response);
+      transport.memory.responseStatus(response.status);
       if (reason) {
         if (response.status >= 500 || response.status == 408 || response.status == 429)
           return finish(ExchangeResult::Interrupted, "server_unavailable");
@@ -115,7 +117,7 @@ public:
     stage = Stage::Connect;
     used = buildFirmwareRequest(header, sizeof(header), device, secret, requestId, target, sequence, releaseId, range);
     if (!used) return finish(ExchangeResult::Rejected, "invalid_request");
-    if (!transport.begin(am1app::host, am1app::port)) return finish(ExchangeResult::Interrupted, "connect_failed");
+    if (!transport.begin(am1app::host, am1app::port, range.length ? "firmware_range" : "firmware_manifest")) return finish(ExchangeResult::Interrupted, "connect_failed");
     started = progress = now;
     received = sent = chunkRemaining = sizeDigits = 0;
     chunk = Chunk::Size;
@@ -124,8 +126,10 @@ public:
 
   template<class Sink>
   ExchangeResult poll(uint32_t now, FirmwareRange range, const uint8_t (&digest)[32], Sink sink) {
-    if (now - progress >= 15000 || now - started >= 120000)
+    if (now - progress >= 15000 || now - started >= 120000) {
+      transport.memory.timedOut();
       return finish(ExchangeResult::Interrupted, "download_timeout");
+    }
     if (stage == Stage::Connect) {
       const int result = transport.connect();
       if (result < 0) return finish(ExchangeResult::Interrupted, "connect_failed");
@@ -135,6 +139,7 @@ public:
       if (count < 0 && !Transport::waiting()) return finish(ExchangeResult::Interrupted, "download_failed");
       if (count > 0) { sent += count; progress = now; }
       if (sent == used) {
+        transport.memory.requestSent();
         am1app::clearSensitiveBuffer(header);
         used = 0;
         stage = Stage::Headers;

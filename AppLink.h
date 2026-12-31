@@ -282,7 +282,12 @@ class AppLink {
     // Versions are scoped to one assignment. Same-version refreshes can
     // legitimately change the set of linked Boxes.
     if (store.contains(credentials.binding()) && version<store.version()) return retry("snapshot_stale");
-    if (!storageReady || !store.persist(uuid,credentials.binding(),json,version)) return retry("snapshot_save_failed");
+    networkMemory::Operation snapshot;
+    snapshot.start("snapshot");
+    snapshot.record("sd_commit","before");
+    const bool saved=storageReady && store.persist(uuid,credentials.binding(),json,version);
+    snapshot.record("sd_commit","after",saved ? "" : "snapshot_save_failed");
+    if (!saved) return retry("snapshot_save_failed");
     if(!publishAllowlist()) {
       ack.clear();
       return retry("contacts_unavailable");

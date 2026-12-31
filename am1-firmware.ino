@@ -691,7 +691,11 @@ void setup(){
   alerts.observe(device,millis());
   bootStage(BootWiFi);wifi.begin(millis());
   bootStage(BootClock);
+  networkMemory::Operation clockSetup;
+  clockSetup.start("clock");
+  clockSetup.record("sntp","before");
   configTzTime("CST6CDT,M3.2.0,M11.1.0","time.cloudflare.com","pool.ntp.org"); // Required for certificate validity checks.
+  clockSetup.record("sntp","after");
   bootStage(BootContacts);
   bootStage(BootReady);
   Serial.printf("[BTN] PLAY GPIO%d=%s REC GPIO%d=%s DIAL=%s\n",
@@ -702,6 +706,7 @@ void setup(){
 }
 void loop(){
   LoopStage timing{"loop"};
+  networkMemory::service(millis());
   am1::loopProgress();
   serviceFirmwareTrial({});
   uint32_t now=millis();

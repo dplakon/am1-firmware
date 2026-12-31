@@ -39,6 +39,7 @@ class AppHTTP {
   bool hasLength=false;
   uint32_t started=0, progress=0;
   void finish(const char* error="") {
+    tls.memory.failed(error);
     tls.close(); clearSensitiveBuffer(request); clearSensitiveBuffer(headers);
     reply.failure=error; stage=Stage::Finished;
   }
@@ -52,6 +53,7 @@ class AppHTTP {
     uint64_t status;
     if (!unsignedInteger({headers+9,headers+12},999,status) || status<100 || (lineLength!=12 && headers[12]!=' ')) return false;
     reply.status=int(status);
+    tls.memory.responseStatus(reply.status);
     return true;
   }
   bool parseHeaders() {
@@ -135,12 +137,13 @@ public:
   void begin(Route r,const char* uuid,const char* secret,const char* requestId,const char* data,const char* key,uint32_t now) {
     clear(); route=r; started=progress=now;
     requestSize=buildRequest(request,sizeof(request),route,uuid,secret,requestId,data,key);
-    if (!requestSize || !tls.begin(host,port)) { finish("connect_failed"); return; }
+    static constexpr const char* routes[]={"code","pickup","snapshot","config_ack","health","check_in"};
+    if (!requestSize || !tls.begin(host,port,routes[unsigned(route)])) { finish("connect_failed"); return; }
     stage=Stage::Connect;
   }
   void service(uint32_t now) {
     if (!busy()) return;
-    if (now-progress>=15000 || now-started>=30000) { failTransport("app_timeout"); return; }
+    if (now-progress>=15000 || now-started>=30000) { tls.memory.timedOut(); failTransport("app_timeout"); return; }
     if (stage==Stage::Connect) {
       int r=tls.connect();
       if (r<0) failTransport("connect_failed");
@@ -151,7 +154,7 @@ public:
       int n=tls.write(request+sent,requestSize-sent);
       if (n<0 && !wouldBlock()) { failTransport("write_failed"); return; }
       if (n>0) { sent+=n; progress=now; }
-      if (sent==requestSize) { clearSensitiveBuffer(request); stage=Stage::Headers; }
+      if (sent==requestSize) { tls.memory.requestSent(); clearSensitiveBuffer(request); stage=Stage::Headers; }
       return;
     }
     char chunk[512];

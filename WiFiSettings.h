@@ -3,10 +3,12 @@
 #include <Preferences.h>
 #include <esp_wifi.h>
 #include "WiFiModel.h"
+#include "NetworkMemory.h"
 
 // Only called from the Arduino loop. No app state is modified from Wi-Fi events.
 // Scans and association are asynchronous; no wait-for-connection loops.
 class WiFiSettings {
+  networkMemory::Operation association, scan;
   Preferences preferences;
   am1wifi::Credentials saved,attempt;
   bool preferencesOK=false,radioStarted=false,autoEnabled=true;
@@ -16,6 +18,9 @@ class WiFiSettings {
 
   bool startRadio(){
     if(radioStarted)return true;
+    networkMemory::Operation radio;
+    radio.start("wifi");
+    radio.record("radio","before");
     WiFi.persistent(false); // The SDK must not save unsuccessful credentials.
     WiFi.useStaticBuffers(false);
     WiFi.setHostname("am1-feather-s3");
@@ -23,15 +28,24 @@ class WiFiSettings {
     radioStarted=WiFi.mode(WIFI_STA);
     if(radioStarted){WiFi.setAutoReconnect(false);WiFi.setScanTimeout(12000);}
     else model.notice="Restart for Wi-Fi";
+    radio.record("radio","after",radioStarted ? "" : "radio_failed");
     return radioStarted;
   }
-  void stopScan(){
+  void stopScan(const char* reason="cancelled"){
     if(!model.scanning)return;
     esp_wifi_scan_stop();WiFi.scanDelete();model.scanning=false;
+    scan.record("scan","after",reason);
   }
-  void disconnect(uint32_t now){
+  void disconnect(uint32_t now,const char* reason="cancelled"){
     stopScan();
-    if(radioStarted)WiFi.disconnect(false,true,0); // Clear SDK RAM credentials, not app NVS.
+    if(launched && model.connecting)association.record("join","after",reason);
+    if(radioStarted){
+      networkMemory::Operation radio;
+      radio.start("wifi");
+      radio.record("disconnect","before");
+      bool disconnected=WiFi.disconnect(false,true,0); // Clear SDK RAM credentials, not app NVS.
+      radio.record("disconnect","after",disconnected ? "" : "disconnect_failed");
+    }
     model.connected=model.connecting=false;model.ip[0]=0;launched=false;lastRetry=now;
     am1wifi::wipe(attempt);
   }
@@ -52,7 +66,7 @@ class WiFiSettings {
     saved=attempt;model.hasSaved=true;am1wifi::copy(model.savedSSID,saved.ssid);return true;
   }
   void failed(uint32_t now){
-    disconnect(now);
+    disconnect(now,"join_timeout");
     model.notice="Check Wi-Fi setup";
     if(manual)model.page=am1wifi::JoinError;
     Serial.println("Wi-Fi connection failed or timed out; previous saved network retained.");
@@ -91,7 +105,10 @@ public:
     if(request==Scan){
       if(model.connecting)disconnect(now);
       stopScan();model.scanning=true;scanStart=now;
+      scan.start("wifi");
+      scan.record("scan","before");
       if(!startRadio() || WiFi.scanNetworks(true,false,false,120)==WIFI_SCAN_FAILED){
+        scan.record("scan","after","scan_failed");
         model.scanning=false;model.notice="Scan failed; retry";
       }
     }else if(request==Join){beginAttempt(model.candidate,true,now);}
@@ -115,17 +132,21 @@ public:
         // Arduino's scan accessors take uint8_t indexes.
         for(int i=0;i<std::min(n,256);i++)model.addNetwork(WiFi.SSID(i).c_str(),WiFi.RSSI(i),security(WiFi.encryptionType(i)));
         WiFi.scanDelete();model.scanning=false;
+        scan.record("scan","after","",n);
         model.notice=model.count?"Turn dial to choose":"No networks found";
-      }else if(n==WIFI_SCAN_FAILED || now-scanStart>=12000){stopScan();model.notice="Scan failed; retry";}
+      }else if(n==WIFI_SCAN_FAILED || now-scanStart>=12000){stopScan(n==WIFI_SCAN_FAILED ? "scan_failed" : "scan_timeout");model.notice="Scan failed; retry";}
     }
     if(model.connecting){
       // Allow the old AP to disconnect before changing credentials; avoid the
       // library's synchronous disconnect wait when switching networks.
       if(!launched && now-attemptStart>=100 && WiFi.status()!=WL_CONNECTED){
         WiFi.setMinSecurity(WIFI_AUTH_WPA2_PSK);
+        association.start("wifi");
+        association.record("join","before");
         WiFi.begin(attempt.ssid,attempt.security==Open?nullptr:attempt.password);launched=true;
       }
       if(launched && WiFi.status()==WL_CONNECTED && WiFi.SSID()==attempt.ssid){
+        association.record("join","after");
         model.connecting=false;model.connected=true;autoEnabled=true;
         am1wifi::copy(model.ip,WiFi.localIP().toString().c_str());model.rssi=WiFi.RSSI();
         bool stored=saveConnected();model.notice=stored?"Wi-Fi saved":"Online; save failed";
@@ -136,7 +157,7 @@ public:
     }else if(now-lastPoll>=1000){
       lastPoll=now;
       if(model.connected){
-        if(WiFi.status()!=WL_CONNECTED){model.connected=false;model.ip[0]=0;lastRetry=now;model.notice="Wi-Fi lost; retrying";}
+        if(WiFi.status()!=WL_CONNECTED){association.record("link","lost","wifi_lost");model.connected=false;model.ip[0]=0;lastRetry=now;model.notice="Wi-Fi lost; retrying";}
         else{model.rssi=WiFi.RSSI();am1wifi::copy(model.ip,WiFi.localIP().toString().c_str());}
       }
     }
