@@ -1,6 +1,7 @@
 #include <CapturedSerial.h>
 #include "../../DeviceTransport.h"
 #include "../../FirmwareUpdater.h"
+#include "../../AppLink.h"
 #include "../../FirmwareUpdateStore.h"
 #include "firmware-openssl.h"
 #include <fstream>
@@ -419,6 +420,61 @@ void networkAndReset(const Fixture& fixture) {
   assert(scripted::requests[1].find("Range: bytes=0-8192\r\n") != string::npos);
 }
 
+void updateDuringCheckInFailures(const Fixture& fixture, bool timeout) {
+  Run run(fixture);
+  am1app::AppCredentials credentials;
+  am1app::PickupRecord pending{};
+  bool erase = false;
+  const char* chip = "000000000001";
+  assert(credentials.begin(chip, pending, erase) == am1app::Credential::Missing);
+  assert(credentials.savePickup(secret.c_str()));
+  LinkScheduler links;
+  am1app::AppLink app(links, run.store.record());
+  app.begin(chip, box, false);
+
+  // Mirror the idle, online loop's connection handoff and credential gate.
+  auto tick = [&] {
+    if (!run.updater.ownsConnection()) {
+      scripted::stall = timeout;
+      scripted::response = "HTTP/1.1 404 Missing\r\nContent-Length: 0\r\n\r\n";
+      app.service(run.now, am1app::kValidClock + run.now/1000, true, false, false);
+      scripted::stall = false;
+    }
+    run.updater.service(run.now++, run.activity, true, !app.busy(), box, app.messageCredential());
+    assert(scripted::open <= 1);
+  };
+  auto expectManifest = [&](uint32_t due) {
+    const unsigned before = run.device.requests;
+    const auto logs = Serial.lines.size();
+    run.now = due - 1000;
+    while (run.now < due) tick();
+    assert(run.device.requests == before && app.busy() == timeout);
+    tick();
+    if (timeout) {
+      assert(app.busy() && run.device.requests == before);
+      while (app.busy() && run.now < due + 15000) tick();
+    }
+    assert(!app.busy() && run.device.requests == before + 1);
+    assert(run.device.outcome == "manifest_requested");
+    assert(Serial.lines.substr(logs).find(timeout ? "app_timeout" : "CHECKIN_ROUTE_MISSING") != string::npos);
+  };
+
+  const string offer = run.manifestResponse;
+  run.manifestResponse = "HTTP/1.1 204 No Content\r\n\r\n";
+  expectManifest(120000);
+  for (int i = 0; i < 1000 && run.updater.currentState() != State::Idle; ++i) tick();
+  assert(run.device.outcome == "no_release_offered");
+  run.manifestResponse = offer;
+  expectManifest(run.now - 1 + 6 * 60 * 60000);
+  const auto logs = Serial.lines.size();
+  const auto deadline = run.now + 90000;
+  while (run.now < deadline && run.updater.currentState() != State::ReadyToReboot) tick();
+  assert((Serial.lines.substr(logs).find("app_timeout") != string::npos) == timeout);
+  assert(run.updater.currentState() == State::ReadyToReboot);
+  assert(run.device.requests == 5 && run.device.starts == 1 && run.device.switches == 1);
+  assert(run.device.flash == fixture.image && run.store.record().updateState == am1::UpdateState::TrialBoot);
+}
+
 void sharingBetweenRanges(const Fixture& fixture) {
   Run run(fixture);
   run.until(State::Downloading);
@@ -488,5 +544,6 @@ int main(int argc, char** argv) {
   changedEtag(large);
   replacedOffer(large);
   sharingBetweenRanges(large);
+  for (bool timeout : {false, true}) updateDuringCheckInFailures(large, timeout);
   puts("Firmware installer: signed offers, status and integrity failures, F5 gates, idle schedule and 256 KiB Range replay passed");
 }

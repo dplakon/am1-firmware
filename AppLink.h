@@ -187,7 +187,7 @@ class AppLink {
     bool canAck=ack.key[0] && storageReady && canWrite && ackWork.wait.ready(now) && !ackWork.stopped;
     bool canFetch=(polls.legacy || snapshotRequested) && !ack.key[0] && snapshotWork.wait.ready(now) && !snapshotWork.stopped;
     bool canReport=canWrite && healthWork.wait.ready(now) && !healthWork.stopped
-        && (nextHeartbeat.ready(now) || (polls.legacy && heartbeat.key[0]));
+        && (nextHeartbeat.ready(now) || heartbeat.key[0]);
     if (canAck && !ackWork.attempt) route=Route::Ack;
     else if (canFetch && firstFetch) route=Route::Snapshot;
     else if (canReport) route=polls.legacy ? Route::Health : Route::CheckIn;
@@ -323,6 +323,7 @@ class AppLink {
         snapshotRequested=true;
         if (!snapshotWork.attempt) snapshotWork.wait={};
       }
+      consecutiveMissingCheckIns=0;
       latest=reply;
       polls.accept(reply);
     }
@@ -383,7 +384,6 @@ class AppLink {
     Outcome outcome=decideResponse(active,http.reply,error,http.json());
     Schedule& work=schedule(active);
     unsigned attempt=work.attempt;
-    if (active==Route::CheckIn && outcome!=Outcome::Legacy) consecutiveMissingCheckIns=0;
     Result result=handleResponse(outcome,now,clock,storageReady);
     const bool accepted=!result.failed && (outcome!=Outcome::Snapshot || !snapshotFailed);
     if (observeTrial) observeTrial({trialSyncEvidence(http.reply,outcome,accepted), exchangeId});
@@ -398,7 +398,7 @@ class AppLink {
       if (http.reply.status==200 && outcome!=Outcome::Protected) snapshotFailed=true;
     }
     notice=result.failed ? result.event : "";
-    if (!result.failed) work.attempt=0;
+    if (!result.failed || outcome==Outcome::Legacy) work.attempt=0;
     work.wait.after(now,result.delay);
     if (outcome==Outcome::Legacy) {
       if (consecutiveMissingCheckIns<=checkInBackoffSteps)
@@ -457,8 +457,7 @@ public:
     if (!busy()) return;
     auto& work=schedule(active);
     uint32_t delay=retryDelay(work.attempt,esp_random());
-    if (reporting(active)) heartbeat.clear();
-    if (active==Route::Health) nextHeartbeat={};
+    if (reporting(active)) { heartbeat.clear(); nextHeartbeat={}; }
     work.wait.after(now,delay);
     log("app_suspended",{},work.attempt,delay);
     http.clear();
@@ -468,7 +467,7 @@ public:
     updateCodeLifetime(now,clock);
     if (!allowed || !uuid || !validUUID(uuid) || clock<kValidClock) {
       suspend(now);
-      if (heartbeat.key[0]) { heartbeat.clear(); if (polls.legacy) nextHeartbeat={}; }
+      if (heartbeat.key[0]) { heartbeat.clear(); nextHeartbeat={}; }
       return;
     }
     if (erasePickupPending && eraseWait.ready(now)) eraseSpentPickup(now);

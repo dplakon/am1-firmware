@@ -435,6 +435,30 @@ void missingCheckInStorm() {
   b.exchange(Route::CheckIn,response(200,checkInJson()),38000);
 }
 
+void mixedCheckInFailures() {
+  Box b; b.linkCombined();
+  b.exchange(Route::CheckIn,response(404));
+  b.exchange(Route::CheckIn,response(503),38000);
+  b.quiet(900);
+  b.exchange(Route::CheckIn,response(405),1500);
+  b.quiet(59990);
+  b.exchange(Route::CheckIn,response(200,"{}"),16000);
+  b.exchange(Route::CheckIn,response(410),2400);
+  b.quiet(119990);
+  b.exchange(Route::CheckIn,response(200,checkInJson()),31000);
+}
+
+void interruptedCheckIn() {
+  Box b; b.linkCombined();
+  while (!b.client.busy() && b.now<10000) { b.tick(); b.now+=5; }
+  assert(b.client.busy());
+  b.allowed=false;
+  b.tick();
+  b.allowed=true;
+  b.quiet(900);
+  b.exchange(Route::CheckIn,response(200,checkInJson()),1500);
+}
+
 void checkInRecovery() {
   Box b; b.linkCombined();
   auto logs=Serial.lines.size();
@@ -442,10 +466,13 @@ void checkInRecovery() {
   b.exchange(Route::CheckIn,"");
   scripted::stall=false;
   assert(Serial.lines.substr(logs).find("app_timeout")!=string::npos);
+  b.quiet(900);
+  uint32_t maxRetry=1500;
   for (const auto& reply:{string(),response(503),response(200,"{}")}) {
-    b.exchange(Route::CheckIn,reply);
+    b.exchange(Route::CheckIn,reply,maxRetry-900+200); // Allow time for the exchange.
+    maxRetry*=2;
     assert(!b.scheduler.polls.legacy && syncResults.at(latestSyncRequestId)!=Evidence::Succeeded);
-    b.quiet(29000);
+    b.quiet(900);
   }
   assert(Serial.lines.substr(logs).find("early_eof")!=string::npos);
   assert(Serial.lines.substr(logs).find("CHECKIN_ROUTE_MISSING")==string::npos);
@@ -462,7 +489,8 @@ void checkInRecovery() {
   b.quiet(26000);
   b.exchange(Route::CheckIn,response(401,errorBody("unauthenticated")));
   assert(b.client.checkingLink() && b.client.operational() && !*b.client.messageCredential());
-  b.exchange(Route::CheckIn,response(200,checkInJson()));
+  b.quiet(9900);
+  b.exchange(Route::CheckIn,response(200,checkInJson()),500);
   assert(!b.client.checkingLink() && *b.client.messageCredential());
 
   Box rollback;
@@ -1124,7 +1152,7 @@ int main(int argc,char** argv) {
   credentialPersistence();
   installedCardUpgrade();
   adoptUnboundCards();
-  checkInProtocol(); combinedCheckIn(); missingCheckInStorm(); checkInRecovery();
+  checkInProtocol(); combinedCheckIn(); missingCheckInStorm(); mixedCheckInFailures(); interruptedCheckIn(); checkInRecovery();
   durableConfigAndCheckIn();
   migrateLegacySnapshotOnBoot();
   withholdAckAndKeepPreviousAllowlist();
